@@ -1,0 +1,32 @@
+{
+  "sdk_base_repository": "https://github.com/lunasaw/Sip-Proxy",
+  "sdk_base_commit": "553ac85f27f09732d4cf8783f1251d40b4634bf7",
+  "candidate_type": "locally built sip-common; not released/upstream stock",
+  "candidate_only_changes": [
+    "JAXBContext cache keyed by type/classloader with separate Unmarshaller per message",
+    "one DOM4J route-field parse instead of duplicate SAX parse",
+    "remove full per-message XML/device serialization from INFO path and retain structured DEBUG routing data"
+  ],
+  "native_config_overlay": "gov.nist.javax.sip.MESSAGE_PROCESSOR_FACTORY=gov.nist.javax.sip.stack.NioMessageProcessorFactory",
+  "dependency_candidate_patches_vendored": true,
+  "artifact_hashes": [
+    {
+      "basename": "sip-common-1.8.10.jar",
+      "sha256": "3327ec381f01a7ad30d23e6866df399e0119f2ed52364bdb796ffb81be33cb2d"
+    },
+    {
+      "basename": "gb28181-server-1.8.10.jar",
+      "sha256": "5e0ba57daf8283a75da66b0595d359fea6349f20a4f49d7e6bb3e9e32c780a1a"
+    },
+    {
+      "basename": "gb28181-common-1.8.10.jar",
+      "sha256": "1dfa2654474a0d1f53a51ad432301f22b87fb73fad543f789cdafbfeba061187"
+    },
+    {
+      "basename": "jain-sip-ri-1.3.0-91.jar",
+      "sha256": "3f322876c22ad1829529315722a055f922044e1d1c2d04e3b7956f451e822db5"
+    }
+  ],
+  "reference_patch": "sip-common-measured-candidate.patch",
+  "reference_changed_class_hashes": "sip-common-measured-candidate.classes.sha256"
+}

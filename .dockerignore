@@ -1,0 +1,7 @@
+.git
+target
+state
+*.log
+__pycache__
+
+.local-m2
