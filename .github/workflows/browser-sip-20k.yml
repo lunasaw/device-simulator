@@ -30,8 +30,10 @@ jobs:
           node-version: '22'
       - name: Install pinned browser driver
         run: |
+          node --check scripts/browser-20k.mjs
           npm install --no-save --no-package-lock playwright@1.62.1
           npx playwright install --with-deps chromium
+          npx playwright --version
       - name: Build and start four independent SIP peers and console
         shell: bash
         run: |
