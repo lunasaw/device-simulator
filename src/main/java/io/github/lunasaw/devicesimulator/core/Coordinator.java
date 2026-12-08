@@ -69,11 +69,16 @@ public final class Coordinator implements AutoCloseable {
         }
     }
 
+    public synchronized boolean permitsNativeRun() {
+        return !closed && (state==State.IDLE || state==State.DESTROYED)
+            && (run==null || run.uncertain.get()==0);
+    }
+
     public synchronized boolean initialize(int gb, int onvif, int rate, int seconds) {
         long total=(long)gb+onvif;
         if (gb<0 || onvif<0 || total<=0 || total>maxDevices || rate<1 || rate>1000 || seconds<1 || seconds>7200)
             throw new IllegalArgumentException("CAPACITY_OR_SCENARIO_INVALID");
-        if (closed || !(state==State.IDLE || state==State.DESTROYED) || (run!=null && run.uncertain.get()!=0)) return false;
+        if ((fence!=null && Files.exists(fence)) || closed || !(state==State.IDLE || state==State.DESTROYED) || (run!=null && run.uncertain.get()!=0)) return false;
         var r=new Run(gb,onvif,rate,seconds);
         run=r; state=State.INITIALIZING;
         flow.execute(() -> {

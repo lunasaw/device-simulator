@@ -41,3 +41,36 @@ After native teardown and verifier output, generate the offline charts bundle:
 
 Open `index.html` in the output directory. Keep the CSV files beside it for audit.
 Use a distinct output path. A smoke run must not be submitted as a passing formal acceptance.
+
+## Local web console
+
+Trusted operator configuration (not accepted from browser input):
+
+- `DS_NATIVE_ENABLED=1`
+- `DS_NATIVE_RUNNER`: absolute path to this directory's `run-native-tcp.sh`.
+- `DS_NATIVE_JAVA_HOME`: absolute Java 17 JDK path.
+- `DS_NATIVE_SDK_CLASSPATH`: absolute, colon-separated native SDK JAR paths as above.
+- `DS_NATIVE_FIXTURE_PASSWORD_FILE`: readable local synthetic credential with mode 0600.
+- `DS_STATE_DIR`: private service-state directory persisted across restarts.
+
+The default remains the legacy simulator; the native section is not enabled automatically in Docker. Its buttons only invoke the two fixed loopback profiles. The controller and legacy jobs share the active-run fence; they are not allowed to run together. Stopping stops further scheduled work and authenticates logout; after a 75-second cooldown the service checks native device and dialog counters before releasing the fence. Unknown results (including interrupted/restarted backend) fail closed, preserving evidence and the fence. Reconcile the previous isolated job and its owned native engine offline before provisioning a new state directory; never treat removing a fence as cleanup. The report is offered only when both independent native signal verifiers pass. Memory and UDP are not certified by this TCP panel.
+
+New-task settings are read from `GET /api/native/config`. The response publishes
+the fixed loopback upstream, deployment-only password presence, profile ports,
+and the fixture's identity and pacing rules. The default upstream port in this
+response is the smoke port; use the selected profile's `port` for submissions.
+Devices authenticate with their own generated SIP IDs, not one shared username.
+
+`POST /api/native/start` accepts either the original `?profile=tcp-smoke`
+(or `tcp-10k`) with no body, or an `application/json` object such as
+`{"profile":"tcp-smoke","upstream":{"host":"127.0.0.1","port":25112}}`.
+Optional `upstream` and `rules` fields are assertions against the selected
+profile, never overrides, except for optional write-only `upstream.password`
+on the enabled local fixture. The input is only for a disposable synthetic
+credential of 12–128 characters (ASCII letters/digits and `!@#%^*._+-=`).
+If omitted, the operator-managed private file is used unchanged. A submitted
+credential travels through anonymous pipes to the owned fixture and is
+not written to a file or returned by the API. It is present in process memory
+and the owned fixture JVM environment while the run is active, so never enter
+real credentials. The console does not accept a shared username, unlisted
+endpoint addresses, or edits to fixture identity and pacing.

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Fixed private local SIP test; not for any external server.
+set +x
 set -euo pipefail
 src="$(cd "$(dirname "$0")" && pwd)"
 mode=${1:-}
@@ -17,11 +18,15 @@ case "$mode" in
 esac
 : "${JAVA_HOME:?Set JAVA_HOME to an existing Java 17 JDK}"
 : "${SIP_SDK_CLASSPATH:?Provide the exact prebuilt native SDK candidate dependency classpath}"
-: "${SIP_FIXTURE_PASSWORD_FILE:?Provide an absolute path to a private synthetic credential file}"
 [[ -x "$JAVA_HOME/bin/java" && -x "$JAVA_HOME/bin/javac" && "$JAVA_HOME" == /* ]] || { echo 'JAVA_HOME must be an absolute JDK directory'; exit 4; }
 version=$("$JAVA_HOME/bin/java" -version 2>&1)
 [[ "$version" == *'version "17.'* ]] || { echo 'Use Java 17'; exit 4; }
-[[ -f "$SIP_FIXTURE_PASSWORD_FILE" && "$SIP_FIXTURE_PASSWORD_FILE" == /* && -r "$SIP_FIXTURE_PASSWORD_FILE" ]] || { echo 'Provide an absolute readable fixture credential path'; exit 4; }
+if [[ ${SIP_CONSOLE_PASSWORD_STDIN:-} == 1 ]]; then
+ IFS= read -r -n 129 fixture_password || exit 4
+ [[ "$fixture_password" =~ ^[A-Za-z0-9!@#%^*._+=-]{12,128}$ ]] || { echo 'Invalid synthetic console password'; exit 4; }
+else
+ : "${SIP_FIXTURE_PASSWORD_FILE:?Provide an absolute path to a private synthetic credential file}"
+ [[ -f "$SIP_FIXTURE_PASSWORD_FILE" && "$SIP_FIXTURE_PASSWORD_FILE" == /* && -r "$SIP_FIXTURE_PASSWORD_FILE" ]] || { echo 'Provide an absolute readable fixture credential path'; exit 4; }
 python3 - "$SIP_FIXTURE_PASSWORD_FILE" <<'PY'
 from pathlib import Path
 import os,sys
@@ -29,6 +34,8 @@ p=Path(sys.argv[1])
 if p.stat().st_mode & 0o077:raise SystemExit('Fixture file must be private to the current user (chmod 600)')
 if len(p.read_text().strip())<12:raise SystemExit('Fixture password must be 12+ characters')
 PY
+ fixture_password="$(cat "$SIP_FIXTURE_PASSWORD_FILE")"
+fi
 IFS=: read -r -a entries <<<"$SIP_SDK_CLASSPATH"
 [[ ${#entries[@]} -gt 1 ]] || { echo 'SDK classpath must contain the runnable runtime dependency set'; exit 4; }
 common=
@@ -55,9 +62,8 @@ printf '\ngov.nist.javax.sip.MESSAGE_PROCESSOR_FACTORY=gov.nist.javax.sip.stack.
 "$JAVA_HOME/bin/javac" -cp "$SIP_SDK_CLASSPATH" -d classes "$src/CombinedPointplayServer.java"
 mkfifo control.fifo
 exec 8<>control.fifo
-export SIP_FIXTURE_PASSWORD_FILE
 # JVM accepts the dummy password as an inherited fixture env var without printing it or placing it in argv.
-STOCK_SIP_FIXTURE_PASSWORD="$(cat "$SIP_FIXTURE_PASSWORD_FILE")" POINTPLAY_PROFILE="$mode" \
+STOCK_SIP_FIXTURE_PASSWORD="$fixture_password" POINTPLAY_PROFILE="$mode" \
  "$JAVA_HOME/bin/java" -Xmx1200m -cp "$d/nio-overlay:$d/classes:$SIP_SDK_CLASSPATH" lab.stocksip.CombinedPointplayServer <&8 >sdk.log 2>&1 & p=$!
 watch=
 trap '[[ -z "$watch" ]] || kill "$watch" 2>/dev/null || true; kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; rm -f control.fifo' EXIT
@@ -68,12 +74,20 @@ done
 grep -q "tcp://127.0.0.1:$port 启动成功" sdk.log
 python3 -B "$src/watch_tcp.py" "$p" >usage.jsonl & watch=$!
 set +e
-timeout "$duration" python3 -B "$src/stable_tcp_pointplay.py" "$mode" >wire.jsonl
+if [[ ${SIP_CONSOLE_PASSWORD_STDIN:-} == 1 ]]; then
+ timeout "$duration" python3 -B "$src/stable_tcp_pointplay.py" "$mode" >wire.jsonl < <(printf '%s\n' "$fixture_password")
+else
+ timeout "$duration" python3 -B "$src/stable_tcp_pointplay.py" "$mode" >wire.jsonl
+fi
 rc=$?
+unset fixture_password
 set -e
 echo "$rc" >client-exit
 # Native dialog termination is asynchronous and post-runtime checks are outside the load interval.
-sleep 11
+printf '%s\n' '{"phase":"cooldown"}' >>wire.jsonl
+cooldown=${SIP_CONSOLE_COOLDOWN_SECONDS:-11}
+[[ "$cooldown" =~ ^[0-9]{1,3}$ && "$cooldown" -ge 11 && "$cooldown" -le 120 ]] || exit 4
+sleep "$cooldown"
 grep '^STOCK_SIP ' sdk.log | tail -1 | tee final.txt
 grep '^POINTAPP resource ' sdk.log | tail -1 | tee final-resource.txt
 if [[ "$rc" == 0 ]]; then

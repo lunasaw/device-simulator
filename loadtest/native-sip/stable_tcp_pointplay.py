@@ -173,7 +173,11 @@ class Conn:
 
 async def main():
     global play_fd,play_out,lifecycle_out,KEY
-    KEY=Path(os.environ['SIP_FIXTURE_PASSWORD_FILE']).read_text().strip()
+    if os.environ.get('SIP_CONSOLE_PASSWORD_STDIN') == '1':
+        KEY=sys.stdin.readline(130).rstrip('\n')
+        if not re.fullmatch(r'[A-Za-z0-9!@#%^*._+=-]{12,128}',KEY):raise ValueError('invalid console credential')
+    else:
+        KEY=Path(os.environ['SIP_FIXTURE_PASSWORD_FILE']).read_text().strip()
     if len(KEY)<12:raise ValueError('private fixture password must be 12+ characters')
     play_fd=os.open('control.fifo',os.O_WRONLY|os.O_NONBLOCK)
     play_out=open('pointplay.jsonl','w',buffering=1)
@@ -183,6 +187,8 @@ async def main():
         if e is not None:bump(phase+':'+type(e).__name__)
         row=dict(phase=phase,round=k+1,device=c.j+1,type=type(e).__name__ if e else None,nano=time.monotonic_ns())
         print(json.dumps(row,separators=(',',':')),file=recovery_out)
+    stop_path=os.environ.get("SIP_CONSOLE_STOP_FILE")
+    def stopping():return stop_path is not None and Path(stop_path).is_file()
     slots=A.Semaphore(64)
     async def connect(j):
         async with slots:
@@ -201,6 +207,7 @@ async def main():
     allc=[]
     # Wave admission preserves the single local listener and does not burst connect at once.
     for off in range(0,N,128):
+        if stopping():break
         allc+=await A.gather(*(connect(j) for j in range(off,min(N,off+128))))
         if off%1024==0:await A.sleep(.02)
     cs=[c for c in allc if c is not None]
@@ -214,6 +221,7 @@ async def main():
         for k in range(ROUNDS):
             due=anchor+offset+PERIOD*k
             await A.sleep(max(0,due-time.monotonic()))
+            if stopping():return
             if time.monotonic()>due+MAX_SCHEDULE_LATE:
                 bump('schedule:slot_expired_unsent')
                 recovery('schedule_expired_unsent',c,k)
@@ -236,7 +244,7 @@ async def main():
                 try:await c.register(300,'renew');renew[k]+=1
                 except TimeoutError as e:recovery('renew_timeout',c,k,e)
                 except Exception as e:recovery('renew_terminal',c,k,e);return
-            if heartbeat_ok and c.j%(N//PLAYERS)==0 and not await c.play(k):
+            if not stopping() and heartbeat_ok and c.j%(N//PLAYERS)==0 and not await c.play(k):
                 recovery('pointplay_terminal',c,k)
                 bump('pointplay:wire_failure')
                 # A failed play can leave an in-progress dialog; never misattribute such a frame.
@@ -244,8 +252,8 @@ async def main():
     async def report():
         for k in range(ROUNDS):
             await A.sleep(max(0,anchor+(k+1)*PERIOD+3.0-time.monotonic()))
-            if k==ROUNDS-1:return
-            if (k+1)%12==0:
+            if stopping() or k==ROUNDS-1:return
+            if stop_path is not None or (k+1)%12==0:
                 publish(k)
     def metrics(k):
         lat=sorted(times[k]); i=math.ceil(N*.99)-1
@@ -256,10 +264,11 @@ async def main():
     def publish(k):emit(phase='progress',**metrics(k),errors=fail.copy())
     completed=False
     try:
-        if len(cs)==N:
+        if len(cs)==N and not stopping():
             await A.gather(*(steady(c) for c in cs),report())
             completed=True
     finally:
+        emit(phase='draining',registered=len(cs))
         async def close(c):
             async with slots:
                 try:await c.register(0,'logout');return 1
@@ -273,7 +282,9 @@ async def main():
     lifecycle_out.flush()
     recovery_out.flush()
     elapsed=round(time.monotonic()-anchor,3)
-    passed=completed and all((x['p99_ms'] is not None and x['p99_ms']<1000) for x in rows) and down==N
-    emit(phase='summary',expected=N,rounds=ROUNDS,registered=len(cs),acks=sum(x['acks'] for x in rows),misses=sum(x['misses'] for x in rows),logout=down,errors=fail,elapsed_including_logout_sec=elapsed,passed_latency=passed,worst_valid_p99_ms=max((x['p99_ms'] or 0) for x in rows))
-    return 0 if passed else 1
+    cancelled=stopping()
+    passed=not cancelled and completed and all((x['p99_ms'] is not None and x['p99_ms']<1000) for x in rows) and down==N
+    emit(phase='summary',expected=N,rounds=ROUNDS,registered=len(cs),cancelled=cancelled,acks=sum(x['acks'] for x in rows),misses=sum(x['misses'] for x in rows),
+         sent_without_ack=sum(x['actual_sends']-x['acks'] for x in rows),logout=down,errors=fail,elapsed_including_logout_sec=elapsed,passed_latency=passed,worst_valid_p99_ms=max((x['p99_ms'] or 0) for x in rows))
+    return 0 if passed else 10 if cancelled else 1
 if __name__=='__main__':raise SystemExit(A.run(main()))

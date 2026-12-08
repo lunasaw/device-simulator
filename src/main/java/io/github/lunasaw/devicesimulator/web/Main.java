@@ -28,7 +28,8 @@ public final class Main {
         try (ProtocolEngine gb=gbPort==null?null:new GbEngine("127.0.0.1",Integer.parseInt(gbPort));
              ProtocolEngine onvif=media==null||sub==null?null:onvifFactory.create(URI.create(media), URI.create(sub));
              var c=new Coordinator(Integer.parseInt(env("DS_DEVICE_CAP","50000")),gb,onvif,state.resolve("active-run.fence"));
-             var http=new ConsoleServer(Integer.parseInt(env("DS_HTTP_PORT","18090")),c)) {
+             var n=new NativeRuns(state,state.resolve("active-run.fence"),NativeRuns.Config.fromEnvironment(System.getenv()));
+             var http=new ConsoleServer(Integer.parseInt(env("DS_HTTP_PORT","18090")),c,n)) {
             var end=new CountDownLatch(1);
             var stopped=new CountDownLatch(1);
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -41,7 +42,7 @@ public final class Main {
                 System.out.println("Device Simulator URL: http://127.0.0.1:"+http.port());
                 end.await();
             } finally {
-                try { c.close(); } finally { stopped.countDown(); }
+                try { http.close(); n.close(); c.close(); } finally { stopped.countDown(); }
             }
         }
     }

@@ -9,11 +9,18 @@
 :root{font:16px/1.5 system-ui,sans-serif;color:#f0f5fd;background:#0b1220;--panel:#111e30;--line:#33455e;--muted:#a9bbd2;--cyan:#72e1d6;--warn:#ffc890}
 *{box-sizing:border-box}body{margin:0}main{max-width:1120px;margin:auto;padding:2rem 1.25rem 3rem}header,section{margin-bottom:1.15rem}h1,h2,p{margin:0}h1{font-size:clamp(1.85rem,5vw,2.85rem)}h2{font-size:1.1rem;margin-bottom:.8rem}.eyebrow{color:var(--cyan);letter-spacing:.14em;font-size:.8rem}.muted,small{color:var(--muted)}small{display:block}.layout{display:grid;grid-template-columns:1.05fr 1fr;gap:1.15rem}.box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.1rem;min-width:0}.status{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem}.status strong{color:var(--cyan)}.steps,.metrics{display:grid;list-style:none;padding:0;margin:.85rem 0 0;gap:.5rem}.steps{grid-template-columns:repeat(5,1fr)}.steps li,.metrics div{border:1px solid var(--line);border-radius:8px;padding:.55rem}.steps li[aria-current="step"]{border-color:var(--cyan);color:var(--cyan)}.steps span{display:block;font-size:.72rem;color:var(--muted)}.metrics{grid-template-columns:1fr 1fr}.metrics dt{color:var(--muted);font-size:.86rem}.metrics dd{margin:0;font-size:1.38rem;font-variant-numeric:tabular-nums;font-weight:650;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:.8rem 0}.grid label{min-width:0}.grid input{display:block;width:100%;margin-top:.25rem;padding:.48rem;border:1px solid var(--line);border-radius:6px;background:#0b1627;color:inherit;font:inherit}fieldset{margin:0;padding:0;border:0}fieldset:disabled{opacity:.65}.radios,.actions,.presets{display:flex;flex-wrap:wrap;gap:.45rem .65rem}.radios{margin-top:.65rem}.radios input{accent-color:var(--cyan)}button{font:inherit;color:inherit;background:#172941;border:1px solid #4b6687;border-radius:7px;padding:.45rem .65rem;cursor:pointer}.actions{margin-top:1rem}.primary{background:var(--cyan);color:#09211d;border-color:var(--cyan);font-weight:700}.danger{color:var(--warn);border-color:#947452}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,input:focus-visible{outline:2px solid #9de7ff;outline-offset:3px}[hidden]{display:none!important}.problem{color:var(--warn);overflow-wrap:anywhere}.mono{font-family:ui-monospace,monospace;overflow-wrap:anywhere}.note{margin-top:.35rem}.diagnostics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.5rem;margin:.65rem 0 0;padding:0;list-style:none}.diagnostics li{border:1px solid var(--line);border-radius:7px;padding:.5rem;overflow-wrap:anywhere}.diagnostics strong{display:block}.foot{margin-top:.8rem}.current-config{margin-top:.6rem}
 @media(max-width:750px){.layout{grid-template-columns:1fr}}@media(max-width:450px){main{padding:1.15rem .7rem 2rem}.box{padding:.8rem}.steps{grid-template-columns:repeat(3,1fr)}}
+.mode-tabs{display:flex;gap:.4rem;margin-bottom:1.15rem;flex-wrap:wrap}.mode-tabs [aria-selected="true"]{background:#183a45;border-color:var(--cyan);color:var(--cyan)}.native-head h2{margin:.15rem 0 .1rem;font-size:1.36rem}.native-layout{grid-template-columns:1fr 1fr}.native-steps li{font-size:.9rem}.native-steps li[aria-current="step"] span{color:var(--cyan)}.native-layout select{display:block;width:100%;margin-top:.4rem;padding:.55rem;border:1px solid var(--line);border-radius:7px;color:inherit;background:#0b1627;font:inherit}.native-layout :focus-visible,.mode-tabs :focus-visible{outline:2px solid #9de7ff;outline-offset:3px}.native-gates{border-top:1px solid var(--line);margin-top:1.15rem;padding-top:1rem}.native-gates dl{margin:0 0 .8rem}.native-gates dl div{display:flex;gap:.5rem;justify-content:space-between;padding:.37rem 0;border-bottom:1px solid var(--line)}.native-gates dd{margin:0;font-size:.9rem;color:var(--muted);white-space:nowrap}.native-gates dd[data-tone=pass]{color:var(--cyan)}.native-gates dd[data-tone=fail]{color:var(--warn)}.native-gates a{color:var(--cyan)}.native-trend{margin:1rem 0 0;padding:.7rem 0 0;border-top:1px solid var(--line)}.native-trend svg{width:100%;max-height:135px;color:var(--cyan);margin-top:.45rem}.native-trend figcaption{font-weight:650}.native-trend small:empty{display:none}@media(max-width:750px){.native-layout{grid-template-columns:1fr}}
+.task-link{display:inline-block;border:1px solid var(--line);border-radius:7px;padding:.45rem .65rem;text-decoration:none;color:inherit}.task-link.primary{color:#09211d}.task-breadcrumb{margin-bottom:1rem}.task-breadcrumb a{color:var(--cyan);text-decoration:none}.task-intro h2{font-size:clamp(1.4rem,4vw,2rem);margin:.1rem 0}#new-task-title:focus{outline:none}.task-password{display:block;margin-top:.6rem}.task-inputs input,.task-scenario select,.task-password input{display:block;width:100%;margin:.35rem 0;padding:.52rem;color:inherit;background:#0b1627;border:1px solid var(--line);border-radius:7px;font:inherit}.task-inputs input[readonly]{color:#c1d0e4}.task-inputs label{min-width:0}.task-secret-box{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem;font-size:.9rem;color:var(--muted)}.task-secret-box strong{color:#f0f5fd}.task-rules{margin:.7rem 0 0}.task-rules div{border-bottom:1px solid var(--line);padding:.38rem 0}.task-rules dt{font-size:.88rem;color:var(--muted)}.task-rules dd{margin:0;overflow-wrap:anywhere}.task-scenario{grid-column:1/-1}.task-scenario select{max-width:34rem}@media(max-width:450px){.task-inputs{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <main>
-<header><p class="eyebrow">独立设备模拟器</p><h1>设备压测控制台</h1><p class="muted">初始化 → 注册与观测 → 稳态维持 → 停止并销毁。目标由服务端预设，仅用于已授权的测试环境。</p></header>
+<header id="dashboard-header"><p class="eyebrow">独立设备模拟器</p><h1>设备压测控制台</h1><p class="muted">初始化 → 注册与观测 → 稳态维持 → 停止并销毁。目标由服务端预设，仅用于已授权的测试环境。</p></header>
+<div class="mode-tabs" id="mode-tabs" role="tablist" aria-label="压测方式">
+  <button type="button" role="tab" id="tab-baseline" aria-selected="true" aria-controls="baseline-panel">模拟器基线</button>
+  <button type="button" role="tab" id="tab-native" aria-selected="false" aria-controls="native-panel" tabindex="-1">原生 TCP 验收</button>
+</div>
+<div id="baseline-panel" role="tabpanel" aria-labelledby="tab-baseline">
 <section class="box" aria-labelledby="lifecycle">
   <div class="status"><h2 id="lifecycle">压测进程</h2><strong id="state-label" role="status">读取状态…</strong></div>
   <ol class="steps" aria-label="压测阶段">
@@ -58,6 +65,106 @@
 </section>
 </div>
 <section class="box" aria-labelledby="deps-heading"><h2 id="deps-heading">依赖诊断</h2><p class="muted" id="deps-empty">服务端尚未返回诊断记录。</p><ul class="diagnostics" id="dependencies"></ul></section>
+</div>
+<div id="native-panel" role="tabpanel" aria-labelledby="tab-native" hidden>
+<section class="box native-head" aria-labelledby="native-title">
+  <div class="status"><div><p class="eyebrow">原生服务端验收 · GB28181</p><h2 id="native-title">Sip-Proxy TCP 信令</h2></div><strong id="native-state" role="status">等待连接</strong></div>
+  <p class="muted">固定本机回环，独立 TCP 长连接 · 心跳、鉴权续期、点播信令 · 不含媒体拉流</p>
+  <ol class="steps native-steps" aria-label="原生压测阶段">
+    <li data-phase="initial"><span>01</span>连接检查 / 初始化</li><li data-phase="ramp"><span>02</span>注册爬坡</li><li data-phase="steady"><span>03</span>稳态</li><li data-phase="drain"><span>04</span>停止 / 注销</li><li data-phase="cooldown"><span>05</span>空载观察</li>
+  </ol>
+  <p class="muted current-config">任务 <span class="mono" id="native-run">—</span> · 场景 <span id="native-run-profile">—</span> · <span id="native-connectivity" role="status">等待连接</span></p>
+  <p class="problem note" id="native-message" role="status" hidden></p>
+</section>
+<div class="layout native-layout">
+<section class="box" aria-labelledby="native-config-heading">
+  <h2 id="native-config-heading">任务操作</h2>
+  <p class="muted">创建前确认固定本机测试端、场景及 SIP 规则。</p>
+  <div class="actions">
+    <a class="primary task-link" id="native-new" href="#new-task">新建压测任务</a>
+    <button type="button" class="danger" id="native-stop" disabled>停止并注销</button>
+    <button type="button" id="native-reset" disabled>清除本轮显示</button>
+  </div>
+  <p id="native-error" class="problem note" role="alert" hidden></p>
+  <div class="native-gates">
+    <h2>分项验收</h2>
+    <dl id="native-verdicts">
+      <div><dt>TCP 信令（P99 &lt; 1 秒）</dt><dd id="native-verdict-signal">未核验</dd></div>
+      <div><dt>点播信令事务</dt><dd id="native-verdict-pointplay">未核验</dd></div>
+      <div><dt>注销与会话清理</dt><dd id="native-verdict-cleanup">未核验</dd></div>
+      <div><dt>内存回收</dt><dd id="native-verdict-memory">未核验</dd></div>
+      <div><dt>UDP 冷态</dt><dd id="native-verdict-udpCold">未核验</dd></div>
+    </dl>
+    <p id="native-report-pending" class="muted">核验结果就绪后提供报告。</p>
+    <a id="native-report" href="/api/native/report" target="_blank" rel="noopener" hidden>打开验收图表报告 ↗</a>
+  </div>
+</section>
+<section class="box" aria-labelledby="native-metrics-heading">
+  <h2 id="native-metrics-heading">实测状态</h2>
+  <dl class="metrics">
+    <div><dt>连接数</dt><dd id="native-connections">—</dd></div>
+    <div><dt>轮次 / 计划轮次</dt><dd id="native-round">—</dd></div>
+    <div><dt>匹配回执</dt><dd id="native-acks">—</dd></div>
+    <div><dt>漏回执 / 超时</dt><dd id="native-misses">—</dd></div>
+    <div><dt>最近上报轮次 P99</dt><dd id="native-p99">—</dd></div>
+    <div><dt>实测时长</dt><dd id="native-time">—</dd></div>
+  </dl>
+  <figure class="native-trend">
+    <figcaption>P99 · 页面已收到的轮次采样</figcaption>
+    <p class="muted note" id="native-chart-empty">尚无有效轮次数据；不会填补未上报采样。</p>
+    <svg id="native-chart" viewBox="0 0 420 104" role="img" aria-label="最近实测 P99；完整采样见验收报告" hidden></svg>
+    <small id="native-chart-note" class="note"></small>
+  </figure>
+</section>
+</div>
+</div>
+<div id="new-task-page" aria-labelledby="new-task-title" hidden>
+  <p class="task-breadcrumb"><a id="back-to-native" href="#native">← 返回原生 TCP 验收</a></p>
+  <section class="box task-intro" aria-labelledby="new-task-title">
+    <p class="eyebrow">独立原生 SIP 任务</p>
+    <h2 id="new-task-title" tabindex="-1">新建压测任务</h2>
+    <p class="muted">检查上级参数和默认设备规则，选择一个服务端支持的场景后提交。</p>
+  </section>
+  <form id="native-config">
+    <div class="layout task-layout">
+      <section class="box" aria-labelledby="task-upstream-title">
+        <h2 id="task-upstream-title">上级 SIP 参数</h2>
+        <p class="muted">部署仅允许已核验的本机隔离测试平台，不连接外部服务。</p>
+        <div class="grid task-inputs">
+          <label>上级地址<input id="task-upstream-host" readonly placeholder="等待读取"></label>
+          <label>SIP 端口<input id="task-upstream-port" readonly inputmode="numeric" placeholder="等待选择"></label>
+          <label>上级平台 ID<input id="task-platform-id" readonly inputmode="numeric" placeholder="等待读取"></label>
+          <label>注册用户名<input id="task-sip-user" readonly placeholder="由运行器配置"></label>
+        </div>
+        <div id="task-secret-fixed" class="task-secret-box"><strong>注册密码</strong><span id="task-secret-status">仅由服务器持有，不回显</span></div>
+        <label class="task-password" id="task-password-label" for="task-password" hidden>本轮注册密码（可选）
+          <input id="task-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" aria-describedby="task-password-help" disabled>
+          <small id="task-password-help">仅适用于本机测试夹具的临时凭据。留空使用部署配置；密码不显示在任务状态或报告中。</small>
+        </label>
+        <small id="task-upstream-transport" class="note"></small>
+      </section>
+      <section class="box" aria-labelledby="task-rules-title">
+        <h2 id="task-rules-title">默认 SIP 规则</h2>
+        <p class="muted">按所选场景生成标准设备身份和节奏，不发送自定义负载。</p>
+        <dl class="task-rules">
+          <div><dt>设备编号规则</dt><dd class="mono" id="task-device-ids">—</dd></div>
+          <div><dt>心跳间隔</dt><dd id="task-heartbeat">—</dd></div>
+          <div><dt>注册续期间隔</dt><dd id="task-renewal">—</dd></div>
+          <div><dt>设备注册有效期</dt><dd id="task-expiry">—</dd></div>
+        </dl>
+      </section>
+      <section class="box task-scenario" aria-labelledby="task-scenario-title">
+        <h2 id="task-scenario-title">选择场景</h2>
+        <label for="native-profile">验收场景</label>
+        <select id="native-profile" required disabled><option value="">等待服务端场景</option></select>
+        <p id="native-profile-description" class="muted note">选择不会启动任务。只运行你明确提交的场景。</p>
+        <p id="task-availability" class="muted note" role="status">正在检查运行器和配置…</p>
+        <p id="task-error" class="problem note" role="alert" hidden></p>
+        <div class="actions"><button type="submit" class="primary" id="native-start" disabled>提交并启动压测</button><a href="#native" class="task-link">取消</a></div>
+      </section>
+    </div>
+  </form>
+</div>
 </main>
 <script>
 'use strict';
@@ -77,6 +184,7 @@ function controls(){
   el('init').disabled=!(active&&canInit(snapshot));
   el('start').disabled=!(active&&state==='READY');
   el('stop').disabled=!(active&&(['INITIALIZING','READY','RAMPING','STEADY'].includes(state)));
+  nativeControls();
 }
 function clock(ms){if(!Number.isFinite(ms)||ms<0)return '—';const s=Math.floor(ms/1000);return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(n=>String(n).padStart(2,'0')).join(':');}
 const resultLabels={NOT_STARTED:'未开始',UNKNOWN:'未确认',PENDING:'进行中',COMPLETE:'已完成',NO_PENDING_ACK:'无待确认',UNVERIFIED:'未核验',INCOMPLETE:'未完成',FAILED:'失败',PASSED:'通过',PASS:'通过'};
@@ -123,8 +231,9 @@ function preview(){
   const c=choice();
   put('gb-preview',fmt(c?.gb));put('onvif-preview',fmt(c?.onvif));
 }
-async function api(path,method='GET'){
-  const response=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000)});
+async function api(path,method='GET',body){
+  const response=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000),
+    ...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
   let data; try{data=await response.json();}catch{throw new Error('服务端返回了无法读取的响应（HTTP '+response.status+'）。');}
   if(!response.ok)throw new Error(data?.error||('请求失败（HTTP '+response.status+'）。'));
   return data;
@@ -166,6 +275,229 @@ for(const btn of document.querySelectorAll('[data-preset]'))btn.addEventListener
 el('start').addEventListener('click',()=>void act('/api/start'));
 el('stop').addEventListener('click',()=>void act('/api/stop'));
 async function poll(){await refresh();setTimeout(poll,document.hidden?4000:900);}
+const nativeStates={IDLE:'待启动',INITIALIZING:'初始化中',RAMPING:'注册爬坡',STEADY:'稳态运行',DRAINING:'注销中',COOLDOWN:'空载观察',COMPLETE:'已完成',FAILED:'本轮失败',CANCELLED:'已取消',UNKNOWN:'结果待复核'};
+const nativePhases={IDLE:'',INITIALIZING:'initial',RAMPING:'ramp',STEADY:'steady',DRAINING:'drain',COOLDOWN:'cooldown'};
+const nativeVerdicts={PASS:['通过','pass'],FAIL:['未通过','fail'],PENDING:['待最终核验','pending'],UNVERIFIED:['未核验','pending']};
+const nativePorts={'tcp-smoke':25112,'tcp-10k':25060};
+const nativeProfiles={'tcp-smoke':'TCP 冒烟 · 128 台','tcp-10k':'TCP 稳态 · 1 万连接'};
+const nativeTerminal=['COMPLETE','FAILED','CANCELLED'];
+const tabNames=['baseline','native'];
+const svgNamespace='http://www.w3.org/2000/svg';
+let selectedTab='baseline', nativeSnapshot=null, nativePending=false, nativeConnected=false;
+let nativeRevision=0, nativeTimer=0, nativeRun=null, nativeWaves=new Map();
+let taskConfig=null, taskConfigVersion=0, taskOpen=false;
+const nativeNum=n=>Number.isFinite(n)&&n>=0;
+const msFmt=n=>nativeNum(n)?nf.format(n)+' ms':'—';
+function nativeControls(){
+  const s=nativeSnapshot, interactive=nativeConnected&&!nativePending&&s?.configured===true;
+  const pick=taskOpen&&interactive&&!s.active&&s.state==='IDLE'&&taskConfig?.configured===true&&!legacyInFlight();
+  const nativeActive=s?.active===true;
+  const crossBlocked=nativeActive||s?.state==='UNKNOWN';
+  el('native-profile').disabled=!pick;
+  el('native-start').disabled=!(pick&&selectedProfile());
+  el('task-password').disabled=!(pick&&taskConfig.allowCredentialOverride===true);
+  if(taskOpen&&taskConfig){put('task-availability',pick?(selectedProfile()?'已核对服务端配置，可以提交。':'已核对服务端配置；请选择场景。'):!nativeConnected?'暂不能确认运行状态，提交已禁用。':!taskConfig.configured?'原生运行器未配置，不可启动。':'现在无法新建：已有任务，或等待停止及核验完成。');}
+  el('native-stop').disabled=!(interactive&&nativeActive&&['INITIALIZING','RAMPING','STEADY'].includes(s.state));
+  el('native-reset').disabled=!(interactive&&!nativeActive&&nativeTerminal.includes(s.state));
+  const hasReport=nativeConnected&&s?.reportReady===true;
+  el('native-report').hidden=!hasReport;
+  el('native-report-pending').hidden=hasReport;
+  if(crossBlocked)for(const id of ['parameters','init','start'])el(id).disabled=true;
+}
+function svgPart(tag,attrs){
+  const n=document.createElementNS(svgNamespace,tag);
+  for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
+  return n;
+}
+function nativeChart(progress){
+  if(nativeNum(progress.round)&&progress.round>0){
+    if(nativeNum(progress.p99Ms))nativeWaves.set(progress.round,progress.p99Ms);
+    else nativeWaves.delete(progress.round);
+  }
+  const values=[...nativeWaves].sort(([a],[b])=>a-b);
+  const svg=el('native-chart');
+  el('native-chart-empty').hidden=values.length>0;
+  svg.toggleAttribute('hidden',values.length===0);
+  svg.style.display=values.length?'':'none';
+  put('native-chart-note','');
+  if(values.length===0){svg.replaceChildren();return;}
+  const maximum=Math.max(10,...values.map(([,v])=>v));
+  const range=Math.max(1,progress.totalRounds||values.at(-1)[0]);
+  const scaleX=n=>10+400*(n-1)/Math.max(1,range-1);
+  const scaleY=m=>94-84*m/maximum;
+  const nodes=[svgPart('path',{d:'M10 10V94H410',fill:'none',stroke:'#56687c'})];
+  // Do not connect non-adjacent samples: their intermediate values were never observed here.
+  for(const [i,[round,value]] of values.entries()){
+    const old=values[i-1];
+    if(old?.[0]===round-1)nodes.push(svgPart('line',{x1:scaleX(old[0]),y1:scaleY(old[1]),x2:scaleX(round),y2:scaleY(value),stroke:'currentColor','stroke-width':2}));
+    const point=svgPart('circle',{cx:scaleX(round),cy:scaleY(value),r:3,fill:'currentColor'});
+    const title=svgPart('title',{});title.textContent='第 '+round+' 轮：'+msFmt(value);point.append(title);nodes.push(point);
+  }
+  svg.replaceChildren(...nodes);
+  put('native-chart-note','已显示 '+values.length+' 个采样；纵轴上限 '+msFmt(maximum)+'。完整记录见报告。');
+}
+function acceptNative(s){
+  if(!s||!Object.hasOwn(nativeStates,s.state)||typeof s.configured!=='boolean'||typeof s.active!=='boolean')throw new Error('状态无效');
+  const p=s.progress&&typeof s.progress==='object'?s.progress:{};
+  if(nativeRun!==s.runId){nativeRun=s.runId;nativeWaves=new Map();}
+  nativeSnapshot=s;nativeConnected=true;
+  const phase=nativePhases[s.state]||(s.active?s.phase:'');
+  for(const node of document.querySelectorAll('.native-steps [data-phase]')){
+    if(node.dataset.phase===phase)node.setAttribute('aria-current','step');else node.removeAttribute('aria-current');
+  }
+  put('native-state',s.configured?nativeStates[s.state]:'原生运行器未配置');
+  put('native-connectivity','本机状态已同步');
+  put('native-run',s.runId||'—');
+  put('native-run-profile',nativeProfiles[s.profile]||'—');
+  for(const k of ['connections','acks','misses'])put('native-'+k,fmt(p[k]));
+  put('native-round',nativeNum(p.round)&&nativeNum(p.totalRounds)?fmt(p.round)+' / '+fmt(p.totalRounds):'—');
+  put('native-p99',msFmt(p.p99Ms));
+  put('native-time',clock(p.elapsedMs??s.elapsedMs));
+  for(const k of ['signal','pointplay','cleanup','memory','udpCold']){
+    const key='native-verdict-'+k, v=s.verdicts?.[k];
+    const [label,tone]=Object.hasOwn(nativeVerdicts,v)?nativeVerdicts[v]:nativeVerdicts.UNVERIFIED;
+    put(key,label);el(key).dataset.tone=tone;
+  }
+  problem('native-message',typeof s.message==='string'&&s.message?s.message:!s.configured?'请先由本机管理员配置原生运行器。':s.state==='UNKNOWN'?'上一次清理未确认，暂不能开始新一轮。':'');
+  nativeChart(p);controls();nativeControls();
+}
+async function refreshNative(){
+  if(nativePending)return;
+  const version=nativeRevision;
+  try{
+    const data=await api('/api/native/status');
+    if(version===nativeRevision&&selectedTab==='native')acceptNative(data);
+  }catch{
+    if(version!==nativeRevision||selectedTab!=='native')return;
+    nativeConnected=false;put('native-connectivity','连接中断，显示上次记录');nativeControls();
+  }
+}
+function queueNative(delay){
+  clearTimeout(nativeTimer);
+  if(selectedTab==='native')nativeTimer=setTimeout(async()=>{await refreshNative();queueNative(document.hidden?4000:900);},delay);
+}
+async function nativeAct(action){
+  const btn=el('native-'+action);
+  if(btn.disabled||nativePending||selectedTab!=='native')return;
+  const selected=selectedProfile();
+  if(action==='start'&&(!taskOpen||!selected))return;
+  let body, hasPassword=false;
+  if(action==='start'){
+    const password=taskConfig.allowCredentialOverride===true?el('task-password').value:'';
+    if(password&&!/^[A-Za-z0-9!@#%^*._+=-]{12,128}$/.test(password)){
+      problem('task-error','临时密码需为 12–128 位英文字母、数字或支持的符号（!@#%^*._+=-）。');
+      el('task-password').focus();return;
+    }
+    const u=taskConfig.upstream;
+    // Only assert the exact supported server-provided test target. UI inputs cannot set the destination.
+    if(!u||u.host!=='127.0.0.1'||u.transport!=='TCP'||!/^\d{20}$/.test(u.platformId)||selected.port!==nativePorts[selected.id]){
+      problem('task-error','本机测试配置与场景不匹配，未发起请求。');return;
+    }
+    hasPassword=password.length>0;
+    body={profile:selected.id,upstream:{host:u.host,port:selected.port,platformId:u.platformId,transport:u.transport,...(hasPassword?{password}:{})}};
+    if(hasPassword)field('task-password','');
+  }
+  nativePending=true;nativeRevision++;nativeControls();problem('native-error','');problem('task-error','');
+  try{
+    const data=await api('/api/native/'+action,'POST',body);
+    if(!data||!Object.hasOwn(nativeStates,data.state))throw new Error('任务未确认，请查看服务端状态。');
+    acceptNative(data);
+    if(action==='start')location.hash='native';
+  }catch(e){
+    problem(taskOpen?'task-error':'native-error',hasPassword?'启动未确认。请检查本机运行器状态后再试。':e.message||'操作未确认，请查看服务端状态。');
+  }finally{
+    nativePending=false;nativeControls();queueNative(0);
+  }
+}
+function selectTab(name,focus=false){
+  if(!tabNames.includes(name))return;
+  selectedTab=name;nativeRevision++;
+  for(const tab of tabNames){
+    const btn=el('tab-'+tab), selected=tab===name;
+    btn.setAttribute('aria-selected',String(selected));btn.tabIndex=selected?0:-1;
+    el(tab+'-panel').hidden=!selected||taskOpen;
+    if(selected&&focus)btn.focus();
+  }
+  if(name==='native'){
+    nativeConnected=false;
+    put('native-connectivity','正在读取本机状态');nativeControls();
+  }
+  queueNative(0);
+}
+for(const name of tabNames){
+  const btn=el('tab-'+name);
+  btn.addEventListener('click',()=>{if(taskOpen||location.hash==='#native'){location.hash=name==='native'?'native':'baseline';}else selectTab(name);});
+  btn.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    const next=e.key==='Home'?'baseline':e.key==='End'?'native':tabNames.find(t=>t!==name);
+    if(taskOpen||location.hash==='#native'){location.hash=next;el('tab-'+next).focus();}else selectTab(next,true);
+  });
+}
+el('native-profile').addEventListener('change',()=>{field('task-password','');problem('task-error','');renderTaskFields();nativeControls();});
+el('task-password').addEventListener('input',()=>problem('task-error',''));
+el('native-config').addEventListener('submit',e=>{e.preventDefault();void nativeAct('start');});
+el('native-stop').addEventListener('click',()=>void nativeAct('stop'));
+el('native-reset').addEventListener('click',()=>void nativeAct('reset'));
+
+function legacyInFlight(){return ['INITIALIZING','READY','RAMPING','STEADY','DRAINING','DESTROYING'].includes(snapshot?.state);}
+function selectedProfile(){return taskConfig?.profiles?.find(p=>p.id===el('native-profile').value);}
+function boundedText(v){return typeof v==='string'&&v.length<=128?v:'';}
+function field(id,value){el(id).value=value??'';}
+function seconds(v){return Number.isSafeInteger(v)&&v>0?fmt(v)+' 秒':'—';}
+function renderTaskFields(){
+  const c=taskConfig, profile=selectedProfile();
+  const upstream=c?.upstream??{}, rules=profile?.rules??c?.rules??{};
+  field('task-upstream-host',boundedText(profile?.host??upstream.host));
+  const port=profile?.port??upstream.port;
+  field('task-upstream-port',Number.isSafeInteger(port)&&port>0&&port<=65535?port:'');
+  field('task-platform-id',boundedText(profile?.platformId??upstream.platformId));
+  field('task-sip-user',upstream.usernameMode==='per-device-id'?'按设备编号使用独立用户名':boundedText(upstream.username));
+  put('task-secret-status',upstream.passwordConfigured===true?'已配置，密码仅由服务器持有':upstream.passwordConfigured===false?'服务端尚未配置，不回显':'仅由服务器持有，不回显');
+  el('task-password-label').hidden=c?.allowCredentialOverride!==true;
+  put('task-upstream-transport',upstream.transport==='TCP'?'TCP · '+(boundedText(upstream.alias)||'本地隔离测试平台'):'');
+  put('task-device-ids',boundedText(rules.deviceIdTemplate)||'—');
+  put('task-heartbeat',seconds(rules.heartbeatSeconds));
+  put('task-renewal',seconds(rules.renewalSeconds));
+  put('task-expiry',seconds(rules.registrationExpirySeconds));
+  put('native-profile-description',profile?'已选 '+nativeProfiles[profile.id]+(nativeNum(profile.steadySeconds)?' · '+seconds(profile.steadySeconds):'')+(nativeNum(profile.totalRounds)?' · '+fmt(profile.totalRounds)+' 个轮次':'')+'。确认后提交。':'选择不会启动任务。只运行你明确提交的场景。');
+}
+function setTaskOptions(profiles){
+  const select=el('native-profile'), current=select.value;
+  select.replaceChildren(new Option(profiles.length?'请选择':'暂无可用场景',''),...profiles.map(p=>new Option(nativeProfiles[p.id],p.id)));
+  if(profiles.some(p=>p.id===current))select.value=current;
+}
+async function fetchTaskConfig(){
+  const version=++taskConfigVersion;
+  taskConfig=null;setTaskOptions([]);renderTaskFields();nativeControls();
+  problem('task-error','');put('task-availability','正在检查运行器和配置…');
+  try{
+    const data=await api('/api/native/config');
+    if(version!==taskConfigVersion||!taskOpen)return;
+    if(!data||typeof data.configured!=='boolean'||!Array.isArray(data.profiles))throw new Error('服务端未提供可验收场景。');
+    const profiles=data.profiles.filter(p=>p&&typeof p.id==='string'&&Object.hasOwn(nativeProfiles,p.id));
+    taskConfig={...data,profiles};setTaskOptions(profiles);renderTaskFields();nativeControls();
+    if(!profiles.length)put('task-availability','服务端尚未提供可用场景。');
+  }catch(e){
+    if(version!==taskConfigVersion||!taskOpen)return;
+    put('task-availability','暂不能核对上级配置，无法提交任务。');
+    problem('task-error',e.message||'配置读取失败。');nativeControls();
+  }
+}
+function applyRoute(){
+  taskOpen=location.hash==='#new-task';
+  el('new-task-page').hidden=!taskOpen;
+  el('mode-tabs').hidden=taskOpen;el('dashboard-header').hidden=taskOpen;
+  if(taskOpen){
+    selectTab('native');el('new-task-title').focus();
+    void fetchTaskConfig();
+  }else{
+    taskConfigVersion++;taskConfig=null;field('task-password','');
+    selectTab(location.hash==='#native'?'native':'baseline');
+  }
+}
+window.addEventListener('hashchange',applyRoute);
+applyRoute();
 preview();void poll();
 </script>
 </body>

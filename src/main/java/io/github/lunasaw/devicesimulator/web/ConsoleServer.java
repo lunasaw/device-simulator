@@ -18,13 +18,18 @@ import java.util.concurrent.TimeUnit;
 public final class ConsoleServer implements AutoCloseable {
     private final HttpServer server;
     private final Coordinator coordinator;
+    private final NativeRuns nativeRuns;
+    private final Object mutation = new Object();
     private final ObjectMapper json = new ObjectMapper();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2,4,30,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.CallerRunsPolicy());
     private final byte[] page;
 
     public ConsoleServer(int port, Coordinator c) throws IOException {
-        coordinator = c;
+        this(port,c,null);
+    }
+    ConsoleServer(int port, Coordinator c, NativeRuns n) throws IOException {
+        coordinator = c; nativeRuns=n;
         try(var resource=ConsoleServer.class.getResourceAsStream("/index.html")) {
             if(resource==null) throw new IOException("index.html missing");
             page=resource.readAllBytes();
@@ -53,9 +58,12 @@ public final class ConsoleServer implements AutoCloseable {
                 return;
             }
             if(path.equals("/api/status") && method.equals("GET")) { reply(request,200,coordinator.snapshot()); return; }
+            if(path.startsWith("/api/native/")) { nativeExchange(request,path,method); return; }
             if(!method.equals("POST")) { reply(request,404,Map.of("error","NOT_FOUND"));return; }
             try {
                 boolean ok;
+                synchronized(mutation) {
+                if (nativeRuns!=null && nativeRuns.blocksLegacy()) { reply(request,409,Map.of("error","NATIVE_RUN_FENCED")); return; }
                 switch(path) {
                     case "/api/init" -> {
                         var p=params(request.getRequestURI().getRawQuery());
@@ -68,6 +76,7 @@ public final class ConsoleServer implements AutoCloseable {
                     case "/api/stop","/api/destroy" -> ok=coordinator.stop();
                     default -> { reply(request,404,Map.of("error","NOT_FOUND"));return; }
                 }
+                }
                 if (ok) reply(request,202,coordinator.snapshot());
                 else {
                     var snapshot=coordinator.snapshot();
@@ -75,6 +84,69 @@ public final class ConsoleServer implements AutoCloseable {
                 }
             } catch(IllegalArgumentException e) { reply(request,400,Map.of("error","INVALID_SCENARIO")); }
         }
+    }
+    private void nativeExchange(HttpExchange request,String path,String method) throws IOException {
+        if(nativeRuns==null){ reply(request,404,Map.of("error","NATIVE_RUNNER_UNAVAILABLE"));return; }
+        if(method.equals("GET") && path.equals("/api/native/config")) { reply(request,200,nativeRuns.taskConfig());return; }
+        if(method.equals("GET") && path.equals("/api/native/status")) { reply(request,200,nativeRuns.snapshot());return; }
+        if(method.equals("GET") && path.equals("/api/native/report")) {
+            var bytes=nativeRuns.report();
+            if(bytes==null){ reply(request,404,Map.of("error","REPORT_UNAVAILABLE"));return; }
+            request.getResponseHeaders().set("Content-Security-Policy","sandbox allow-downloads; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'");
+            send(request,200,"text/html; charset=utf-8",bytes);
+            return;
+        }
+        if(method.equals("GET") && path.startsWith("/api/native/report/")) {
+            String name=path.substring("/api/native/report/".length());
+            var bytes=nativeRuns.reportCsv(name);
+            if(bytes==null){ reply(request,404,Map.of("error","REPORT_UNAVAILABLE"));return; }
+            request.getResponseHeaders().set("Content-Disposition","attachment; filename="+name);
+            send(request,200,"text/csv; charset=utf-8",bytes);
+            return;
+        }
+        if(!method.equals("POST")) { reply(request,404,Map.of("error","NOT_FOUND"));return; }
+        try {
+            boolean ok;
+            var fields=params(request.getRequestURI().getRawQuery());
+            NativeRuns.TaskInput task=null;
+            if (path.equals("/api/native/start")) {
+                byte[] body=request.getRequestBody().readNBytes(2049);
+                if (body.length>2048) throw new IllegalArgumentException();
+                if (body.length==0) {
+                    if(!fields.keySet().equals(Set.of("profile"))) throw new IllegalArgumentException();
+                    task=new NativeRuns.TaskInput(NativeRuns.profile(fields.get("profile")).id(),null);
+                } else {
+                    var types=request.getRequestHeaders().get("Content-Type");
+                    if(!fields.isEmpty() || types==null || types.size()!=1
+                        || !types.get(0).split(";",2)[0].strip().equalsIgnoreCase("application/json"))
+                        throw new IllegalArgumentException();
+                    try {
+                        task=nativeRuns.validateTask(json.reader()
+                            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                            .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body));
+                    } catch (com.fasterxml.jackson.core.JacksonException invalidJson) {
+                        throw new IllegalArgumentException();
+                    }
+                }
+            }
+            try(var draft=task) {
+            synchronized(mutation) {
+                switch(path) {
+                    case "/api/native/start" -> ok=coordinator.permitsNativeRun() && nativeRuns.start(draft);
+                    case "/api/native/stop" -> {
+                        if(!fields.isEmpty()) throw new IllegalArgumentException();
+                        ok=nativeRuns.stop();
+                    }
+                    case "/api/native/reset" -> {
+                        if(!fields.isEmpty()) throw new IllegalArgumentException();
+                        ok=nativeRuns.reset();
+                    }
+                    default -> { reply(request,404,Map.of("error","NOT_FOUND"));return; }
+                }
+            }
+            }
+            reply(request,ok?202:409,nativeRuns.snapshot());
+        } catch(IllegalArgumentException invalid) { reply(request,400,Map.of("error","INVALID_NATIVE_PROFILE")); }
     }
     private static int number(Map<String,String> p,String key,int fallback) {
         return p.containsKey(key)?Integer.parseInt(p.get(key)):fallback;
