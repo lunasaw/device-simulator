@@ -1,0 +1,50 @@
+name: Paired ONVIF Compose cold proof
+on:
+  push:
+    branches: ['test/paired-onvif-compose']
+permissions:
+  contents: read
+jobs:
+  cold-paired-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate container-local Compose topology
+        run: |
+          set -euo pipefail
+          docker compose -f compose.onvif-paired.yaml --profile proof config --format json > /tmp/onvif-paired-compose.json
+          python3 - <<'PY'
+          import json
+          with open('/tmp/onvif-paired-compose.json') as f:
+              services = json.load(f)['services']
+          assert set(services) == {'simulator', 'probe'}
+          assert services['simulator']['network_mode'] == 'none'
+          assert services['probe']['network_mode'] == 'service:simulator'
+          assert not any(service.get('ports') for service in services.values())
+          PY
+      - name: Cold build and verify runtime image packaging
+        run: |
+          set -euo pipefail
+          compose=(docker compose -p onvif-paired-ci -f compose.onvif-paired.yaml --profile proof)
+          "${compose[@]}" build --pull --no-cache
+          docker image inspect device-simulator-onvif-paired:local --format 'runtime_image_id={{.Id}}'
+          docker image inspect device-simulator-onvif-paired-proof:local --format 'proof_image_id={{.Id}}'
+          docker run --rm --network none --entrypoint /bin/sh device-simulator-onvif-paired:local -ec             'ls /app/lib/onvif-*; test ! -e /proof; test -s /app/licenses/Onvif-Proxy-LICENSE; cat /app/licenses/Onvif-Proxy-SOURCE'
+      - name: Boot the cold runtime and verify real loopback ONVIF
+        run: |
+          set -euo pipefail
+          compose=(docker compose -p onvif-paired-ci -f compose.onvif-paired.yaml --profile proof)
+          cleanup() {
+            "${compose[@]}" logs --no-color || true
+            "${compose[@]}" down -v --remove-orphans
+          }
+          trap cleanup EXIT
+          "${compose[@]}" up --no-build -d simulator
+          container=$("${compose[@]}" ps -q simulator)
+          [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none ]
+          [ "$(docker inspect --format '{{.Config.User}}' "$container")" = 10001:10001 ]
+          "${compose[@]}" run --pull never -T --rm --no-deps probe
+          "${compose[@]}" down -v --remove-orphans
+          [ -z "$("${compose[@]}" ps -a -q)" ]
+          trap - EXIT
