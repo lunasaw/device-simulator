@@ -34,6 +34,7 @@ public final class PairedOnvifEngine implements ProtocolEngine {
     private static final int FD_RESERVE = 96;
     private static final String LOOPBACK = "127.0.0.1";
     private static final Duration DISCOVERY_TIMEOUT = Duration.ofMillis(250);
+    private static final int DISCOVERY_ATTEMPTS = 2;
     public record Endpoint(URI soap, InetSocketAddress discovery) {}
 
     /** A fixed read-only Profile G subset; this does not start an RTSP source or record anything. */
@@ -167,11 +168,18 @@ public final class PairedOnvifEngine implements ProtocolEngine {
             synchronized (state) {
                 if (closed || cameras.get(deviceId) != candidate) return;
             }
-            var replies = new Discovery().unicast(candidate.endpoint.discovery(), DISCOVERY_TIMEOUT);
-            if (replies.size() == 1 && candidate.endpoint.soap().equals(replies.get(0).deviceService())
-                    && ("urn:uuid:" + candidate.identity.endpointId()).equals(replies.get(0).endpointId())) {
-                var info = client.deviceInformation(candidate.endpoint.soap(), credentials);
-                ok = deviceId.equals(info.model()) && candidate.identity.serialNumber().equals(info.serial());
+            var discovery = new Discovery();
+            for (int attempt = 0; attempt < DISCOVERY_ATTEMPTS; attempt++) {
+                var replies = discovery.unicast(candidate.endpoint.discovery(), DISCOVERY_TIMEOUT);
+                // A cold listener/parser can miss the first bounded window. Retry
+                // silence only; do not accept or retry competing/wrong identities.
+                if (replies.isEmpty()) continue;
+                if (replies.size() == 1 && candidate.endpoint.soap().equals(replies.get(0).deviceService())
+                        && ("urn:uuid:" + candidate.identity.endpointId()).equals(replies.get(0).endpointId())) {
+                    var info = client.deviceInformation(candidate.endpoint.soap(), credentials);
+                    ok = deviceId.equals(info.model()) && candidate.identity.serialNumber().equals(info.serial());
+                }
+                break;
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
