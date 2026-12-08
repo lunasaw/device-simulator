@@ -2,8 +2,9 @@
 import json
 import os
 from pathlib import Path
-import re
-import subprocess
+import stat
+import time
+import uuid
 
 def _stat(pid, entry):
     proc = Path(f"/proc/{pid}")
@@ -18,33 +19,37 @@ def _stat(pid, entry):
               if row.startswith(("Threads:", "VmRSS:", "VmHWM:"))}
     return start, dict(fields, fds=len(list((proc / "fd").iterdir())))
 
-def attach_targets(sim, peers):
+def attach_targets(sim, peers, ports):
     labels = [("sim", sim, "io.github.lunasaw.devicesimulator.web.Main")]
-    labels.extend((f"peer-{i}", pid, "io.github.lunasaw.devicesimulator.peer.SipLabPeer") for i,pid in enumerate(peers))
+    labels.extend((f"peer-{port}",pid,"io.github.lunasaw.devicesimulator.peer.SipLabPeer") for pid,port in zip(peers,ports))
     return [(label,pid,entry,_stat(pid,entry)[0]) for label,pid,entry in labels]
 
-def record(directory, cycle, targets, jcmd):
+def record(directory, cycle, targets, channel):
+    box=Path(channel)
+    assert stat.S_IMODE(box.lstat().st_mode)==0o700 and not box.is_symlink(), "private diagnostic channel required"
     result = {"cycle": cycle, "processes": {}}
     for label,pid,entry,start in targets:
         if _stat(pid,entry)[0] != start:
             raise ValueError("lab PID reused")
-        def tool(*args):
-            return subprocess.run([jcmd,str(pid),*args],stdin=subprocess.DEVNULL,
-                                  capture_output=True,check=True,timeout=15,text=True).stdout
-        tool("GC.run")
-        heap = tool("GC.heap_info")
-        native = tool("VM.native_memory","summary")
-        match = re.search(r"garbage-first heap\s+total\s+(\d+)K,\s+used\s+(\d+)K",heap)
-        if not match or "Native Memory Tracking" not in native:
-            raise ValueError("analyzable G1/NMT metrics unavailable")
+        nonce=uuid.uuid4().hex
+        response=box/f"{label}-{nonce}.json"
+        tmp=box/f"{label}-{nonce}.tmp"
+        with tmp.open("x") as f:
+            f.write(nonce+"\n")
+        tmp.rename(box/f"{label}.request")
+        until=time.monotonic()+15
+        while not response.exists() and time.monotonic()<until:
+            time.sleep(.1)
+        if not response.is_file() or response.is_symlink():
+            raise TimeoutError(f"no post-GC sample from {label}")
+        sample=json.loads(response.read_text())
+        response.unlink()
+        assert sample.pop("nonce")==nonce and sample.pop("pid")==pid
+        assert sample["gcAfter"]>sample["gcBefore"]>=0, (label,"no confirmed GC")
         start_after, fields = _stat(pid,entry)
         if start_after != start:
             raise ValueError("lab process changed while sampling")
-        result["processes"][label] = dict(fields, heapCommittedKiB=int(match.group(1)),
-                                           heapLiveKiB=int(match.group(2)))
-        native_match = re.search(r"Total: reserved=(\d+)KB, committed=(\d+)KB",native)
-        if native_match:
-           result["processes"][label]["nativeCommittedKiB"] = int(native_match.group(2))
+        result["processes"][label] = dict(fields,**sample)
     out = Path(directory) / f"cycle-{cycle:02}.json"
     with out.open("x") as f:
         json.dump(result,f,indent=2,sort_keys=True)

@@ -80,6 +80,7 @@ public final class SipLabPeer {
                     .forEach(logger -> logger.setLevel(level));
         }
 
+        io.github.lunasaw.devicesimulator.core.LabMemoryTelemetry.install("peer-"+webPort);
         LabSessions sessions = new LabSessions(Duration.ofSeconds(heartbeatSeconds), System::nanoTime);
         // Sip-Proxy publishes the registration event after its 200 response. Serialize
         // only handlers for the same device stripe so a fast MESSAGE cannot overtake it.

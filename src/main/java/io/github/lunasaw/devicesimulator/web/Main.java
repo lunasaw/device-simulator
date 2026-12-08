@@ -21,6 +21,7 @@ public final class Main {
     }
 
     static void launch(OnvifFactory onvifFactory) throws Exception {
+        io.github.lunasaw.devicesimulator.core.LabMemoryTelemetry.install("sim");
         Path state=Path.of(env("DS_STATE_DIR","state"));
         Files.createDirectories(state);
         var gbPort=System.getenv("DS_GB_LAB_PORT");

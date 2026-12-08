@@ -35,8 +35,8 @@ memory=None
 if a.gc_diagnostics:
     assert a.cycles >= 3 and a.steady <= 30, "GC diagnostics must be a separate short-cycle run"
     a.gc_diagnostics.mkdir(mode=0o700, parents=True, exist_ok=False)
-    memory=attach_targets(a.sim_pid, a.peer_pid)
-    jcmd=os.environ.get("DS_JCMD","jcmd")
+    memory=attach_targets(a.sim_pid, a.peer_pid, ports)
+    channel=os.environ["DS_MEMORY_PROBE_DIR"]
 
 def json_at(port, path, post=False):
     req = Request(f"http://127.0.0.1:{port}{path}", method="POST" if post else "GET")
@@ -147,7 +147,7 @@ with a.out.open("x") as out:
                 time.sleep(60)
                 # No pacing is active during memory recording.
                 assert status()["allocated"]==0 and evidence()["activeRegistrations"]==0
-                record(a.gc_diagnostics,cycle,memory,jcmd)
+                record(a.gc_diagnostics,cycle,memory,channel)
         if memory is not None:
             check_summary(a.gc_diagnostics,a.cycles)
             emit("pass_diagnostic_memory")
