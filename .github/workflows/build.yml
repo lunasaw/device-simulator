@@ -32,3 +32,22 @@ jobs:
           peer=$(docker inspect --format '{{.State.Pid}}' "$(docker compose ps -q peer)")
           sudo python3 scripts/accept-sip-lab.py --count 2 --steady 7 --cycles 2 --sample 1 --rate 20 --sim-pid "$sim" --peer-pid "$peer" --out /tmp/simulator-compose.jsonl
           tail -1 /tmp/simulator-compose.jsonl
+      - name: Browser lifecycle with independent SIP evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock playwright@1.62.1
+          npx playwright install --with-deps chromium
+          trap 'docker compose down -v' EXIT
+          docker compose up -d
+          for n in $(seq 1 45); do
+            if curl -fsS --max-time 1 http://127.0.0.1:18081/api/evidence >/dev/null && curl -fsS --max-time 1 http://127.0.0.1:18090/api/status >/dev/null; then break; fi
+            sleep 1
+          done
+          SIP_BROWSER_E2E=1 SIP_BROWSER_ARTIFACTS="$RUNNER_TEMP/browser-evidence" node scripts/browser-e2e.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-evidence
+          path: ${{ runner.temp }}/browser-evidence
+          if-no-files-found: ignore

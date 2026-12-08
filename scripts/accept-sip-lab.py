@@ -100,5 +100,16 @@ with a.out.open("x") as out:
             emit("destroyed",cycle=cycle,status=s,evidence=ev)
         emit("pass_lifecycle_only", scope="excludes browser interaction, 100-device perturbation, post-GC heap and Docker")
     finally:
-        if status()["state"] in ("INITIALIZING","READY","RAMPING","STEADY"):
+        state=status()["state"]
+        if state in ("INITIALIZING","READY","RAMPING","STEADY"):
             json_at(a.console_port,"/api/stop",True)
+        if state in ("INITIALIZING","READY","RAMPING","STEADY","DRAINING","DESTROYING"):
+            end=time.monotonic()+max(125, a.count/a.rate+20)
+            while time.monotonic()<end:
+                snapshot=status()
+                if snapshot["state"] in ("DESTROYED","FAILED"):
+                    emit("finally_cleanup",status=snapshot,evidence=evidence())
+                    break
+                time.sleep(.25)
+            else:
+                emit("cleanup_deadline_exceeded",status=status(),evidence=evidence())

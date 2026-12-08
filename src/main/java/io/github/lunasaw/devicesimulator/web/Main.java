@@ -11,15 +11,23 @@ import java.util.concurrent.CountDownLatch;
 
 public final class Main {
     public static void main(String[] args) throws Exception {
+        launch(OnvifEngine::new);
+    }
+
+    @FunctionalInterface
+    interface OnvifFactory {
+        ProtocolEngine create(URI main, URI sub) throws Exception;
+    }
+
+    static void launch(OnvifFactory onvifFactory) throws Exception {
         Path state=Path.of(env("DS_STATE_DIR","state"));
         Files.createDirectories(state);
-        ProtocolEngine gb=null, onvif=null;
         var gbPort=System.getenv("DS_GB_LAB_PORT");
-        if(gbPort!=null) gb=new GbEngine("127.0.0.1",Integer.parseInt(gbPort));
         var media=System.getenv("DS_ONVIF_RTSP_MAIN");
         var sub=System.getenv("DS_ONVIF_RTSP_SUB");
-        if(media!=null && sub!=null) onvif=new OnvifEngine(URI.create(media), URI.create(sub));
-        try (var c=new Coordinator(Integer.parseInt(env("DS_DEVICE_CAP","50000")),gb,onvif,state.resolve("active-run.fence"));
+        try (ProtocolEngine gb=gbPort==null?null:new GbEngine("127.0.0.1",Integer.parseInt(gbPort));
+             ProtocolEngine onvif=media==null||sub==null?null:onvifFactory.create(URI.create(media), URI.create(sub));
+             var c=new Coordinator(Integer.parseInt(env("DS_DEVICE_CAP","50000")),gb,onvif,state.resolve("active-run.fence"));
              var http=new ConsoleServer(Integer.parseInt(env("DS_HTTP_PORT","18090")),c)) {
             var end=new CountDownLatch(1);
             var stopped=new CountDownLatch(1);

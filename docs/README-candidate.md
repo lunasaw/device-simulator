@@ -25,3 +25,13 @@ java -cp 'target/classes:target/dependency/*' io.github.lunasaw.devicesimulator.
 打开 127.0.0.1:18090。目标端只用于隔离环境；不要暴露控制台、协议端口及证据 API。若磁盘残留 active-run.fence，不手工删掉骗过清理；在确认目标端在线计数归零及解决故障前不重新发压。当前独立 SIP 验收脚本在 scripts/accept-sip-lab.py，正式档默认 20,000 台、第一轮 30 分钟，报告明确区分尚未覆盖的浏览器、扰动与 GC 测试。
 
 ONVIF 当前驱动以 0.1.2 验证实际本机单播/ SOAP 和小档生命周期，配置 DS_ONVIF_RTSP_MAIN/DS_ONVIF_RTSP_SUB 可对接已建隔离媒体源。稳定身份、组播、真实解码、混跑和资源扩容不以这轮小档替代。
+
+JMeter 只读取管理状态（固定 loopback、默认 4 个线程），输出 JTL 和 HTML，不能代替 SIP 测试。请勿与正式长稳同时跑：
+
+```bash
+bash scripts/run-jmeter-status.sh ./status-report 4 10 18090
+# 或用独立 Compose profile（用新的报告卷重跑）：
+docker compose --profile jmeter run --rm jmeter
+```
+
+`resource-snapshot.sh` 在专用实验会话里分别采两个 JVM 的堆、native memory、FD、线程与 RSS；强制 GC 开关仅用于单独的诊断，不用于容量曲线。浏览器全流程测试详见 `scripts/browser-e2e.mjs`；必须用全新的小档 Compose，脚本只允许 2 台 GB，严禁连接正式长稳实例。

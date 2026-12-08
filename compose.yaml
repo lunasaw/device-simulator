@@ -42,7 +42,23 @@ services:
       peer:
         condition: service_started
     mem_limit: 640m
+  jmeter:
+    profiles: [jmeter]
+    build:
+      context: .
+      dockerfile: Dockerfile.jmeter
+    image: device-simulator-jmeter:local
+    environment:
+      HEAP: "-Xms64m -Xmx256m"
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["-n","-t","/opt/scenario/status.jmx","-Jthreads=4","-Jseconds=10","-JconsolePort=${DS_HTTP_PORT:-18090}","-l","/results/status.jtl","-j","/results/jmeter.log","-e","-o","/results/html"]
+    volumes:
+      - jmeter-results:/results
+    mem_limit: 512m
 
 volumes:
+  jmeter-results: {}
   lab-secret: {}
   run-state: {}

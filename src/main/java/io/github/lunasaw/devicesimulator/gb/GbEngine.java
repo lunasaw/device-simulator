@@ -59,7 +59,7 @@ import javax.xml.stream.XMLStreamConstants;
  */
 public final class GbEngine implements ProtocolEngine {
     private static final String DEFAULT_SERVER_ID = "34020000002000000001";
-    private static final int EXPIRES = 120;
+    private static final int EXPIRES = 240;
     private static final int TRANSACTION_MS = 2300;
     private final DatagramSocket socket;
     private final MessageFactory parser;
@@ -73,6 +73,7 @@ public final class GbEngine implements ProtocolEngine {
     private final Thread receiver;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Semaphore slots = new Semaphore(1024);
+    private final Semaphore renewalSlots = new Semaphore(64);
     private final ConcurrentHashMap<String, Device> devices = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<TransactionKey, CompletableFuture<Response>> pending = new ConcurrentHashMap<>();
     private final LongAdder renewals = new LongAdder();
@@ -188,14 +189,30 @@ public final class GbEngine implements ProtocolEngine {
         var device = devices.get(deviceId);
         if (closed.get() || device == null) return no();
         return device.exclusive(() -> {
-            if (!device.online) return no();
-            return message(device, "<Notify><CmdType>Keepalive</CmdType><SN>" + device.sn()
-                    + "</SN><DeviceID>" + device.id + "</DeviceID><Status>OK</Status></Notify>")
-                .thenCompose(ok -> Boolean.TRUE.equals(ok) && System.nanoTime() >= device.renewAfter
-                        ? register(device, EXPIRES).thenApply(renewed -> {
-                            if (renewed) renewals.increment();
-                            return renewed;
-                        }) : CompletableFuture.completedFuture(ok));
+            if (!device.online || System.nanoTime() >= device.expiresAt) return no();
+            var heartbeat = message(device, "<Notify><CmdType>Keepalive</CmdType><SN>" + device.sn()
+                    + "</SN><DeviceID>" + device.id + "</DeviceID><Status>OK</Status></Notify>");
+            return heartbeat.thenApply(ok -> {
+                if (Boolean.TRUE.equals(ok)) maybeRenew(device);
+                return ok;
+            });
+        });
+    }
+
+    private void maybeRenew(Device device) {
+        if (closed.get() || System.nanoTime() < device.renewAfter
+                || !device.renewal.isDone() || !renewalSlots.tryAcquire()) return;
+        device.renewal = register(device, EXPIRES).handle((ok, error) -> {
+            try {
+                if (error == null && Boolean.TRUE.equals(ok)) {
+                    renewals.increment();
+                } else {
+                    device.renewAfter = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                }
+                return error == null && Boolean.TRUE.equals(ok);
+            } finally {
+                renewalSlots.release();
+            }
         });
     }
 
@@ -203,7 +220,7 @@ public final class GbEngine implements ProtocolEngine {
         var device = devices.get(deviceId);
         if (closed.get() || device == null) return no();
         // A lost initial response may still mean the peer accepted the device.
-        return device.exclusive(() -> register(device, 0).thenApply(ok -> {
+        return device.exclusive(() -> device.renewal.thenCompose(ignored -> register(device, 0)).thenApply(ok -> {
             if (ok) {
                 device.online = false;
                 devices.remove(deviceId, device);
@@ -277,8 +294,22 @@ public final class GbEngine implements ProtocolEngine {
         }
         if (desired == 0) return actual == 0;
         if (actual <= 0) return false;
-        device.renewAfter = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(750L * actual);
+        long now = System.nanoTime();
+        device.expiresAt = now + TimeUnit.SECONDS.toNanos(actual);
+        device.renewAfter = now + TimeUnit.MILLISECONDS.toNanos(renewalDelayMillis(device.id, actual));
         return true;
+    }
+
+    /** Device-deterministic spread across 45%–78% of the negotiated lease. */
+    static long renewalDelayMillis(String id, int expires) {
+        int mixed = id.hashCode();
+        mixed ^= mixed >>> 16;
+        mixed *= 0x85ebca6b;
+        mixed ^= mixed >>> 13;
+        mixed *= 0xc2b2ae35;
+        mixed ^= mixed >>> 16;
+        int millisPerSecond = 450 + Math.floorMod(mixed, 330);
+        return (long) millisPerSecond * expires;
     }
 
     private Header authorization(Request request, Response reply, String deviceId, String password) throws Exception {
@@ -541,6 +572,8 @@ public final class GbEngine implements ProtocolEngine {
         private final AtomicBoolean busy = new AtomicBoolean();
         private volatile boolean online;
         private volatile long renewAfter;
+        private volatile long expiresAt;
+        private volatile CompletableFuture<Boolean> renewal = CompletableFuture.completedFuture(false);
 
         Device(String id, String ip, int port) {
             this.id = id;

@@ -1,0 +1,15 @@
+FROM maven:3.9.11-eclipse-temurin-17 AS fetch
+WORKDIR /work
+RUN curl --fail --silent --show-error --location --retry 2 \
+    https://downloads.apache.org/jmeter/binaries/apache-jmeter-5.6.3.tgz -o apache-jmeter-5.6.3.tgz \
+ && echo '5978a1a35edb5a7d428e270564ff49d2b1b257a65e17a759d259a9283fc17093e522fe46f474a043864aea6910683486340706d745fcdf3db1505fd71e689083  apache-jmeter-5.6.3.tgz' | sha512sum -c - \
+ && tar -xzf apache-jmeter-5.6.3.tgz
+
+FROM eclipse-temurin:17-jre
+COPY --from=fetch /work/apache-jmeter-5.6.3 /opt/jmeter
+COPY loadtest/status.jmx /opt/scenario/status.jmx
+RUN mkdir /results && chown 10001:10001 /results
+USER 10001:10001
+WORKDIR /results
+ENTRYPOINT ["/opt/jmeter/bin/jmeter"]
+CMD ["-n","-t","/opt/scenario/status.jmx","-Jthreads=4","-Jseconds=10","-l","status.jtl","-j","jmeter.log","-e","-o","html"]

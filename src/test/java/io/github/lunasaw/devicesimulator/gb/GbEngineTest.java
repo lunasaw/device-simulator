@@ -117,15 +117,27 @@ class GbEngineTest {
         }
     }
 
+    @Test void spreadsSequentialDeviceRenewalsAcrossTheWholeSafeLeaseWindow() {
+        var buckets = new java.util.TreeSet<Long>();
+        for (int i = 1; i <= 20000; i++) {
+            String id = String.format(java.util.Locale.ROOT, "3402000000132%07d", i);
+            long delay = GbEngine.renewalDelayMillis(id, 240);
+            assertEquals(delay, GbEngine.renewalDelayMillis(id, 240));
+            assertTrue(delay >= 108000 && delay < 187200);
+            buckets.add(delay / 1000);
+        }
+        assertTrue(buckets.size() >= 78, "sequential IDs must not bunch into one renewal phase");
+    }
+
     @Test void heartbeatAndRegistrationRenewalAreSeparateTransactions() throws Exception {
         try (var peer = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
              var engine = new GbEngine("127.0.0.1", peer.getLocalPort())) {
             peer.setSoTimeout(4000);
             var registration = engine.start(ID);
             var registerPacket = read(peer);
-            registerPacket.answer(peer, "200 OK", true, "Expires: 1\r\n");
+            registerPacket.answer(peer, "200 OK", true, "Expires: 2\r\n");
             assertTrue(registration.get(4, TimeUnit.SECONDS));
-            Thread.sleep(850);
+            Thread.sleep(1620);
             var heartbeat = engine.tick(ID);
             var ping = read(peer);
             assertTrue(ping.wire.startsWith("MESSAGE "));
@@ -135,8 +147,17 @@ class GbEngineTest {
             assertEquals(registerPacket.header("Call-ID"), renewal.header("Call-ID"));
             assertNotEquals(ping.header("Call-ID"), renewal.header("Call-ID"));
             assertEquals(0, engine.renewalsConfirmed());
+            assertTrue(heartbeat.get(4, TimeUnit.SECONDS), "renewal must not delay heartbeat acknowledgment");
+            var unregister = engine.stop(ID);
+            peer.setSoTimeout(100);
+            assertThrows(java.net.SocketTimeoutException.class, () -> read(peer),
+                    "unregister cannot race ahead of in-flight renewal");
+            peer.setSoTimeout(4000);
             renewal.answer(peer, "200 OK", true);
-            assertTrue(heartbeat.get(4, TimeUnit.SECONDS));
+            var deregister = read(peer);
+            assertEquals("0", deregister.header("Expires"));
+            deregister.answer(peer, "200 OK", true);
+            assertTrue(unregister.get(4, TimeUnit.SECONDS));
             assertEquals(1, engine.renewalsConfirmed());
         }
     }
