@@ -13,11 +13,13 @@ arbitrary bind/RTSP addresses, extra active interfaces, a default IPv4 route,
 any route beyond its attached private subnet, and non-link-local IPv6. It accepts only the fixed app and independent-client
 addresses on 172.28.197.0/28 for their respective roles. Compose declares one
 internal IPv4-only bridge, drops all capabilities, and never publishes ports.
-The app console is used only by an exec inside the app container. The probe
+The bridge uses Docker Engine 28+ isolated gateway mode, with no IPv4 address
+on the host bridge; CI independently checks that address is absent. The app
+console is used only by an exec inside the app container. The probe
 runs in a **separate container** with its own bridge IP and never calls
 targeted unicast.
 
-Run with Linux Docker/BuildKit and Compose v2:
+Run with Linux Docker Engine 28+, BuildKit and Compose v2:
 
     bash scripts/run-onvif-isolated-multicast-proof.sh
 

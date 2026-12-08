@@ -49,6 +49,8 @@ networks:
     driver: bridge
     internal: true
     enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
         - subnet: 172.28.197.0/28
