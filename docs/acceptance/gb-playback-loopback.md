@@ -2,7 +2,7 @@
 
 This is a one-device, IPv4 loopback fixture transport proof, not a product UI,
 Docker Compose, Voglander, ZLMediaKit, ICE/NAT, or conformance acceptance result.
-The default simulator does not wire this provider or expose a playback action.
+The simulator runs without a provider unless the private lab option below is explicitly enabled; it does not expose an HTTP playback action.
 
 ## Run it explicitly
 
@@ -47,3 +47,34 @@ peer/RTP receiver in the same isolated loopback namespace. Demand those same
 observations, then separately verify real product playback UI and any planned
 ZLMediaKit-based path. A generic RTP/TS or direct-file decoder would not satisfy
 this PS control and teardown smoke.
+
+## Ordinary Main opt-in and image verifier
+
+Main starts without a media provider by default. On a private single-peer
+loopback lab, opt in with `DS_GB_PLAYBACK_ENABLED=true`, `DS_GB_LAB_PORT`,
+`DS_GB_PLAYBACK_RTP_RECEIVER_PORT`, and `DS_GB_PLAYBACK_RTP_SOURCE_PORT`.
+The ports must be distinct and unprivileged; sharded SIP is not eligible.
+The codec tool is started only when that feature is explicitly enabled.
+This adds no HTTP playback endpoint: an authorized local SIP peer initiates
+playback on the registered synthetic channel.
+
+The standalone `GbPlaybackMainSmoke` starts the real Main process with an
+isolated state directory and an ephemeral lab secret, then drives the ordinary
+HTTP INIT/START/STOP API. Its independent peer checks Digest REGISTER, real
+Keepalive, Playback INVITE/ACK/BYE, PS decode, and Digest Expires: 0. The run
+passes only when Main reports DESTROYED with no allocated or remote-uncertain
+devices and the actual media sender's port has been released.
+
+On isolated Linux with Docker, build the **candidate** image first, then run:
+
+```sh
+docker build -t gb-playback-candidate .
+bash scripts/run-gb-playback-image-smoke.sh gb-playback-candidate EXACT_FFMPEG_DEB_VERSION
+```
+
+Use the exact package version available from that image base's apt archive.
+The derived image adds only the pinned codec and compiled verifier, using
+the candidate image's simulator classes and runtime libraries unchanged.
+It executes with Docker external networking disabled and does not publish
+any image. The candidate workflow logs the resolved package version before
+running the smoke. This is separate from paired ONVIF/Docker Compose.
