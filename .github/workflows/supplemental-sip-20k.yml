@@ -1,0 +1,48 @@
+name: Supplemental isolated SIP 20K evidence
+on:
+  push:
+    branches: [ci/isolated-sip-long-verification]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sip-long-evidence-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  isolated-sip:
+    timeout-minutes: 55
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: voglander-sip-long-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - name: Isolated full-window supplemental test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sip-evidence"
+          docker compose build
+          docker compose up -d
+          for n in $(seq 1 60); do
+            if curl -fsS --max-time 1 http://127.0.0.1:18081/api/evidence >/dev/null && curl -fsS --max-time 1 http://127.0.0.1:18090/api/status >/dev/null; then break; fi
+            sleep 1
+          done
+          sim=$(docker inspect --format '{{.State.Pid}}' "$(docker compose ps -q simulator)")
+          peer=$(docker inspect --format '{{.State.Pid}}' "$(docker compose ps -q peer)")
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/sip-evidence/source-sha.txt"
+          docker compose images --format json > "$RUNNER_TEMP/sip-evidence/compose-images.json"
+          sudo python3 scripts/accept-sip-lab.py --count 20000 --steady 1800 --cycles 3 --sample 5 --rate 500 --sim-pid "$sim" --peer-pid "$peer" --out "$RUNNER_TEMP/sip-evidence/run.jsonl"
+      - name: Capture terminal aggregate and shut down
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/sip-evidence"
+          curl -fsS --max-time 3 http://127.0.0.1:18081/api/evidence >"$RUNNER_TEMP/sip-evidence/final-peer.json" || true
+          curl -fsS --max-time 3 http://127.0.0.1:18090/api/status >"$RUNNER_TEMP/sip-evidence/final-console.json" || true
+          docker compose down -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: supplemental-sip-20k
+          path: ${{ runner.temp }}/sip-evidence
+          retention-days: 7
