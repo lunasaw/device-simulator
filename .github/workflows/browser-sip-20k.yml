@@ -21,13 +21,14 @@ jobs:
     runs-on: ubuntu-latest
     env:
       COMPOSE_PROJECT_NAME: device-simulator-browser-four-peer-ci
-      SIP_BROWSER_ARTIFACTS: ${{ runner.temp }}/browser-sip-evidence
       SIP_BROWSER_20K: ${{ inputs.profile || 'formal' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Select the disposable artifact folder
+        run: echo "SIP_BROWSER_ARTIFACTS=$RUNNER_TEMP/browser-sip-evidence" >> "$GITHUB_ENV"
       - name: Install pinned browser driver
         run: |
           node --check scripts/browser-20k.mjs
