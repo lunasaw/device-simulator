@@ -1,0 +1,62 @@
+name: Image candidate (no publishing)
+
+on:
+  push:
+    branches: ['test/release-candidate-dual-arch']
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: OCI candidate and cold Compose (linux/${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and cold-start the exact archived candidate
+        env:
+          ARCH: ${{ matrix.arch }}
+          EVIDENCE_DIR: ${{ runner.temp }}/release-candidate
+        run: bash .github/scripts/release-candidate.sh
+      - name: Upload build, start and scan evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: candidate-evidence-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/release-candidate/
+            !${{ runner.temp }}/release-candidate/candidate.oci.tar
+          retention-days: 14
+          if-no-files-found: error
+      - name: Preserve exact OCI candidate for reviewer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: candidate-oci-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-candidate/candidate.oci.tar
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: ignore
+
+  gate:
+    name: Both image candidate checks passed
+    needs: candidate
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Block unless both native jobs succeeded
+        env:
+          MATRIX_RESULT: ${{ needs.candidate.result }}
+        run: test "$MATRIX_RESULT" = success
