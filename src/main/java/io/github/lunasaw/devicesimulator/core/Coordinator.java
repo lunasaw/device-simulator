@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -196,31 +197,40 @@ public final class Coordinator implements AutoCloseable {
     private static void operations(Run r,List<Device> batch,int rate,boolean cleanup,
                                    Function<Device,CompletableFuture<Boolean>> action,Result result) {
         long at=System.nanoTime();
-        var pending=new ArrayList<CompletableFuture<?>>(WINDOW);
+        var slots=new Semaphore(WINDOW);
         int i=0;
-        for (var d:batch) {
-            if (!cleanup && r.stop) break;
-            waitUntil(r,at+TimeUnit.SECONDS.toNanos(i++)/rate,cleanup);
-            if (!cleanup && r.stop) break;
-            r.inFlight.incrementAndGet();
-            CompletableFuture<Boolean> f;
-            try { f=action.apply(d); }
-            catch(LinkageError ex) { r.error.compareAndSet("","PROTOCOL_DEPENDENCY_UNAVAILABLE"); f=CompletableFuture.completedFuture(false); }
-            catch(RuntimeException ex) { f=CompletableFuture.completedFuture(false); }
-            pending.add(f.orTimeout(3,TimeUnit.SECONDS).handle((ok,failure) -> {
-                try { result.accept(d, failure==null && Boolean.TRUE.equals(ok)); }
-                finally { r.inFlight.decrementAndGet(); }
-                return null;
-            }));
-            if(pending.size()>=WINDOW) drain(pending);
+        try {
+            for (var d:batch) {
+                if (!cleanup && r.stop) break;
+                waitUntil(r,at+TimeUnit.SECONDS.toNanos(i++)/rate,cleanup);
+                if (!cleanup && r.stop) break;
+                slots.acquireUninterruptibly();
+                if (!cleanup && r.stop) {
+                    slots.release();
+                    break;
+                }
+                r.inFlight.incrementAndGet();
+                CompletableFuture<Boolean> f;
+                try { f=action.apply(d); }
+                catch(LinkageError ex) {
+                    r.error.compareAndSet("","PROTOCOL_DEPENDENCY_UNAVAILABLE");
+                    f=CompletableFuture.completedFuture(false);
+                }
+                catch(RuntimeException ex) { f=CompletableFuture.completedFuture(false); }
+                f.orTimeout(3,TimeUnit.SECONDS).whenComplete((ok,failure) -> {
+                    try { result.accept(d, failure==null && Boolean.TRUE.equals(ok)); }
+                    finally {
+                        r.inFlight.decrementAndGet();
+                        slots.release();
+                    }
+                });
+            }
+        } finally {
+            // Wait for remaining callbacks only at a phase boundary, not every 128 sends.
+            slots.acquireUninterruptibly(WINDOW);
         }
-        drain(pending);
     }
 
-    private static void drain(List<CompletableFuture<?>> refs) {
-        for(var f:refs) f.join();
-        refs.clear();
-    }
     private static void waitUntil(Run r,long until,boolean cleanup) {
         long remaining;
         while ((cleanup || !r.stop) && (remaining=until-System.nanoTime())>0)
