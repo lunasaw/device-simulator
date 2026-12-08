@@ -1,0 +1,568 @@
+package io.github.lunasaw.devicesimulator.gb;
+
+import io.github.lunasaw.devicesimulator.core.ProtocolEngine;
+import io.github.lunasaw.sip.common.entity.FromDevice;
+import io.github.lunasaw.sip.common.entity.ToDevice;
+import io.github.lunasaw.sip.common.transmit.request.SipRequestBuilderFactory;
+import io.github.lunasaw.sip.common.utils.SipDigestUtils;
+import io.github.lunasaw.sip.common.utils.SipRequestUtils;
+
+import java.io.IOException;
+import java.io.StringReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.HashMap;
+import java.util.Properties;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Function;
+import javax.sip.SipFactory;
+import javax.sip.address.SipURI;
+import javax.sip.header.AuthorizationHeader;
+import javax.sip.header.CSeqHeader;
+import javax.sip.header.CallIdHeader;
+import javax.sip.header.ContactHeader;
+import javax.sip.header.ContentTypeHeader;
+import javax.sip.header.ExpiresHeader;
+import javax.sip.header.Header;
+import javax.sip.header.ProxyAuthenticateHeader;
+import javax.sip.header.ToHeader;
+import javax.sip.header.ViaHeader;
+import javax.sip.header.WWWAuthenticateHeader;
+import javax.sip.message.MessageFactory;
+import javax.sip.message.Request;
+import javax.sip.message.Response;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+
+/**
+ * Shared UDP dispatcher for the Sip-Proxy public message-building APIs. The
+ * default Spring GB client has one identity; this dispatcher owns the
+ * per-device CSeq, authorization input, negotiated expiry and reply futures.
+ * The connected socket pins one resolved lab peer and never follows redirects.
+ */
+public final class GbEngine implements ProtocolEngine {
+    private static final String DEFAULT_SERVER_ID = "34020000002000000001";
+    private static final int EXPIRES = 120;
+    private static final int TRANSACTION_MS = 2300;
+    private final DatagramSocket socket;
+    private final MessageFactory parser;
+    private final XMLInputFactory xmlFactory;
+    private final String localIp;
+    private final String remoteIp;
+    private final int port;
+    private final String serverId;
+    private final Function<String, String> passwords;
+    private final ScheduledThreadPoolExecutor deadlines;
+    private final Thread receiver;
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private final Semaphore slots = new Semaphore(1024);
+    private final ConcurrentHashMap<String, Device> devices = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<TransactionKey, CompletableFuture<Response>> pending = new ConcurrentHashMap<>();
+    private final LongAdder renewals = new LongAdder();
+    private final ConcurrentHashMap<Integer, LongAdder> responseCodes = new ConcurrentHashMap<>();
+    private final LongAdder uncorrelatedResponses = new LongAdder();
+    private final LongAdder receiveErrors = new LongAdder();
+    private final LongAdder timeouts = new LongAdder();
+    private final LongAdder authenticationErrors = new LongAdder();
+
+    public GbEngine(String host, int port) {
+        this(host, port, configuredServerId(), configuredPasswords(),
+                "true".equals(System.getenv("DEVICE_SIMULATOR_SIP_ALLOW_PRIVATE")));
+    }
+
+    GbEngine(String host, int port, String serverId, Function<String, String> passwords, boolean allowPrivate) {
+        if (port < 1 || port > 65535) throw new IllegalArgumentException("Invalid lab SIP port");
+        if (!validId(serverId)) throw new IllegalArgumentException("Invalid lab SIP server ID");
+        InetAddress target = labAddress(host, allowPrivate);
+        this.port = port;
+        this.remoteIp = target.getHostAddress();
+        this.serverId = serverId;
+        this.passwords = Objects.requireNonNull(passwords);
+        try {
+            parser = SipFactory.getInstance().createMessageFactory();
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not initialize Sip-Proxy message factory", e);
+        }
+        xmlFactory = XMLInputFactory.newFactory();
+        xmlFactory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        xmlFactory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        DatagramSocket opened = null;
+        try {
+            opened = new DatagramSocket();
+            opened.setReceiveBufferSize(1024 * 1024);
+            opened.connect(new InetSocketAddress(target, port));
+            socket = opened;
+        } catch (IOException e) {
+            if (opened != null) opened.close();
+            throw new IllegalStateException("Could not open SIP lab socket", e);
+        }
+        localIp = socket.getLocalAddress().getHostAddress();
+        deadlines = new ScheduledThreadPoolExecutor(1, task -> {
+            var thread = new Thread(task, "gb-lab-deadlines");
+            thread.setDaemon(true);
+            return thread;
+        });
+        deadlines.setRemoveOnCancelPolicy(true);
+        receiver = new Thread(this::receive, "gb-lab-receiver");
+        receiver.setDaemon(true);
+        receiver.start();
+    }
+
+    private static String configuredServerId() {
+        return System.getenv().getOrDefault("DEVICE_SIMULATOR_SIP_SERVER_ID", DEFAULT_SERVER_ID);
+    }
+
+    private static Function<String, String> configuredPasswords() {
+        String path = System.getenv("DEVICE_SIMULATOR_SIP_PASSWORD_FILE");
+        String mappingPath = System.getenv("DEVICE_SIMULATOR_SIP_DEVICE_PASSWORDS_FILE");
+        try {
+            String fallback = path == null || path.isBlank() ? null : Files.readString(Path.of(path)).stripTrailing();
+            var byId = new HashMap<String, String>();
+            if (mappingPath != null && !mappingPath.isBlank()) {
+                var mapping = new Properties();
+                try (var input = Files.newBufferedReader(Path.of(mappingPath), StandardCharsets.UTF_8)) {
+                    mapping.load(input);
+                }
+                for (String id : mapping.stringPropertyNames()) {
+                    if (!validId(id) || mapping.getProperty(id).isEmpty()) {
+                        throw new IllegalArgumentException("Invalid lab SIP device secrets mapping");
+                    }
+                    byId.put(id, mapping.getProperty(id));
+                }
+            }
+            return id -> byId.getOrDefault(id, fallback);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Cannot read lab SIP secret file");
+        }
+    }
+
+    private static InetAddress labAddress(String host, boolean allowPrivate) {
+        if (host == null || host.isBlank()) throw new IllegalArgumentException("A fixed lab SIP target is required");
+        try {
+            List<InetAddress> addresses = Arrays.asList(InetAddress.getAllByName(host));
+            // Restrict to IPv4 loopback or explicitly enabled, operator-isolated RFC1918.
+            if (addresses.isEmpty() || addresses.stream().anyMatch(a -> !(a instanceof Inet4Address)
+                    || !(a.isLoopbackAddress() || (allowPrivate && a.isSiteLocalAddress())))) {
+                throw new IllegalArgumentException("SIP target must be IPv4 loopback or an explicitly isolated private lab");
+            }
+            return addresses.get(0);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Could not resolve fixed lab SIP target");
+        }
+    }
+
+    @Override public CompletableFuture<Boolean> start(String deviceId) {
+        if (closed.get() || !validId(deviceId)) return no();
+        var device = devices.computeIfAbsent(deviceId, id -> new Device(id, localIp, socket.getLocalPort()));
+        if (closed.get()) {
+            devices.remove(deviceId, device);
+            return no();
+        }
+        return device.exclusive(() -> {
+            if (device.online) return yes();
+            return register(device, EXPIRES).thenApply(ok -> {
+                if (ok) device.online = true;
+                return ok;
+            });
+        });
+    }
+
+    @Override public CompletableFuture<Boolean> tick(String deviceId) {
+        var device = devices.get(deviceId);
+        if (closed.get() || device == null) return no();
+        return device.exclusive(() -> {
+            if (!device.online) return no();
+            return message(device, "<Notify><CmdType>Keepalive</CmdType><SN>" + device.sn()
+                    + "</SN><DeviceID>" + device.id + "</DeviceID><Status>OK</Status></Notify>")
+                .thenCompose(ok -> Boolean.TRUE.equals(ok) && System.nanoTime() >= device.renewAfter
+                        ? register(device, EXPIRES).thenApply(renewed -> {
+                            if (renewed) renewals.increment();
+                            return renewed;
+                        }) : CompletableFuture.completedFuture(ok));
+        });
+    }
+
+    @Override public CompletableFuture<Boolean> stop(String deviceId) {
+        var device = devices.get(deviceId);
+        if (closed.get() || device == null) return no();
+        // A lost initial response may still mean the peer accepted the device.
+        return device.exclusive(() -> register(device, 0).thenApply(ok -> {
+            if (ok) {
+                device.online = false;
+                devices.remove(deviceId, device);
+            }
+            return ok;
+        }));
+    }
+
+    public long renewalsConfirmed() {
+        return renewals.sum();
+    }
+
+    public Diagnostics diagnostics() {
+        var counts = new java.util.TreeMap<Integer, Long>();
+        responseCodes.forEach((code, count) -> counts.put(code, count.sum()));
+        return new Diagnostics(java.util.Map.copyOf(counts), uncorrelatedResponses.sum(),
+                receiveErrors.sum(), timeouts.sum(), authenticationErrors.sum(), renewals.sum());
+    }
+
+    public record Diagnostics(java.util.Map<Integer, Long> responses, long uncorrelatedResponses,
+            long receiveErrors, long timeouts, long authenticationErrors, long renewals) { }
+
+    private CompletableFuture<Boolean> register(Device device, int expiry) {
+        try {
+            var first = registrationRequest(device, expiry);
+            return transact(first).thenCompose(reply -> {
+                if (reply == null) return no();
+                if (reply.getStatusCode() == Response.UNAUTHORIZED || reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED) {
+                    try {
+                        String password = passwords.apply(device.id);
+                        if (password == null || password.isEmpty()) { authenticationErrors.increment(); return no(); }
+                        Request authenticated = registrationRequest(device, expiry);
+                        var credentials = authorization(authenticated, reply, device.id, password);
+                        if (credentials == null) { authenticationErrors.increment(); return no(); }
+                        authenticated.addHeader(credentials);
+                        return transact(authenticated).thenApply(confirmed -> confirmedRegistration(device, confirmed, expiry));
+                    } catch (Exception e) {
+                        authenticationErrors.increment();
+                        return no();
+                    }
+                }
+                return CompletableFuture.completedFuture(confirmedRegistration(device, reply, expiry));
+            });
+        } catch (Exception e) {
+            return no();
+        }
+    }
+
+    private Request registrationRequest(Device device, int expiry) throws Exception {
+        var request = SipRequestBuilderFactory.createRegisterRequest(device.from, to(), expiry, device.regCallId);
+        var aor = SipRequestUtils.createAddress(device.id, remoteIp + ":" + port);
+        ((ToHeader) request.getHeader(ToHeader.NAME)).setAddress(aor);
+        var contact = (ContactHeader) request.getHeader(ContactHeader.NAME);
+        contact.setExpires(expiry);
+        return sequence(request, device);
+    }
+
+    private boolean confirmedRegistration(Device device, Response response, int desired) {
+        if (!ok(response)) return false;
+        int actual = desired;
+        var expires = (ExpiresHeader) response.getHeader(ExpiresHeader.NAME);
+        if (expires != null) actual = expires.getExpires();
+        var contacts = response.getHeaders(ContactHeader.NAME);
+        while (contacts != null && contacts.hasNext()) {
+            var contact = (ContactHeader) contacts.next();
+            if (contact.getAddress().getURI() instanceof SipURI uri
+                    && device.id.equals(uri.getUser()) && contact.getExpires() >= 0) {
+                actual = contact.getExpires();
+                break;
+            }
+        }
+        if (desired == 0) return actual == 0;
+        if (actual <= 0) return false;
+        device.renewAfter = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(750L * actual);
+        return true;
+    }
+
+    private Header authorization(Request request, Response reply, String deviceId, String password) throws Exception {
+        boolean proxy = reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED;
+        var challenge = (WWWAuthenticateHeader) reply.getHeader(proxy ? ProxyAuthenticateHeader.NAME : WWWAuthenticateHeader.NAME);
+        if (challenge == null || !"Digest".equalsIgnoreCase(challenge.getScheme())
+                || challenge.getRealm() == null || challenge.getNonce() == null) return null;
+        String algorithm = challenge.getAlgorithm() == null ? "MD5" : challenge.getAlgorithm();
+        if (!"MD5".equalsIgnoreCase(algorithm) && !"SM3".equalsIgnoreCase(algorithm)) return null;
+        String uri = request.getRequestURI().toString();
+        String qop = selectQop(challenge.getQop());
+        if (challenge.getQop() != null && qop == null) return null;
+        String cnonce = qop == null ? null : UUID.randomUUID().toString();
+        String a1 = SipDigestUtils.digestHex(algorithm, deviceId + ":" + challenge.getRealm() + ":" + password);
+        String a2Input = Request.REGISTER + ":" + uri
+                + ("auth-int".equals(qop) ? ":" + SipDigestUtils.digestHex(algorithm, "") : "");
+        String a2 = SipDigestUtils.digestHex(algorithm, a2Input);
+        String response = SipDigestUtils.digestHex(algorithm, a1 + ":" + challenge.getNonce()
+                + (qop == null ? ":" : ":00000001:" + cnonce + ":" + qop + ":") + a2);
+        AuthorizationHeader result = SipRequestUtils.createAuthorizationHeader("Digest", deviceId,
+                request.getRequestURI(), challenge.getRealm(), challenge.getNonce(), qop, cnonce, response);
+        result.setAlgorithm(algorithm);
+        if (challenge.getOpaque() != null) result.setOpaque(challenge.getOpaque());
+        if (proxy) {
+            // Both headers share the Digest field grammar; preserve the library's serialization.
+            var rendered = result.toString().stripTrailing();
+            return SipRequestUtils.createHeader("Proxy-Authorization", rendered.substring(rendered.indexOf(':') + 1).strip());
+        }
+        return result;
+    }
+
+    private static String selectQop(String offered) {
+        if (offered == null) return null;
+        String alternate = null;
+        for (String value : offered.split(",")) {
+            if ("auth".equalsIgnoreCase(value.strip())) return "auth";
+            if ("auth-int".equalsIgnoreCase(value.strip())) alternate = "auth-int";
+        }
+        return alternate;
+    }
+
+    private CompletableFuture<Boolean> message(Device device, String xml) {
+        try {
+            String content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" + xml;
+            var request = SipRequestBuilderFactory.createMessageRequest(device.from, to(), content, UUID.randomUUID() + "@" + localIp);
+            return transact(sequence(request, device)).thenApply(GbEngine::ok);
+        } catch (Exception e) {
+            return no();
+        }
+    }
+
+    private static Request sequence(Request request, Device device) throws Exception {
+        ((CSeqHeader) request.getHeader(CSeqHeader.NAME)).setSeqNumber(device.sequence.incrementAndGet());
+        var via = (ViaHeader) request.getHeader(ViaHeader.NAME);
+        via.setBranch("z9hG4bK-" + UUID.randomUUID());
+        via.setRPort();
+        return request;
+    }
+
+    private ToDevice to() {
+        return ToDevice.getInstance(serverId, remoteIp, port);
+    }
+
+    private static boolean ok(Response response) {
+        return response != null && response.getStatusCode() >= 200 && response.getStatusCode() < 300;
+    }
+
+    private CompletableFuture<Response> transact(Request request) {
+        if (closed.get() || !slots.tryAcquire()) return CompletableFuture.completedFuture(null);
+        final TransactionKey key;
+        try {
+            key = TransactionKey.of(request);
+        } catch (RuntimeException e) {
+            slots.release();
+            return CompletableFuture.completedFuture(null);
+        }
+        var result = new CompletableFuture<Response>();
+        if (pending.putIfAbsent(key, result) != null) {
+            slots.release();
+            return CompletableFuture.completedFuture(null);
+        }
+        try {
+            var timeout = deadlines.schedule(() -> {
+                if (finish(key, result, null)) timeouts.increment();
+            }, TRANSACTION_MS, TimeUnit.MILLISECONDS);
+            var retryOne = deadlines.schedule(() -> retry(request, result), 500, TimeUnit.MILLISECONDS);
+            var retryTwo = deadlines.schedule(() -> retry(request, result), 1500, TimeUnit.MILLISECONDS);
+            result.whenComplete((unused, error) -> {
+                timeout.cancel(false);
+                retryOne.cancel(false);
+                retryTwo.cancel(false);
+            });
+            send(request.toString());
+        } catch (Exception e) {
+            finish(key, result, null);
+        }
+        return result;
+    }
+
+    private boolean finish(TransactionKey key, CompletableFuture<Response> future, Response response) {
+        if (!pending.remove(key, future)) return false;
+        slots.release();
+        future.complete(response);
+        return true;
+    }
+
+    private void retry(Request request, CompletableFuture<Response> result) {
+        if (result.isDone()) return;
+        try {
+            send(request.toString());
+        } catch (IOException ignored) {
+            // The transaction deadline, rather than a single failed retransmission, decides the outcome.
+        }
+    }
+
+    private void send(String wire) throws IOException {
+        byte[] bytes = wire.getBytes(StandardCharsets.UTF_8);
+        socket.send(new DatagramPacket(bytes, bytes.length));
+    }
+
+    private void receive() {
+        var buffer = new byte[16384];
+        while (!closed.get()) {
+            try {
+                var packet = new DatagramPacket(buffer, buffer.length);
+                socket.receive(packet);
+                if (packet.getLength() == buffer.length) continue;
+                var wire = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8);
+                if (wire.startsWith("SIP/2.0 ")) {
+                    var response = parser.createResponse(wire);
+                    if (response.getStatusCode() >= 200) {
+                        var key = TransactionKey.of(response);
+                        var future = pending.get(key);
+                        if (future == null) {
+                            uncorrelatedResponses.increment();
+                        } else {
+                            responseCodes.computeIfAbsent(response.getStatusCode(), code -> new LongAdder()).increment();
+                            finish(key, future, response);
+                        }
+                    }
+                } else if (wire.startsWith("MESSAGE ")) {
+                    handleQuery(parser.createRequest(wire));
+                }
+            } catch (Exception ignored) {
+                if (closed.get()) break;
+                receiveErrors.increment();
+                // A malformed/out-of-scope packet never completes a valid transaction.
+            }
+        }
+    }
+
+    private void handleQuery(Request request) throws Exception {
+        var contentType = (ContentTypeHeader) request.getHeader(ContentTypeHeader.NAME);
+        var bytes = request.getRawContent();
+        if (contentType == null || !"Application".equalsIgnoreCase(contentType.getContentType())
+                || !"MANSCDP+xml".equalsIgnoreCase(contentType.getContentSubType())
+                || bytes == null || bytes.length > 8192) return;
+        if (!(request.getRequestURI() instanceof SipURI uri)) return;
+        var device = devices.get(uri.getUser());
+        if (device == null || !device.online) {
+            send(SipRequestUtils.createResponse(Response.NOT_FOUND, request).toString());
+            return;
+        }
+        var query = parseQuery(bytes);
+        if (query == null || !device.id.equals(query.id)) return;
+        String body = switch (query.command) {
+            case "Catalog" -> "<SumNum>1</SumNum><DeviceList Num=\"1\"><Item><DeviceID>"
+                    + device.id.substring(0, 10) + "131" + device.id.substring(13)
+                    + "</DeviceID><Name>Simulator Channel</Name><Manufacturer>lunasaw</Manufacturer>"
+                    + "<Model>GB Lab</Model><Owner>Lab</Owner><CivilCode>" + device.id.substring(0, 6)
+                    + "</CivilCode><Address>Lab</Address><Parental>0</Parental><ParentID>"
+                    + device.id + "</ParentID><SafetyWay>0</SafetyWay><RegisterWay>1</RegisterWay>"
+                    + "<Secrecy>0</Secrecy><Status>ON</Status></Item></DeviceList>";
+            case "DeviceStatus" -> "<Result>OK</Result><Online>ONLINE</Online><Status>OK</Status>";
+            default -> null;
+        };
+        if (body == null) {
+            send(SipRequestUtils.createResponse(Response.NOT_IMPLEMENTED, request).toString());
+            return;
+        }
+        send(SipRequestUtils.createResponse(Response.OK, request).toString());
+        message(device, "<Response><CmdType>" + query.command + "</CmdType><SN>" + query.serial
+                + "</SN><DeviceID>" + device.id + "</DeviceID>" + body + "</Response>");
+    }
+
+    private Query parseQuery(byte[] bytes) throws Exception {
+        var reader = xmlFactory.createXMLStreamReader(new StringReader(new String(bytes, StandardCharsets.UTF_8)));
+        try {
+            String command = null, serial = null, id = null;
+            if (reader.nextTag() != XMLStreamConstants.START_ELEMENT || !"Query".equals(reader.getLocalName())) {
+                return null;
+            }
+            for (int event = reader.nextTag(); event == XMLStreamConstants.START_ELEMENT; event = reader.nextTag()) {
+                switch (reader.getLocalName()) {
+                    case "CmdType" -> {
+                        if (command != null) return null;
+                        command = reader.getElementText().strip();
+                    }
+                    case "SN" -> {
+                        if (serial != null) return null;
+                        serial = reader.getElementText().strip();
+                    }
+                    case "DeviceID" -> {
+                        if (id != null) return null;
+                        id = reader.getElementText().strip();
+                    }
+                    default -> reader.getElementText();
+                }
+            }
+            while (reader.hasNext()) {
+                int event = reader.next();
+                if (event == XMLStreamConstants.START_ELEMENT || event == XMLStreamConstants.DTD) return null;
+            }
+            return command != null && serial != null && serial.matches("[0-9]{1,10}") && validId(id)
+                    ? new Query(command, serial, id) : null;
+        } finally {
+            reader.close();
+        }
+    }
+
+    private static boolean validId(String id) {
+        return id != null && id.length() == 20 && id.chars().allMatch(c -> c >= '0' && c <= '9');
+    }
+
+    private static CompletableFuture<Boolean> yes() { return CompletableFuture.completedFuture(true); }
+    private static CompletableFuture<Boolean> no() { return CompletableFuture.completedFuture(false); }
+
+    @Override public void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        socket.close();
+        deadlines.shutdownNow();
+        pending.forEach((key, future) -> finish(key, future, null));
+        devices.clear();
+        if (Thread.currentThread() != receiver) {
+            try {
+                receiver.join(2000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private record Query(String command, String serial, String id) { }
+
+    private record TransactionKey(String callId, long sequence, String method, String branch) {
+        static TransactionKey of(javax.sip.message.Message message) {
+            var callId = (CallIdHeader) message.getHeader(CallIdHeader.NAME);
+            var seq = (CSeqHeader) message.getHeader(CSeqHeader.NAME);
+            var via = (ViaHeader) message.getHeader(ViaHeader.NAME);
+            return new TransactionKey(callId.getCallId(), seq.getSeqNumber(), seq.getMethod(), via.getBranch());
+        }
+    }
+
+    private static final class Device {
+        private final String id;
+        private final FromDevice from;
+        private final String regCallId;
+        private final AtomicInteger sequence = new AtomicInteger();
+        private final AtomicInteger serial = new AtomicInteger();
+        private final AtomicBoolean busy = new AtomicBoolean();
+        private volatile boolean online;
+        private volatile long renewAfter;
+
+        Device(String id, String ip, int port) {
+            this.id = id;
+            from = FromDevice.getInstance(id, ip, port);
+            regCallId = UUID.randomUUID() + "@" + ip;
+        }
+
+        String sn() {
+            return Integer.toString(serial.updateAndGet(previous -> previous == 999999 ? 1 : previous + 1));
+        }
+
+        CompletableFuture<Boolean> exclusive(java.util.function.Supplier<CompletableFuture<Boolean>> action) {
+            if (!busy.compareAndSet(false, true)) return no();
+            try {
+                return action.get().handle((ok, error) -> {
+                    busy.set(false);
+                    return error == null && Boolean.TRUE.equals(ok);
+                });
+            } catch (RuntimeException e) {
+                busy.set(false);
+                return no();
+            }
+        }
+    }
+}

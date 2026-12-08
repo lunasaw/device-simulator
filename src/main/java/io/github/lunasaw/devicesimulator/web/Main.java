@@ -1,0 +1,44 @@
+package io.github.lunasaw.devicesimulator.web;
+
+import io.github.lunasaw.devicesimulator.core.Coordinator;
+import io.github.lunasaw.devicesimulator.core.ProtocolEngine;
+import io.github.lunasaw.devicesimulator.gb.GbEngine;
+import io.github.lunasaw.devicesimulator.onvif.OnvifEngine;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+
+public final class Main {
+    public static void main(String[] args) throws Exception {
+        Path state=Path.of(env("DS_STATE_DIR","state"));
+        Files.createDirectories(state);
+        ProtocolEngine gb=null, onvif=null;
+        var gbPort=System.getenv("DS_GB_LAB_PORT");
+        if(gbPort!=null) gb=new GbEngine("127.0.0.1",Integer.parseInt(gbPort));
+        var media=System.getenv("DS_ONVIF_RTSP_MAIN");
+        var sub=System.getenv("DS_ONVIF_RTSP_SUB");
+        if(media!=null && sub!=null) onvif=new OnvifEngine(URI.create(media), URI.create(sub));
+        try (var c=new Coordinator(Integer.parseInt(env("DS_DEVICE_CAP","50000")),gb,onvif,state.resolve("active-run.fence"));
+             var http=new ConsoleServer(Integer.parseInt(env("DS_HTTP_PORT","18090")),c)) {
+            var end=new CountDownLatch(1);
+            var stopped=new CountDownLatch(1);
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                end.countDown();
+                try { stopped.await(130, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            }));
+            try {
+                http.start();
+                System.out.println("Device Simulator URL: http://127.0.0.1:"+http.port());
+                end.await();
+            } finally {
+                try { c.close(); } finally { stopped.countDown(); }
+            }
+        }
+    }
+    private static String env(String key,String fallback) {
+        var value=System.getenv(key);
+        return value==null?fallback:value;
+    }
+}

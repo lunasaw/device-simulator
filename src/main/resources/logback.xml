@@ -1,0 +1,10 @@
+<configuration>
+  <appender name="STDERR" class="ch.qos.logback.core.ConsoleAppender">
+    <target>System.err</target>
+    <encoder><pattern>%date %-5level %logger{32} %msg%n</pattern></encoder>
+  </appender>
+  <logger name="io.github.lunasaw.sip" level="OFF"/>
+  <logger name="io.github.lunasaw.gbproxy" level="OFF"/>
+  <logger name="gov.nist" level="OFF"/>
+  <root level="WARN"><appender-ref ref="STDERR"/></root>
+</configuration>

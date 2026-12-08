@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>设备压测控制台</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;color:#f0f5fd;background:#0b1220;--panel:#111e30;--line:#33455e;--muted:#a9bbd2;--cyan:#72e1d6;--warn:#ffc890}
+*{box-sizing:border-box}body{margin:0}main{max-width:1120px;margin:auto;padding:2rem 1.25rem 3rem}header,section{margin-bottom:1.15rem}h1,h2,p{margin:0}h1{font-size:clamp(1.85rem,5vw,2.85rem)}h2{font-size:1.1rem;margin-bottom:.8rem}.eyebrow{color:var(--cyan);letter-spacing:.14em;font-size:.8rem}.muted,small{color:var(--muted)}small{display:block}.layout{display:grid;grid-template-columns:1.05fr 1fr;gap:1.15rem}.box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.1rem;min-width:0}.status{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem}.status strong{color:var(--cyan)}.steps,.metrics{display:grid;list-style:none;padding:0;margin:.85rem 0 0;gap:.5rem}.steps{grid-template-columns:repeat(5,1fr)}.steps li,.metrics div{border:1px solid var(--line);border-radius:8px;padding:.55rem}.steps li[aria-current="step"]{border-color:var(--cyan);color:var(--cyan)}.steps span{display:block;font-size:.72rem;color:var(--muted)}.metrics{grid-template-columns:1fr 1fr}.metrics dt{color:var(--muted);font-size:.86rem}.metrics dd{margin:0;font-size:1.38rem;font-variant-numeric:tabular-nums;font-weight:650;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:.8rem 0}.grid label{min-width:0}.grid input{display:block;width:100%;margin-top:.25rem;padding:.48rem;border:1px solid var(--line);border-radius:6px;background:#0b1627;color:inherit;font:inherit}fieldset{margin:0;padding:0;border:0}fieldset:disabled{opacity:.65}.radios,.actions,.presets{display:flex;flex-wrap:wrap;gap:.45rem .65rem}.radios{margin-top:.65rem}.radios input{accent-color:var(--cyan)}button{font:inherit;color:inherit;background:#172941;border:1px solid #4b6687;border-radius:7px;padding:.45rem .65rem;cursor:pointer}.actions{margin-top:1rem}.primary{background:var(--cyan);color:#09211d;border-color:var(--cyan);font-weight:700}.danger{color:var(--warn);border-color:#947452}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,input:focus-visible{outline:2px solid #9de7ff;outline-offset:3px}[hidden]{display:none!important}.problem{color:var(--warn);overflow-wrap:anywhere}.mono{font-family:ui-monospace,monospace;overflow-wrap:anywhere}.note{margin-top:.35rem}.diagnostics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.5rem;margin:.65rem 0 0;padding:0;list-style:none}.diagnostics li{border:1px solid var(--line);border-radius:7px;padding:.5rem;overflow-wrap:anywhere}.diagnostics strong{display:block}.foot{margin-top:.8rem}.current-config{margin-top:.6rem}
+@media(max-width:750px){.layout{grid-template-columns:1fr}}@media(max-width:450px){main{padding:1.15rem .7rem 2rem}.box{padding:.8rem}.steps{grid-template-columns:repeat(3,1fr)}}
+</style>
+</head>
+<body>
+<main>
+<header><p class="eyebrow">独立设备模拟器</p><h1>设备压测控制台</h1><p class="muted">初始化 → 注册与观测 → 稳态维持 → 停止并销毁。目标由服务端预设，仅用于已授权的测试环境。</p></header>
+<section class="box" aria-labelledby="lifecycle">
+  <div class="status"><h2 id="lifecycle">压测进程</h2><strong id="state-label" role="status">读取状态…</strong></div>
+  <ol class="steps" aria-label="压测阶段">
+    <li id="step-init"><span>01</span>初始化</li><li id="step-ready"><span>02</span>就绪</li><li id="step-ramp"><span>03</span>注册爬坡</li><li id="step-steady"><span>04</span>稳态维持</li><li id="step-destroy"><span>05</span>停止 / 销毁</li>
+  </ol>
+  <p class="muted current-config">任务 <span id="run-id" class="mono">—</span> · 创建后经过 <span id="elapsed">—</span> · <span id="connectivity" role="status">正在连接</span></p>
+  <p id="cleanup-warning" class="problem note" role="status" hidden></p>
+  <p id="server-error" class="problem note" role="alert" hidden></p>
+</section>
+<div class="layout">
+<section class="box" aria-labelledby="config-heading">
+  <h2 id="config-heading">配置设备规模</h2>
+  <form id="config">
+    <fieldset id="parameters" disabled>
+      <legend class="muted">预填模板（不会启动压测）</legend>
+      <div class="presets"><button type="button" data-preset="20000,0">2 万 GB28181</button><button type="button" data-preset="2,0">2 路 GB 冒烟</button><button type="button" data-preset="0,2">2 路 ONVIF 冒烟</button></div>
+      <div class="radios"><label><input type="radio" id="mode-count" name="mode" checked> 按数量</label><label><input type="radio" id="mode-ratio" name="mode"> 按比例</label></div>
+      <div class="grid" id="count-fields"><label>GB28181 数量<input type="number" id="gb" value="20000" min="0" step="1" required></label><label>ONVIF 数量<input type="number" id="onvif" value="0" min="0" step="1" required></label></div>
+      <div class="grid" id="ratio-fields" hidden><label>设备总量<input type="number" id="total" value="20000" min="1" step="1" required disabled></label><span aria-hidden="true"></span><label>GB28181 权重<input type="number" id="gb-weight" value="80" min="0" step="1" required disabled></label><label>ONVIF 权重<input type="number" id="onvif-weight" value="20" min="0" step="1" required disabled></label></div>
+      <p class="muted">配置预览：GB28181 <output id="gb-preview" for="gb total gb-weight">20,000</output> · ONVIF <output id="onvif-preview" for="onvif total onvif-weight">0</output></p>
+      <small id="ratio-note" hidden>按权重分配整数路数；余数相同时优先分给 GB28181。</small>
+      <div class="grid"><label>爬坡速率（设备/秒）<input type="number" id="rate" value="500" min="1" max="1000" step="1" required></label><label>稳态时长（秒）<input type="number" id="steady" value="1800" min="1" max="7200" step="1" required></label></div>
+    </fieldset>
+    <div class="actions"><button type="submit" id="init" disabled>初始化设备</button><button type="button" id="start" class="primary" disabled>启动压测</button><button type="button" id="stop" class="danger" disabled>停止并销毁</button></div>
+    <p class="problem note" role="alert" id="action-error" hidden></p>
+  </form>
+</section>
+<section class="box" aria-labelledby="result-heading">
+  <h2 id="result-heading">服务端实测</h2>
+  <p class="muted">本轮规模：GB28181 <span id="metric-gb">—</span> · ONVIF <span id="metric-onvif">—</span></p>
+  <dl class="metrics">
+    <div><dt>已初始化</dt><dd id="metric-initialized">—</dd></div>
+    <div><dt>协议响应确认</dt><dd id="metric-registered">—</dd></div>
+    <div><dt>已观测在线</dt><dd id="metric-observed">—</dd></div>
+    <div><dt>失败</dt><dd id="metric-failed">—</dd></div>
+    <div><dt>已释放</dt><dd id="metric-released">—</dd></div>
+    <div><dt>远端清理未确认</dt><dd id="metric-remoteUnconfirmed">—</dd></div>
+    <div><dt>当前分配设备</dt><dd id="metric-allocated">—</dd></div>
+    <div><dt>当前在途操作</dt><dd id="metric-inFlight">—</dd></div>
+  </dl>
+  <p class="muted foot">本地清理 <span id="localCleanup">—</span> · 远端清理 <span id="remoteCleanup">—</span> · 验收结论 <strong id="verdict">—</strong></p>
+</section>
+</div>
+<section class="box" aria-labelledby="deps-heading"><h2 id="deps-heading">依赖诊断</h2><p class="muted" id="deps-empty">服务端尚未返回诊断记录。</p><ul class="diagnostics" id="dependencies"></ul></section>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const labels={IDLE:'待初始化',INITIALIZING:'初始化中',READY:'就绪',RAMPING:'注册爬坡',STEADY:'稳态维持',DRAINING:'正在停止',DESTROYING:'销毁中',DESTROYED:'已销毁',FAILED:'失败'};
+const steps={IDLE:'init',INITIALIZING:'init',READY:'ready',RAMPING:'ramp',STEADY:'steady',DRAINING:'destroy',DESTROYING:'destroy',DESTROYED:'destroy'};
+const fields=['gb','onvif','initialized','registered','observed','failed','released','remoteUnconfirmed','allocated','inFlight'];
+const nf=new Intl.NumberFormat('zh-CN');
+let snapshot=null, connected=false, pending=false, revision=0;
+const fmt=n=>Number.isSafeInteger(n)&&n>=0?nf.format(n):'—';
+const put=(id,value)=>{const target=el(id);if(target.textContent!==String(value))target.textContent=value;};
+const problem=(id,value)=>{put(id,value||'');el(id).hidden=!value;};
+function canInit(s){return s&&(['IDLE','DESTROYED'].includes(s.state))&&!(s.remoteUnconfirmed>0);}
+function controls(){
+  const state=snapshot?.state, active=connected&&!pending;
+  el('parameters').disabled=!(active&&canInit(snapshot));
+  el('init').disabled=!(active&&canInit(snapshot));
+  el('start').disabled=!(active&&state==='READY');
+  el('stop').disabled=!(active&&(['INITIALIZING','READY','RAMPING','STEADY'].includes(state)));
+}
+function clock(ms){if(!Number.isFinite(ms)||ms<0)return '—';const s=Math.floor(ms/1000);return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(n=>String(n).padStart(2,'0')).join(':');}
+const resultLabels={NOT_STARTED:'未开始',UNKNOWN:'未确认',PENDING:'进行中',COMPLETE:'已完成',NO_PENDING_ACK:'无待确认',UNVERIFIED:'未核验',INCOMPLETE:'未完成',FAILED:'失败',PASSED:'通过',PASS:'通过'};
+function summary(v){return v==null||v===''?'—':v===true?'已确认':v===false?'未确认':typeof v==='object'?(v.state||v.code||'—'):(Object.hasOwn(resultLabels,v)?resultLabels[v]:v);}
+function render(data){
+  snapshot=data;
+  put('state-label',labels[data.state]||'状态未知');
+  for(const name of ['init','ready','ramp','steady','destroy']){
+    const step=el('step-'+name);
+    if(steps[data.state]===name)step.setAttribute('aria-current','step');else step.removeAttribute('aria-current');
+  }
+  put('run-id',data.runId||'—');put('elapsed',clock(data.elapsedMs));
+  for(const k of fields)put('metric-'+k,fmt(data[k]));
+  for(const k of ['localCleanup','remoteCleanup','verdict'])put(k,summary(data[k]));
+  problem('server-error',data.error);
+  problem('cleanup-warning',data.state==='DESTROYED'&&data.remoteUnconfirmed>0?'仍有远端清理未确认，不能初始化新一轮。':'');
+  const items=Array.isArray(data.dependencies)?data.dependencies:[];
+  el('deps-empty').hidden=items.length>0;
+  el('dependencies').replaceChildren(...items.map(d=>{
+    const li=document.createElement('li'), title=document.createElement('strong'), code=document.createElement('small');
+    title.textContent=d.kind||'未知依赖';code.textContent=[d.state,d.code].filter(Boolean).join(' · ')||'—';
+    li.append(title,code);return li;
+  }));
+  controls();
+}
+function integer(id){const input=el(id), n=input.valueAsNumber;return input.validity.valid&&Number.isSafeInteger(n)?n:null;}
+function choice(){
+  if(!el('mode-ratio').checked){
+    const gb=integer('gb'), onvif=integer('onvif');
+    return gb!==null&&onvif!==null&&Number.isSafeInteger(gb+onvif)&&gb+onvif>0?{gb,onvif}:null;
+  }
+  const total=integer('total'), gbw=integer('gb-weight'), onw=integer('onvif-weight');
+  if(total===null||gbw===null||onw===null||(gbw===0&&onw===0))return null;
+  const G=BigInt(gbw), O=BigInt(onw), T=BigInt(total), W=G+O;
+  let gb=T*G/W, onvif=T*O/W;
+  if(gb+onvif<T){if(T*G%W>=T*O%W)gb++;else onvif++;}
+  return {gb:Number(gb),onvif:Number(onvif)};
+}
+function preview(){
+  const ratio=el('mode-ratio').checked;
+  el('ratio-fields').hidden=!ratio;el('ratio-note').hidden=!ratio;el('count-fields').hidden=ratio;
+  for(const id of ['total','gb-weight','onvif-weight'])el(id).disabled=!ratio;
+  for(const id of ['gb','onvif'])el(id).disabled=ratio;
+  const c=choice();
+  put('gb-preview',fmt(c?.gb));put('onvif-preview',fmt(c?.onvif));
+}
+async function api(path,method='GET'){
+  const response=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000)});
+  let data; try{data=await response.json();}catch{throw new Error('服务端返回了无法读取的响应（HTTP '+response.status+'）。');}
+  if(!response.ok)throw new Error(data?.error||('请求失败（HTTP '+response.status+'）。'));
+  return data;
+}
+async function refresh(){
+  if(pending)return;
+  const version=revision;
+  try{
+    const data=await api('/api/status');
+    if(version!==revision)return;
+    if(!data||!Object.hasOwn(labels,data.state))throw new Error('状态无效');
+    connected=true;put('connectivity','状态已同步');render(data);
+  }catch{
+    if(version!==revision)return;
+    connected=false;put('connectivity','状态连接中断，显示上次记录');controls();
+  }
+}
+async function act(path){
+  if(pending||!connected)return;
+  pending=true;revision++;controls();problem('action-error','');
+  try{
+    const data=await api(path,'POST');
+    if(data&&Object.hasOwn(labels,data.state))render(data);
+  }catch(e){problem('action-error',e.message||'操作请求未确认，请查看当前状态。');}
+  finally{pending=false;await refresh();}
+}
+el('config').addEventListener('input',preview);
+el('config').addEventListener('submit',e=>{
+  e.preventDefault();
+  if(el('init').disabled)return;
+  const c=choice(), rate=integer('rate'), steady=integer('steady');
+  if(!c||rate===null||steady===null){problem('action-error','请填写有效的整数路数、权重、速率和时长。');return;}
+  void act('/api/init?'+new URLSearchParams({...c,rate,steady}));
+});
+for(const btn of document.querySelectorAll('[data-preset]'))btn.addEventListener('click',()=>{
+  const [gb,onvif]=btn.dataset.preset.split(',');
+  el('mode-count').checked=true;el('gb').value=gb;el('onvif').value=onvif;preview();problem('action-error','');
+});
+el('start').addEventListener('click',()=>void act('/api/start'));
+el('stop').addEventListener('click',()=>void act('/api/stop'));
+async function poll(){await refresh();setTimeout(poll,document.hidden?4000:900);}
+preview();void poll();
+</script>
+</body>
+</html>
