@@ -6,12 +6,16 @@ COUNTS = ("online", "activeRegistrations", "registeredUnique", "heartbeatUnique"
           "heartbeatAccepted", "registerAccepted", "unregisterAccepted", "unregisteredUnique",
           "expired", "challenges", "authFailures")
 
-def plan(count, shards):
+def plan(count, shards, omitted=()):
     if not 1 <= shards <= 8 or count < shards:
         raise ValueError("one to eight nonempty peers required")
+    include = set(range(1,count+1))
+    omitted = set(omitted)
+    if not omitted.issubset(include):
+        raise ValueError("selected device outside the run")
     result = []
     for index in range(shards):
-        suffixes = [n for n in range(1, count + 1) if n % shards == index]
+        suffixes = [n for n in range(1, count + 1) if n % shards == index and n not in omitted]
         ids = "".join(f"3402000000132{n:07d}\n" for n in suffixes)
         result.append((len(suffixes), hashlib.sha256(ids.encode()).hexdigest()))
     return result

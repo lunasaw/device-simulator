@@ -66,6 +66,8 @@ public final class OnvifEngine implements ProtocolEngine {
             });
     }
 
+    @Override public int capacity() { return capacity; }
+
     @Override public CompletableFuture<Boolean> start(String deviceId) {
         if (deviceId == null || !deviceId.matches("[A-Za-z0-9_.-]{1,80}")) {
             return CompletableFuture.completedFuture(false);

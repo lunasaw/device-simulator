@@ -43,8 +43,10 @@ for port in 18081 18082 18083 18084 18090; do
     ((ok)) || exit 3
 done
 set +e
+extra=()
+if [[ -n ${DS_GC_DIAGNOSTICS:-} ]]; then extra+=( --gc-diagnostics "$DS_GC_DIAGNOSTICS" ); fi
 python3 "$repo/scripts/accept-sip-lab.py" --count "$count" --steady "$steady" --cycles "$cycles" --sample 5 \
-    --rate 500 --sim-pid "$sim" "${args[@]}" --out "$PWD/run.jsonl" >probe.log 2>&1 &
+    --rate 500 --sim-pid "$sim" "${args[@]}" "${extra[@]}" --out "$PWD/run.jsonl" >probe.log 2>&1 &
 test_pid=$!
 while kill -0 "$test_pid" 2>/dev/null; do
     sleep 5
