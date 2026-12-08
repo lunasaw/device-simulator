@@ -9,6 +9,15 @@ engine=$(docker version --format '{{.Server.Version}}')
 major=${engine%%.*}
 [[ "$major" =~ ^[0-9]+$ && "$major" -ge 28 ]] || { echo "Docker Engine 28+ isolated bridge required" >&2; exit 2; }
 scratch=$(mktemp -d)
+trace_pid=
+flush_trace() {
+  if [[ -n "$trace_pid" ]]; then
+    sudo -n kill -INT "$trace_pid" 2>/dev/null || true
+    wait "$trace_pid" 2>/dev/null || true
+    trace_pid=
+    cat "$scratch/udp-trace"
+  fi
+}
 chmod 0700 "$scratch"
 export DS_ONVIF_MULTICAST_SECRET_FILE="$scratch/secret"
 openssl rand -hex 24 > "$DS_ONVIF_MULTICAST_SECRET_FILE"
@@ -16,6 +25,7 @@ chmod 0444 "$DS_ONVIF_MULTICAST_SECRET_FILE"
 compose=(docker compose -f compose.onvif-multicast.yaml -p onvif-multicast-proof --profile proof)
 cleanup() {
   rc=$?
+  flush_trace
   if ((rc)); then "${compose[@]}" logs --no-color >&2 || true; fi
   "${compose[@]}" down -v --remove-orphans
   rm -rf -- "$scratch"
@@ -56,6 +66,15 @@ for container in "$app" "$client"; do
   [[ "$ports" == "null" || "$ports" == "{}" ]]
 done
 echo "ONVIF_MULTICAST_TOPOLOGY bridge=internal gatewayMode=isolated hostBridgeIPv4=none ipv6=false publishedPorts=0 appAndClient=separate"
+# Observe UDP headers on the app's one fixture veth, never on a host/external interface.
+if command -v tcpdump >/dev/null 2>&1; then
+  link_index=$(docker exec "$app" cat /sys/class/net/eth0/iflink)
+  app_veth=$(ip -o link show | awk -F': ' -v idx="$link_index" '$1 == idx {sub(/@.*/, "", $2); print $2}')
+  [[ "$app_veth" == veth* ]]
+  sudo -n timeout -s INT 40 tcpdump -i "$app_veth" -p -n -l -q 'udp port 3702' >"$scratch/udp-trace" 2>&1 &
+  trace_pid=$!
+  sleep .3
+fi
 proof=io.github.lunasaw.devicesimulator.onvif.PairedOnvifMulticastProbe
 probe_cp='/proof:/app/classes:/app/lib/*'
 for round in 1 2; do
@@ -65,6 +84,7 @@ for round in 1 2; do
   "${compose[@]}" exec -T client java -cp "$probe_cp" "$proof" client-absent
 done
 cmp "$scratch/round-1.log" "$scratch/round-2.log"
+flush_trace
 "${compose[@]}" down -v --remove-orphans
 test -z "$("${compose[@]}" ps -a -q)"
 if docker network inspect "$bridge" >/dev/null 2>&1; then

@@ -55,7 +55,10 @@ public final class PairedMulticastOnvifEngine implements ProtocolEngine {
             identity = new OnvifServer.Identity(uuid, "VDS-" + uuid);
             var config = new OnvifServer.Config(APP_IP, SOAP_PORT, DISCOVERY_PORT, main, sub, device,
                 credentials.username(), credentials.password(), true);
-            camera = OnvifServer.start(config, identity, ignored -> {});
+            camera = OnvifServer.start(config, identity, event -> {
+                if (event.contains("\"event\":\"discovery\"") || event.contains("\"event\":\"error\""))
+                    System.out.println("ONVIF_MULTICAST_SDK " + event);
+            });
             id = device;
             if (identityMatches()) return completed(true);
         } catch (InterruptedException ex) {

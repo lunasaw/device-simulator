@@ -30,7 +30,9 @@ source-pinned paired proof image described in
 actual kernel multicast membership in the app, a real independent SDK
 multicast Probe/ProbeMatch with exact XAddr/EPR and authenticated SOAP serial,
 no ProbeMatch and a closed SOAP port after destroy, then the same identity
-on a second app run. No live media, archive source, or codec is configured.
+on a second app run. When tcpdump is available, the launcher also prints UDP
+headers from only the app's fixture veth. No live media, archive source, or
+codec is configured.
 
 This is one-device link-local discovery and cleanup on a private Docker
 bridge, not a production/LAN/VLAN or macOS claim, hardware/certification
