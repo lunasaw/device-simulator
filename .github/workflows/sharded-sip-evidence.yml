@@ -1,0 +1,63 @@
+name: Sharded isolated SIP 20K evidence
+on:
+  push:
+    branches: [ci/isolated-multi-peer-sip-verification]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sharded-sip-evidence-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  four-peers-one-console:
+    timeout-minutes: 55
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: voglander-sip-four-peer-ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start one control surface and four independent SIP peers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sip-evidence"
+          docker compose build
+          docker compose up -d credentials
+          docker compose wait credentials
+          for i in 0 1 2 3; do
+            docker compose run --no-deps -d --name "sip-evidence-peer-$i" peer io.github.lunasaw.devicesimulator.peer.SipLabPeer "$((15060+i))" "$((18081+i))" 34020000002000000001 /run/lab/key 15
+          done
+          docker compose run --no-deps -d --name sip-evidence-console --env DS_GB_LAB_PORT= --env DS_GB_LAB_PORTS=15060,15061,15062,15063 simulator
+          for i in 0 1 2 3; do
+            for n in $(seq 1 60); do
+              if curl -fsS --max-time 1 "http://127.0.0.1:$((18081+i))/api/evidence" >/dev/null; then break; fi
+              sleep 1
+            done
+          done
+          curl -fsS --max-time 5 http://127.0.0.1:18090/api/status >/dev/null
+          sim=$(docker inspect --format '{{.State.Pid}}' sip-evidence-console)
+          peers=()
+          for i in 0 1 2 3; do
+            pid=$(docker inspect --format '{{.State.Pid}}' "sip-evidence-peer-$i")
+            peers+=( --peer-port "$((18081+i))" --peer-pid "$pid" )
+          done
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/sip-evidence/source-sha.txt"
+          docker compose images --format json > "$RUNNER_TEMP/sip-evidence/compose-images.json"
+          sudo python3 scripts/accept-sip-lab.py --count 20000 --steady 1800 --cycles 3 --sample 5 --rate 500 --sim-pid "$sim" "${peers[@]}" --out "$RUNNER_TEMP/sip-evidence/run.jsonl"
+      - name: Collect final public counters before dropping the ephemeral CI project
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/sip-evidence"
+          for i in 0 1 2 3; do
+            curl -fsS --max-time 2 "http://127.0.0.1:$((18081+i))/api/evidence" >"$RUNNER_TEMP/sip-evidence/final-peer-$i.json" || true
+          done
+          curl -fsS --max-time 2 http://127.0.0.1:18090/api/status >"$RUNNER_TEMP/sip-evidence/final-console.json" || true
+          docker rm -f sip-evidence-console sip-evidence-peer-0 sip-evidence-peer-1 sip-evidence-peer-2 sip-evidence-peer-3 || true
+          docker compose down -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sharded-sip-20k
+          path: ${{ runner.temp }}/sip-evidence
+          retention-days: 7

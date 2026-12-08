@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Use only local, authorized simulator and independent lab peer; fails closed on missing evidence."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import time
+from sip_shard_evidence import plan, aggregate, assert_exact
 from urllib.request import Request, urlopen
 
 p = argparse.ArgumentParser()
@@ -14,14 +14,18 @@ p.add_argument("--rate", type=int, default=500)
 p.add_argument("--cycles", type=int, default=3)
 p.add_argument("--sample", type=float, default=5)
 p.add_argument("--console-port", type=int, default=18090)
-p.add_argument("--peer-port", type=int, default=18081)
+p.add_argument("--peer-port", type=int, action="append")
 p.add_argument("--sim-pid", type=int, required=True)
-p.add_argument("--peer-pid", type=int, required=True)
+p.add_argument("--peer-pid", type=int, action="append", required=True)
 p.add_argument("--out", type=Path, required=True)
 a = p.parse_args()
 assert 1 <= a.count <= 50000 and 1 <= a.cycles <= 10
 assert 1 <= a.rate <= 1000 and 1 <= a.steady <= 7100 and 0.1 <= a.sample <= 10
-expected_ids = hashlib.sha256("".join(f"3402000000132{i:07d}\n" for i in range(1, a.count + 1)).encode()).hexdigest()
+ports = a.peer_port or [18081]
+assert len(ports) == len(a.peer_pid) and 1 <= len(ports) <= 8
+assert all(1024 <= port <= 65535 for port in ports)
+assert len(set(a.peer_pid + [a.sim_pid])) == len(ports) + 1
+checks = plan(a.count, len(ports))
 
 def json_at(port, path, post=False):
     req = Request(f"http://127.0.0.1:{port}{path}", method="POST" if post else "GET")
@@ -32,7 +36,7 @@ def status():
     return json_at(a.console_port, "/api/status")
 
 def evidence():
-    return json_at(a.peer_port, "/api/evidence")
+    return aggregate(lambda port: json_at(port, "/api/evidence"), ports)
 
 def proc(pid):
     process = Path(f"/proc/{pid}")
@@ -44,7 +48,7 @@ def proc(pid):
 a.out.parent.mkdir(parents=True, exist_ok=True)
 with a.out.open("x") as out:
     def emit(label, **data):
-        data.update(label=label, epoch=time.time(), sim=proc(a.sim_pid), peer=proc(a.peer_pid))
+        data.update(label=label, epoch=time.time(), sim=proc(a.sim_pid), peers=[proc(pid) for pid in a.peer_pid])
         out.write(json.dumps(data, ensure_ascii=False) + "\n")
         out.flush()
 
@@ -80,8 +84,7 @@ with a.out.open("x") as out:
                 ev = evidence()
                 s = status()
                 assert s["state"] == "STEADY" and s["failed"] == 0, s
-                assert ev["online"] == a.count and ev["activeRegistrations"] == a.count, ev
-                assert ev["onlineIdsSha256"] == expected_ids, "wrong identity set"
+                assert_exact(checks, ev)
                 emit("steady",cycle=cycle,status=s,evidence=ev)
                 if time.monotonic()-first >= hold:
                     break
@@ -95,8 +98,9 @@ with a.out.open("x") as out:
             ev=evidence()
             assert s["allocated"] == s["inFlight"] == s["remoteUnconfirmed"] == 0, s
             assert s["released"] == a.count and s["localCleanup"] == "COMPLETE", s
-            assert ev["online"] == ev["activeRegistrations"] == 0, ev
-            assert ev["unregisterAccepted"] - prior["unregisterAccepted"] >= a.count, ev
+            assert all(peer["online"] == peer["activeRegistrations"] == 0 for peer in ev["shards"]), ev
+            assert all(after["unregisterAccepted"] - before["unregisterAccepted"] >= sizing[0]
+                       for sizing,before,after in zip(checks,prior["shards"],ev["shards"])), ev
             emit("destroyed",cycle=cycle,status=s,evidence=ev)
         emit("pass_lifecycle_only", scope="excludes browser interaction, 100-device perturbation, post-GC heap and Docker")
     finally:
