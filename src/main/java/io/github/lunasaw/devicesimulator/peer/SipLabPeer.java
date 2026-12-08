@@ -20,6 +20,9 @@ import io.github.lunasaw.sip.common.transmit.ResponseCmd;
 import io.github.lunasaw.sip.common.transmit.event.request.SipRequestProcessor;
 import io.github.lunasaw.sip.common.utils.SipUtils;
 import org.springframework.context.ApplicationEventPublisher;
+import jakarta.xml.bind.JAXBContext;
+import jakarta.xml.bind.JAXBException;
+import jakarta.xml.bind.Unmarshaller;
 
 import javax.sip.RequestEvent;
 import javax.sip.ServerTransaction;
@@ -28,9 +31,11 @@ import javax.sip.header.AuthorizationHeader;
 import javax.sip.header.WWWAuthenticateHeader;
 import javax.sip.message.Request;
 import javax.sip.message.Response;
+import java.io.StringReader;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -58,7 +63,7 @@ public final class SipLabPeer {
         if (!Files.isRegularFile(passwordFile) || Files.size(passwordFile) > 4096) {
             throw new IllegalArgumentException("Lab password file must be a regular file no larger than 4 KiB");
         }
-        String password = Files.readString(passwordFile).strip();
+        String password = Files.readString(passwordFile).stripTrailing();
         int heartbeatSeconds = args.length == 5 ? Integer.parseInt(args[4]) : 15;
         if (sipPort < 1024 || sipPort > 65535 || webPort < 1024 || webPort > 65535
                 || sipPort == webPort || !platform.matches("[0-9]{20}") || password.isBlank()
@@ -76,6 +81,10 @@ public final class SipLabPeer {
         }
 
         LabSessions sessions = new LabSessions(Duration.ofSeconds(heartbeatSeconds), System::nanoTime);
+        // Sip-Proxy publishes the registration event after its 200 response. Serialize
+        // only handlers for the same device stripe so a fast MESSAGE cannot overtake it.
+        Object[] deviceOrder = new Object[256];
+        java.util.Arrays.setAll(deviceOrder, i -> new Object());
         PeerSupplier supplier = new PeerSupplier(FromDevice.getInstance(platform, HOST, sipPort), password, sessions);
 
         ApplicationEventPublisher registrationEvents = object -> {
@@ -96,6 +105,14 @@ public final class SipLabPeer {
         registrar.setPublisher(registrationEvents);
         registrar.setServerDeviceSupplier(supplier);
 
+        JAXBContext heartbeatContext = JAXBContext.newInstance(DeviceKeepLiveNotify.class);
+        ThreadLocal<Unmarshaller> heartbeatUnmarshallers = ThreadLocal.withInitial(() -> {
+            try {
+                return heartbeatContext.createUnmarshaller();
+            } catch (JAXBException e) {
+                throw new IllegalStateException("Cannot initialize lab heartbeat parser", e);
+            }
+        });
         ThreadLocal<SIPRequest> inboundMessage = new ThreadLocal<>();
         ApplicationEventPublisher keepaliveEvents = object -> {
             if (object instanceof ServerNotifyEvent event && event.getPayload() instanceof DeviceKeepLiveNotify) {
@@ -106,25 +123,53 @@ public final class SipLabPeer {
             }
         };
         var keepalive = new KeepaliveNotifyMessageHandler(keepaliveEvents, supplier) {
+            private final ThreadLocal<DeviceKeepLiveNotify> decoded = new ThreadLocal<>();
+
+            // Keep upstream parsing/dispatch semantics without constructing two JAXB contexts per packet.
+            @Override
+            public <T> T parseXml(Class<T> type) {
+                if (type == DeviceKeepLiveNotify.class && decoded.get() != null) return type.cast(decoded.get());
+                return super.parseXml(type);
+            }
+
             @Override
             public void handForEvt(RequestEvent event) {
                 SIPRequest request = (SIPRequest) event.getRequest();
                 String id = SipUtils.getUserIdFromFromHeader(request);
+                if (id == null) {
+                    ResponseCmd.sendResponse(Response.BAD_REQUEST, event);
+                    return;
+                }
+                synchronized (stripe(deviceOrder, id)) {
+                    receiveHeartbeat(event, request, id);
+                }
+            }
+
+            private void receiveHeartbeat(RequestEvent event, SIPRequest request, String id) {
                 RemoteAddressInfo source = actualSource(request);
                 if (!sessions.matchesEndpoint(id, source.getIp(), source.getPort(),
                         request.getTopmostViaHeader().getTransport())) {
                     ResponseCmd.sendResponse(Response.NOT_FOUND, event);
                     return;
                 }
-                var body = parseXml(DeviceKeepLiveNotify.class);
+                DeviceKeepLiveNotify body;
+                try {
+                    body = (DeviceKeepLiveNotify) heartbeatUnmarshallers.get()
+                            .unmarshal(new StringReader(getXmlStr().replaceFirst("^\uFEFF", "").strip()));
+                } catch (JAXBException | ClassCastException e) {
+                    ResponseCmd.sendResponse(Response.BAD_REQUEST, event);
+                    return;
+                }
                 if (body == null || !id.equals(body.getDeviceId()) || !"OK".equals(body.getStatus())) {
                     ResponseCmd.sendResponse(Response.BAD_REQUEST, event);
                     return;
                 }
                 inboundMessage.set(request);
+                decoded.set(body);
                 try {
                     super.handForEvt(event);
                 } finally {
+                    decoded.remove();
                     inboundMessage.remove();
                 }
             }
@@ -165,10 +210,26 @@ public final class SipLabPeer {
                                 throw ex.getCause();
                             }
                         });
-                registrar.process(new RequestEvent(event.getSource(), observed, event.getDialog(), request));
+                synchronized (stripe(deviceOrder, id)) {
+                    registrar.process(new RequestEvent(event.getSource(), observed, event.getDialog(), request));
+                }
             }
         });
-        listener.addRequestProcessor(Request.MESSAGE, message);
+        listener.addRequestProcessor(Request.MESSAGE, new SipRequestProcessor() {
+            @Override
+            public void process(RequestEvent event) { process(event, event.getServerTransaction()); }
+
+            @Override
+            public void process(RequestEvent event, ServerTransaction transaction) {
+                byte[] body = event.getRequest().getRawContent();
+                if (body == null || body.length == 0 || body.length > 8_192
+                        || new String(body, StandardCharsets.UTF_8).contains("<!DOCTYPE")) {
+                    ResponseCmd.sendResponse(Response.BAD_REQUEST, event, transaction);
+                    return;
+                }
+                message.process(event, transaction);
+            }
+        });
 
         var http = HttpServer.create(new InetSocketAddress(HOST, webPort), 16);
         var layer = new SipLayer();
@@ -206,6 +267,10 @@ public final class SipLabPeer {
             layer.destroy();
             throw ex;
         }
+    }
+
+    private static Object stripe(Object[] stripes, String id) {
+        return stripes[id.hashCode() & (stripes.length - 1)];
     }
 
     private static RemoteAddressInfo actualSource(SIPRequest request) {
