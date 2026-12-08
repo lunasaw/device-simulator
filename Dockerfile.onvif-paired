@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+FROM maven:3.9.11-eclipse-temurin-17@sha256:e4a7ace3dc0d645ed97f8d9ad0b0d3f0b14fa8d150138f27f116d7105a639b82 AS build
+WORKDIR /src
+ADD --checksum=sha256:f2cea74ec1e71264a691046bcfaff0a041e25fddd1b4c53b13a28f9f768e5c95 https://codeload.github.com/lunasaw/Onvif-Proxy/tar.gz/b204db920407cbc37d19b6e90b53a1bb442e4821 /tmp/onvif-proxy.tar.gz
+COPY scripts/build-onvif-pr4-local.sh /tmp/build-onvif-pr4-local.sh
+RUN mkdir -p /app/licenses \
+ && bash /tmp/build-onvif-pr4-local.sh --archive /tmp/onvif-proxy.tar.gz /root/.m2/repository \
+ && tar -xOzf /tmp/onvif-proxy.tar.gz Onvif-Proxy-b204db920407cbc37d19b6e90b53a1bb442e4821/LICENSE > /app/licenses/Onvif-Proxy-LICENSE \
+ && printf '%s\n' 'Onvif-Proxy Apache-2.0' 'b204db920407cbc37d19b6e90b53a1bb442e4821' 'f2cea74ec1e71264a691046bcfaff0a041e25fddd1b4c53b13a28f9f768e5c95' > /app/licenses/Onvif-Proxy-SOURCE
+COPY pom.xml .
+COPY src ./src
+RUN mvn -B -Ponvif-paired-pr4 -DskipTests verify dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/app/lib \
+ && mkdir -p /app/classes \
+ && cp -R target/classes/. /app/classes/ \
+ && test -f /app/lib/onvif-server-0.1.2-pr4-b204db9.jar \
+ && test -f /app/lib/onvif-client-0.1.2-pr4-b204db9.jar \
+ && test ! -e /app/lib/onvif-server-0.1.2.jar
+
+FROM eclipse-temurin:17-jre@sha256:d5ba8a33c5ed157816c148ec3010926438430d197cd435324c9ef17fd86df75f AS runtime
+LABEL org.opencontainers.image.description="Loopback lab image paired with the pinned Onvif-Proxy source"
+LABEL org.opencontainers.image.source="https://github.com/lunasaw/device-simulator"
+COPY --from=build /app /app
+USER 10001:10001
+WORKDIR /run/simulator
+ENV DS_STATE_DIR=/run/simulator DS_HTTP_PORT=18090
+ENTRYPOINT ["java","-XX:MaxRAMPercentage=60.0","-cp","/app/classes:/app/lib/*"]
+CMD ["io.github.lunasaw.devicesimulator.web.PairedMain"]
+
+FROM runtime AS proof
+COPY --from=build /src/target/test-classes/io/github/lunasaw/devicesimulator/onvif/PairedComposeConsoleProbe.class /proof/io/github/lunasaw/devicesimulator/onvif/PairedComposeConsoleProbe.class
+ENTRYPOINT ["java","-cp","/proof:/app/classes:/app/lib/*"]
+CMD ["io.github.lunasaw.devicesimulator.onvif.PairedComposeConsoleProbe"]
