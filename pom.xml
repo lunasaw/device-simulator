@@ -16,7 +16,7 @@
   <dependencies>
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>luna-common</artifactId><version>2.6.2</version></dependency>
     <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId><version>2.0.17</version></dependency>
-    <dependency><groupId>ch.qos.logback</groupId><artifactId>logback-classic</artifactId><version>1.5.18</version><scope>runtime</scope></dependency>
+    <dependency><groupId>ch.qos.logback</groupId><artifactId>logback-classic</artifactId><version>1.5.18</version></dependency>
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>gb28181-client</artifactId><version>${sip.version}</version></dependency>
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>gb28181-server</artifactId><version>${sip.version}</version></dependency>
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>onvif-server</artifactId><version>${onvif.version}</version></dependency>
