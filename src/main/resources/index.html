@@ -3,24 +3,39 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <title>设备压测控制台</title>
 <style>
-:root{font:16px/1.5 system-ui,sans-serif;color:#f0f5fd;background:#0b1220;--panel:#111e30;--line:#33455e;--muted:#a9bbd2;--cyan:#72e1d6;--warn:#ffc890}
-*{box-sizing:border-box}body{margin:0}main{max-width:1120px;margin:auto;padding:2rem 1.25rem 3rem}header,section{margin-bottom:1.15rem}h1,h2,p{margin:0}h1{font-size:clamp(1.85rem,5vw,2.85rem)}h2{font-size:1.1rem;margin-bottom:.8rem}.eyebrow{color:var(--cyan);letter-spacing:.14em;font-size:.8rem}.muted,small{color:var(--muted)}small{display:block}.layout{display:grid;grid-template-columns:1.05fr 1fr;gap:1.15rem}.box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.1rem;min-width:0}.status{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem}.status strong{color:var(--cyan)}.steps,.metrics{display:grid;list-style:none;padding:0;margin:.85rem 0 0;gap:.5rem}.steps{grid-template-columns:repeat(5,1fr)}.steps li,.metrics div{border:1px solid var(--line);border-radius:8px;padding:.55rem}.steps li[aria-current="step"]{border-color:var(--cyan);color:var(--cyan)}.steps span{display:block;font-size:.72rem;color:var(--muted)}.metrics{grid-template-columns:1fr 1fr}.metrics dt{color:var(--muted);font-size:.86rem}.metrics dd{margin:0;font-size:1.38rem;font-variant-numeric:tabular-nums;font-weight:650;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:.8rem 0}.grid label{min-width:0}.grid input{display:block;width:100%;margin-top:.25rem;padding:.48rem;border:1px solid var(--line);border-radius:6px;background:#0b1627;color:inherit;font:inherit}fieldset{margin:0;padding:0;border:0}fieldset:disabled{opacity:.65}.radios,.actions,.presets{display:flex;flex-wrap:wrap;gap:.45rem .65rem}.radios{margin-top:.65rem}.radios input{accent-color:var(--cyan)}button{font:inherit;color:inherit;background:#172941;border:1px solid #4b6687;border-radius:7px;padding:.45rem .65rem;cursor:pointer}.actions{margin-top:1rem}.primary{background:var(--cyan);color:#09211d;border-color:var(--cyan);font-weight:700}.danger{color:var(--warn);border-color:#947452}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,input:focus-visible{outline:2px solid #9de7ff;outline-offset:3px}[hidden]{display:none!important}.problem{color:var(--warn);overflow-wrap:anywhere}.mono{font-family:ui-monospace,monospace;overflow-wrap:anywhere}.note{margin-top:.35rem}.diagnostics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.5rem;margin:.65rem 0 0;padding:0;list-style:none}.diagnostics li{border:1px solid var(--line);border-radius:7px;padding:.5rem;overflow-wrap:anywhere}.diagnostics strong{display:block}.foot{margin-top:.8rem}.current-config{margin-top:.6rem}
-@media(max-width:750px){.layout{grid-template-columns:1fr}}@media(max-width:450px){main{padding:1.15rem .7rem 2rem}.box{padding:.8rem}.steps{grid-template-columns:repeat(3,1fr)}}
-.mode-tabs{display:flex;gap:.4rem;margin-bottom:1.15rem;flex-wrap:wrap}.mode-tabs [aria-selected="true"]{background:#183a45;border-color:var(--cyan);color:var(--cyan)}.native-head h2{margin:.15rem 0 .1rem;font-size:1.36rem}.native-layout{grid-template-columns:1fr 1fr}.native-steps li{font-size:.9rem}.native-steps li[aria-current="step"] span{color:var(--cyan)}.native-layout select{display:block;width:100%;margin-top:.4rem;padding:.55rem;border:1px solid var(--line);border-radius:7px;color:inherit;background:#0b1627;font:inherit}.native-layout :focus-visible,.mode-tabs :focus-visible{outline:2px solid #9de7ff;outline-offset:3px}.native-gates{border-top:1px solid var(--line);margin-top:1.15rem;padding-top:1rem}.native-gates dl{margin:0 0 .8rem}.native-gates dl div{display:flex;gap:.5rem;justify-content:space-between;padding:.37rem 0;border-bottom:1px solid var(--line)}.native-gates dd{margin:0;font-size:.9rem;color:var(--muted);white-space:nowrap}.native-gates dd[data-tone=pass]{color:var(--cyan)}.native-gates dd[data-tone=fail]{color:var(--warn)}.native-gates a{color:var(--cyan)}.native-trend{margin:1rem 0 0;padding:.7rem 0 0;border-top:1px solid var(--line)}.native-trend svg{width:100%;max-height:135px;color:var(--cyan);margin-top:.45rem}.native-trend figcaption{font-weight:650}.native-trend small:empty{display:none}@media(max-width:750px){.native-layout{grid-template-columns:1fr}}
-.task-link{display:inline-block;border:1px solid var(--line);border-radius:7px;padding:.45rem .65rem;text-decoration:none;color:inherit}.task-link.primary{color:#09211d}.task-breadcrumb{margin-bottom:1rem}.task-breadcrumb a{color:var(--cyan);text-decoration:none}.task-intro h2{font-size:clamp(1.4rem,4vw,2rem);margin:.1rem 0}#new-task-title:focus{outline:none}.task-password{display:block;margin-top:.6rem}.task-inputs input,.task-scenario select,.task-password input{display:block;width:100%;margin:.35rem 0;padding:.52rem;color:inherit;background:#0b1627;border:1px solid var(--line);border-radius:7px;font:inherit}.task-inputs input[readonly]{color:#c1d0e4}.task-inputs label{min-width:0}.task-secret-box{display:flex;align-items:center;flex-wrap:wrap;gap:.55rem;font-size:.9rem;color:var(--muted)}.task-secret-box strong{color:#f0f5fd}.task-rules{margin:.7rem 0 0}.task-rules div{border-bottom:1px solid var(--line);padding:.38rem 0}.task-rules dt{font-size:.88rem;color:var(--muted)}.task-rules dd{margin:0;overflow-wrap:anywhere}.task-scenario{grid-column:1/-1}.task-scenario select{max-width:34rem}@media(max-width:450px){.task-inputs{grid-template-columns:1fr}}
+:root{font:14px/1.55 system-ui,"PingFang SC","Noto Sans CJK SC",sans-serif;color:#152434;background:#f2f5f7;--panel:#fff;--line:#dce5eb;--muted:#516676;--teal:#08766f;--nav:#102938;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0}[hidden]{display:none!important}button,input,select{font:inherit}a{color:var(--teal)}:focus-visible{outline:2px solid #2379c1;outline-offset:3px}h1,h2,p,figure{margin:0}h2{font-size:1.1rem;margin-bottom:.5rem}.muted,small{color:var(--muted)}small{display:block}.note{margin-top:.5rem}.mono{font-family:var(--mono);overflow-wrap:anywhere}.problem{color:#8e321f;background:#fff1e8;border-radius:6px;padding:.42rem .6rem;overflow-wrap:anywhere}
+.shell{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:100vh}.sidebar{background:var(--nav);color:#e5f4f5;display:flex;flex-direction:column;padding:26px 16px;min-width:0}.brand{display:flex;align-items:center;gap:10px;font-size:1.02rem;font-weight:740;line-height:1.25}.brand small{color:#a6c0cd;font-size:.78rem;font-weight:500;margin-top:.2rem}.brand-mark{border-radius:10px;background:#a9efdf;color:var(--nav);display:grid;place-items:center;width:36px;height:36px;flex:none}.sidebar nav{display:grid;gap:4px}.sidebar nav p{margin:39px 9px 7px;color:#a4bdc8;font:650 11px var(--mono);letter-spacing:.12em}.sidebar nav a{display:flex;align-items:center;gap:.7rem;color:#bfd3db;padding:.63rem .72rem;border-radius:8px;text-decoration:none;white-space:nowrap}.sidebar nav a[aria-current],.sidebar nav a:hover{background:#234453;color:#cbf7eb}.sidebar nav a span{width:1.1rem;font-family:var(--mono);text-align:center}.aside-bottom{border-top:1px solid #35505c;margin-top:auto;padding:15px 8px 0;color:#bbd0d8;font-size:.8rem}.aside-bottom strong{color:#f1f8fb}
+main{max-width:1600px;width:100%;min-width:0;margin:0 auto;padding:0 28px 26px}.topbar{display:flex;justify-content:space-between;align-items:center;gap:.5rem;min-height:64px;border-bottom:1px solid var(--line);color:var(--muted);font-size:.86rem}.topbar strong{color:#152434}.pill{display:inline-flex;align-items:center;gap:6px;background:#eaf0f3;color:#405864;border-radius:99px;padding:.19rem .55rem;white-space:nowrap;font-size:.79rem;font-weight:730}.pill:before{content:'';border-radius:50%;height:6px;width:6px;background:currentColor}.pill[data-tone=pass]{background:#e0f2eb;color:#16634d}.pill[data-tone=fail]{background:#fae9e8;color:#993b36}.pill[data-tone=pending]{background:#fff0d9;color:#80500c}.top-pill{background:#fff;border:1px solid #cddbe1;color:#2a665f}.headline{display:flex;justify-content:space-between;align-items:flex-end;gap:1rem;margin:20px 0 17px}.headline h1,.task-intro h2{font-size:clamp(1.55rem,4vw,2.2rem);margin:0 0 .12rem;font-weight:790;letter-spacing:-.04em}.eyebrow{color:var(--teal);font:700 11px var(--mono);letter-spacing:.12em;margin-bottom:.3rem}.mode-tabs{display:flex;gap:3px;background:#e8eff2;padding:3px;border:1px solid #d6e2e8;border-radius:9px;flex:none}.mode-tabs button{background:transparent;border:0;padding:.4rem .65rem;white-space:nowrap;color:#405b68;font-size:.86rem;font-weight:650}.mode-tabs [aria-selected=true]{background:#fff;color:#145850;box-shadow:0 1px 2px #1e3d4d1f}
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:.9rem}.box{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem}section.box{margin-bottom:.9rem}.status{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem}.status h2{margin-bottom:0}.status strong{color:#145850}.steps,.metrics{display:grid;list-style:none;padding:0;margin:.75rem 0 0;gap:.5rem}.steps{grid-template-columns:repeat(5,minmax(0,1fr))}.steps li,.metrics>div{border:1px solid var(--line);border-radius:8px;padding:.55rem;min-width:0}.steps li[aria-current=step]{border-color:var(--teal);color:var(--teal)}.steps span{display:block;font-size:.76rem;color:var(--muted)}.metrics{grid-template-columns:1fr 1fr}.metrics dt{color:var(--muted);font-size:.88rem;font-weight:650}.metrics dd{margin:0;font-size:1.38rem;font-variant-numeric:tabular-nums;font-weight:650;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:.8rem 0}.grid label{min-width:0}input:not([type=radio]),select{display:block;width:100%;margin-top:.25rem;padding:.48rem .55rem;border:1px solid #c9d8df;border-radius:7px;background:#f9fbfc;color:#1b3140}fieldset{margin:0;padding:0;border:0}fieldset:disabled{opacity:.66}.radios,.actions,.presets{display:flex;flex-wrap:wrap;gap:.45rem .6rem}.radios{margin-top:.65rem}.radios input{accent-color:var(--teal)}button,.task-link{font:inherit;color:#233e4b;background:white;border:1px solid #cfdae0;border-radius:7px;padding:.43rem .65rem;cursor:pointer}.task-link{display:inline-block;text-decoration:none}.actions{margin-top:.8rem}.primary{background:var(--teal);color:white;border-color:var(--teal);font-weight:700}.danger{color:#9a3929;border-color:#e0c4bb}button:disabled{opacity:.48;cursor:not-allowed}.diagnostics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.5rem;margin:.65rem 0 0;padding:0;list-style:none}.diagnostics li{border:1px solid var(--line);border-radius:7px;padding:.5rem;overflow-wrap:anywhere}.diagnostics strong{display:block}.foot,.current-config{margin-top:.65rem}
+.native-hero{background:repeating-linear-gradient(90deg,transparent 0 29px,#9beed009 29px 30px),#113440;color:white;border-radius:13px;padding:16px 18px}.hero-top,.hero-heading{display:flex;align-items:center;gap:.65rem}.hero-top{justify-content:space-between;align-items:flex-start}.hero-heading{flex-wrap:wrap}.hero-heading h2{margin:.12rem 0 0;font-size:1.4rem}.hero-kicker,.hero-meta,.hero-note{color:#b3cfd2;font-size:.81rem}.hero-meta{text-align:right;font:650 11px/1.6 var(--mono)}.hero-meta span{display:block}.hero-note{margin-top:.5rem}.native-steps{gap:.45rem;margin-top:.95rem}.native-steps li{border:0;border-radius:0;border-top:2px solid #507683;padding:.4rem 0 0;color:#c3dcde;font-size:.8rem}.native-steps li[aria-current=step]{border-color:#ffcf8d;color:#ffdfb6}.native-steps li[data-done]{border-color:#7fd7bb;color:#dff4e9}.native-steps li[data-done]:after{content:' ✓';color:#aaf0d4}.native-stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;margin-top:.9rem}.native-stats>div{background:#fff;border-radius:11px;padding:.78rem .9rem}.native-stats dd{font:730 clamp(1.2rem,2.3vw,1.72rem)/1.25 var(--mono);letter-spacing:-.045em;margin:.25rem 0}.native-stats small{font-size:.78rem}.native-charts{grid-template-columns:1.14fr 1fr;margin:.9rem 0}.native-trend{margin:0}.native-trend figcaption{display:flex;justify-content:space-between;align-items:flex-start;gap:.4rem}.native-trend h2,.native-records h2{margin:0;font-size:1.03rem}.native-trend svg{display:block;width:100%;height:auto;max-height:160px;margin:.3rem 0;color:#08766f}.native-trend .chart-empty{display:grid;place-items:center;min-height:125px;padding:12px;text-align:center;border-radius:7px;background:repeating-linear-gradient(to bottom,#fff 0,#fff 32px,#edf2f5 33px,#fff 34px);font-size:.85rem}.chart-legend{display:flex;flex-wrap:wrap;gap:.7rem;font-size:.82rem;color:var(--muted)}.chart-legend span:before{content:'';display:inline-block;width:10px;height:2px;vertical-align:middle;background:var(--teal);margin-right:4px}.chart-legend span:first-child:before{background:#465f98}.native-records{overflow:auto}.native-records table{width:100%;border-collapse:collapse;text-align:left;margin-top:.6rem}.native-records th,.native-records td{padding:.33rem .4rem;border-top:1px solid #edf2f5;font-size:.86rem}.native-records thead th{color:var(--muted);font-weight:650}.records-head a{font-weight:680}
+.task-toolbar{position:relative;background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:.55rem .7rem;z-index:2}.task-toolbar .actions{margin:0}.task-toolbar .muted{font-size:.8rem}.task-breadcrumb{margin-top:1rem}.task-breadcrumb a{text-decoration:none;font-weight:650}.task-intro{margin-top:.85rem}.task-layout{align-items:stretch}.task-layout section.box{margin:0}.task-inputs input[readonly]{color:#29515e}.task-secret-box{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.87rem;color:var(--muted)}.task-secret-box strong{color:#152434}.task-password{display:block;margin-top:.65rem}.task-rules{margin:.65rem 0 0}.task-rules div{border-bottom:1px solid var(--line);padding:.34rem 0}.task-rules dt{font-size:.88rem;color:var(--muted)}.task-rules dd{margin:0;overflow-wrap:anywhere}.task-scenario{grid-column:1/-1}.task-scenario select{max-width:32rem}.task-submit{justify-content:flex-end;background:#fff;padding:.45rem 0}
+@media(max-width:1100px){.shell{grid-template-columns:166px minmax(0,1fr)}main{padding-inline:20px}}@media(max-width:780px){.shell{display:block}.sidebar{padding:10px 14px;gap:.45rem}.sidebar nav{display:flex;flex-wrap:wrap;gap:3px}.sidebar nav p,.aside-bottom{display:none}.sidebar nav a{padding:.3rem .45rem;font-size:.8rem}.brand-mark{width:31px;height:31px}.brand small{display:none}main{padding-inline:13px}.topbar{min-height:42px}.headline{margin:14px 0 12px;align-items:flex-start;flex-wrap:wrap}.layout,.native-charts{grid-template-columns:1fr}.native-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.native-steps{grid-template-columns:repeat(3,1fr)}.task-toolbar{position:static}}@media(max-width:420px){.grid.task-inputs{grid-template-columns:1fr}.box,.native-hero{padding:.7rem}.hero-heading h2{font-size:1.12rem}.hero-meta{font-size:.72rem}.native-gates{padding-inline:0}}
 </style>
 </head>
 <body>
+<div class="shell">
+<aside class="sidebar" aria-label="工作区导航">
+  <div class="brand"><span class="brand-mark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h4l3-6 4 12 3-6h6"/></svg></span><div>设备压测台<small>device-simulator</small></div></div>
+  <nav id="side-nav" aria-label="快捷导航"><p>WORKSPACE</p>
+   <a data-section="native" href="#native"><span aria-hidden="true">▣</span>验收总览</a>
+   <a data-section="performance" href="#performance"><span aria-hidden="true">◩</span>性能与资源</a>
+   <a data-section="run-records" href="#run-records"><span aria-hidden="true">☰</span>运行记录</a>
+   <a data-section="new-task" href="#new-task"><span aria-hidden="true">＋</span>新建任务</a>
+  </nav>
+  <div class="aside-bottom"><strong>隔离验收环境</strong><br>本机 Sip-Proxy · 单实例<br>标准信令 · 不含媒体拉流</div>
+</aside>
 <main>
-<header id="dashboard-header"><p class="eyebrow">独立设备模拟器</p><h1>设备压测控制台</h1><p class="muted">初始化 → 注册与观测 → 稳态维持 → 停止并销毁。目标由服务端预设，仅用于已授权的测试环境。</p></header>
+<div class="topbar"><span>工作区 / <strong id="view-name">压测验收总览</strong></span><span class="pill top-pill">仅本机操作</span></div>
+<header id="dashboard-header" class="headline"><div><p class="eyebrow">PERFORMANCE VALIDATION</p><h1>Sip-Proxy 压测验收</h1><p class="muted">单实例信令、点播事务和资源回收分别验收。</p></div>
 <div class="mode-tabs" id="mode-tabs" role="tablist" aria-label="压测方式">
-  <button type="button" role="tab" id="tab-baseline" aria-selected="true" aria-controls="baseline-panel">模拟器基线</button>
-  <button type="button" role="tab" id="tab-native" aria-selected="false" aria-controls="native-panel" tabindex="-1">原生 TCP 验收</button>
-</div>
-<div id="baseline-panel" role="tabpanel" aria-labelledby="tab-baseline">
+  <button type="button" role="tab" id="tab-native" aria-selected="true" aria-controls="native-panel">原生 TCP 验收</button>
+  <button type="button" role="tab" id="tab-baseline" aria-selected="false" aria-controls="baseline-panel" tabindex="-1">模拟器基线</button>
+</div></header>
+<div id="baseline-panel" role="tabpanel" aria-labelledby="tab-baseline" hidden>
 <section class="box" aria-labelledby="lifecycle">
   <div class="status"><h2 id="lifecycle">压测进程</h2><strong id="state-label" role="status">读取状态…</strong></div>
   <ol class="steps" aria-label="压测阶段">
@@ -67,56 +82,59 @@
 <section class="box" aria-labelledby="deps-heading"><h2 id="deps-heading">依赖诊断</h2><p class="muted" id="deps-empty">服务端尚未返回诊断记录。</p><ul class="diagnostics" id="dependencies"></ul></section>
 </div>
 <div id="native-panel" role="tabpanel" aria-labelledby="tab-native" hidden>
-<section class="box native-head" aria-labelledby="native-title">
-  <div class="status"><div><p class="eyebrow">原生服务端验收 · GB28181</p><h2 id="native-title">Sip-Proxy TCP 信令</h2></div><strong id="native-state" role="status">等待连接</strong></div>
-  <p class="muted">固定本机回环，独立 TCP 长连接 · 心跳、鉴权续期、点播信令 · 不含媒体拉流</p>
+<section class="native-hero" aria-labelledby="native-title">
+  <div class="hero-top"><div><p class="hero-kicker">GB28181 标准信令 · 原生单实例</p>
+  <div class="hero-heading"><h2 id="native-title">TCP 混合信令</h2><strong class="pill" id="native-state" role="status">等待连接</strong></div></div>
+  <div class="hero-meta"><span id="native-run-profile">—</span><span id="native-connectivity" role="status">等待连接</span></div></div>
   <ol class="steps native-steps" aria-label="原生压测阶段">
-    <li data-phase="initial"><span>01</span>连接检查 / 初始化</li><li data-phase="ramp"><span>02</span>注册爬坡</li><li data-phase="steady"><span>03</span>稳态</li><li data-phase="drain"><span>04</span>停止 / 注销</li><li data-phase="cooldown"><span>05</span>空载观察</li>
+    <li data-phase="initial">连接检查与初始化</li><li data-phase="ramp">注册爬坡</li><li data-phase="steady">稳态信令</li><li data-phase="drain">注销与归零</li><li data-phase="cooldown">空载观察</li>
   </ol>
-  <p class="muted current-config">任务 <span class="mono" id="native-run">—</span> · 场景 <span id="native-run-profile">—</span> · <span id="native-connectivity" role="status">等待连接</span></p>
+  <p class="hero-note">任务 <span class="mono" id="native-run">—</span> · 轮次 <span id="native-round">—</span> · <span id="native-time">—</span></p>
   <p class="problem note" id="native-message" role="status" hidden></p>
 </section>
-<div class="layout native-layout">
-<section class="box" aria-labelledby="native-config-heading">
-  <h2 id="native-config-heading">任务操作</h2>
-  <p class="muted">创建前确认固定本机测试端、场景及 SIP 规则。</p>
+<dl class="metrics native-stats" aria-label="核心实测指标">
+ <div><dt>TCP 连接</dt><dd id="native-connections">—</dd><small id="native-connections-note">已确认的本机连接</small></div>
+ <div><dt>心跳端到端 P99 · 最近轮次</dt><dd id="native-p99">—</dd><small><span id="native-acks">—</span> 回执 · <span id="native-misses">—</span> 超时</small></div>
+ <div><dt>点播信令全链路 P99</dt><dd id="native-pointplay-p99">—</dd><small id="native-pointplay-note">仅在报告核验后展示</small></div>
+ <div><dt>JVM 峰值 RSS</dt><dd id="native-peak-rss">—</dd><small id="native-memory-note">仅在报告核验后展示</small></div>
+</dl>
+<div class="layout native-charts" id="performance">
+ <figure class="box native-trend" aria-labelledby="native-chart-title">
+  <figcaption><div><h2 id="native-chart-title">心跳端到端 RT</h2><small>实际发送到匹配回执 · 每 5 秒窗口</small></div><span id="native-chart-source" class="pill">等待采样</span></figcaption>
+  <p class="chart-empty muted" id="native-chart-empty">尚无有效轮次数据；不会填补未上报采样。</p>
+  <svg id="native-chart" viewBox="0 0 460 130" role="img" aria-label="逐轮 P99"></svg>
+  <small id="native-chart-note" class="note"></small>
+ </figure>
+ <figure class="box native-trend" aria-labelledby="native-memory-title">
+  <figcaption><div><h2 id="native-memory-title">JVM 内存走势</h2><small>单个受测进程 · MiB</small></div><span id="native-memory-badge" class="pill">回收未核验</span></figcaption>
+  <p class="chart-empty muted" id="native-memory-empty">核验完成后展示进程 RSS 与最近 GC 后堆占用。</p>
+  <svg id="native-memory-chart" viewBox="0 0 460 130" role="img" aria-label="JVM RSS 和 GC 后堆占用" hidden></svg>
+  <div id="native-memory-legend" class="chart-legend" hidden><span>进程 RSS</span><span>最近 GC 后堆占用</span></div>
+ </figure>
+</div>
+<section class="box native-records" id="run-records" aria-labelledby="native-records-title">
+ <div class="status records-head">
+   <div><h2 id="native-records-title">验收记录</h2><small>当前任务的独立验收结论</small></div>
+   <a id="native-report" href="/api/native/report" target="_blank" rel="noopener" hidden>打开验收图表报告 ↗</a>
+   <small id="native-report-pending">核验结果就绪后提供报告。</small>
+ </div>
+ <table><thead><tr><th scope="col">验收项</th><th scope="col">结论</th><th scope="col">核对口径</th></tr></thead><tbody id="native-verdicts">
+  <tr><th scope="row">TCP 信令</th><td><span id="native-verdict-signal" class="pill">未核验</span></td><td>逐笔 P99 &lt; 1 秒</td></tr>
+  <tr><th scope="row">点播信令</th><td><span id="native-verdict-pointplay" class="pill">未核验</span></td><td>匹配完整事务，不含媒体</td></tr>
+  <tr><th scope="row">注销和清理</th><td><span id="native-verdict-cleanup" class="pill">未核验</span></td><td>注销回执、注册表与点播会话</td></tr>
+  <tr><th scope="row">内存回收</th><td><span id="native-verdict-memory" class="pill">未核验</span></td><td>退出负载后独立观察</td></tr>
+  <tr><th scope="row">UDP 冷态</th><td><span id="native-verdict-udpCold" class="pill">未核验</span></td><td>不以本轮 TCP 结果替代</td></tr>
+ </tbody></table>
+</section>
+<section class="task-toolbar" aria-label="当前任务操作">
+  <div class="status"><p class="muted">本机隔离 · 确认后才发起任务</p>
   <div class="actions">
-    <a class="primary task-link" id="native-new" href="#new-task">新建压测任务</a>
     <button type="button" class="danger" id="native-stop" disabled>停止并注销</button>
     <button type="button" id="native-reset" disabled>清除本轮显示</button>
-  </div>
-  <p id="native-error" class="problem note" role="alert" hidden></p>
-  <div class="native-gates">
-    <h2>分项验收</h2>
-    <dl id="native-verdicts">
-      <div><dt>TCP 信令（P99 &lt; 1 秒）</dt><dd id="native-verdict-signal">未核验</dd></div>
-      <div><dt>点播信令事务</dt><dd id="native-verdict-pointplay">未核验</dd></div>
-      <div><dt>注销与会话清理</dt><dd id="native-verdict-cleanup">未核验</dd></div>
-      <div><dt>内存回收</dt><dd id="native-verdict-memory">未核验</dd></div>
-      <div><dt>UDP 冷态</dt><dd id="native-verdict-udpCold">未核验</dd></div>
-    </dl>
-    <p id="native-report-pending" class="muted">核验结果就绪后提供报告。</p>
-    <a id="native-report" href="/api/native/report" target="_blank" rel="noopener" hidden>打开验收图表报告 ↗</a>
-  </div>
+    <a class="primary task-link" id="native-new" href="#new-task">新建压测任务</a>
+  </div></div>
+ <p id="native-error" class="problem note" role="alert" hidden></p>
 </section>
-<section class="box" aria-labelledby="native-metrics-heading">
-  <h2 id="native-metrics-heading">实测状态</h2>
-  <dl class="metrics">
-    <div><dt>连接数</dt><dd id="native-connections">—</dd></div>
-    <div><dt>轮次 / 计划轮次</dt><dd id="native-round">—</dd></div>
-    <div><dt>匹配回执</dt><dd id="native-acks">—</dd></div>
-    <div><dt>漏回执 / 超时</dt><dd id="native-misses">—</dd></div>
-    <div><dt>最近上报轮次 P99</dt><dd id="native-p99">—</dd></div>
-    <div><dt>实测时长</dt><dd id="native-time">—</dd></div>
-  </dl>
-  <figure class="native-trend">
-    <figcaption>P99 · 页面已收到的轮次采样</figcaption>
-    <p class="muted note" id="native-chart-empty">尚无有效轮次数据；不会填补未上报采样。</p>
-    <svg id="native-chart" viewBox="0 0 420 104" role="img" aria-label="最近实测 P99；完整采样见验收报告" hidden></svg>
-    <small id="native-chart-note" class="note"></small>
-  </figure>
-</section>
-</div>
 </div>
 <div id="new-task-page" aria-labelledby="new-task-title" hidden>
   <p class="task-breadcrumb"><a id="back-to-native" href="#native">← 返回原生 TCP 验收</a></p>
@@ -160,12 +178,12 @@
         <p id="native-profile-description" class="muted note">选择不会启动任务。只运行你明确提交的场景。</p>
         <p id="task-availability" class="muted note" role="status">正在检查运行器和配置…</p>
         <p id="task-error" class="problem note" role="alert" hidden></p>
-        <div class="actions"><button type="submit" class="primary" id="native-start" disabled>提交并启动压测</button><a href="#native" class="task-link">取消</a></div>
+        <div class="actions task-submit"><a href="#native" class="task-link">取消</a><button type="submit" class="primary" id="native-start" disabled>提交并启动压测</button></div>
       </section>
     </div>
   </form>
 </div>
-</main>
+</main></div>
 <script>
 'use strict';
 const el=id=>document.getElementById(id);
@@ -283,11 +301,12 @@ const nativeProfiles={'tcp-smoke':'TCP 冒烟 · 128 台','tcp-10k':'TCP 稳态 
 const nativeTerminal=['COMPLETE','FAILED','CANCELLED'];
 const tabNames=['baseline','native'];
 const svgNamespace='http://www.w3.org/2000/svg';
-let selectedTab='baseline', nativeSnapshot=null, nativePending=false, nativeConnected=false;
+let selectedTab='native', nativeSnapshot=null, nativePending=false, nativeConnected=false;
 let nativeRevision=0, nativeTimer=0, nativeRun=null, nativeWaves=new Map();
 let taskConfig=null, taskConfigVersion=0, taskOpen=false;
+let nativeReport=null,nativeReportId=null;
 const nativeNum=n=>Number.isFinite(n)&&n>=0;
-const msFmt=n=>nativeNum(n)?nf.format(n)+' ms':'—';
+const msFmt=n=>nativeNum(n)?new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(n)+' ms':'—';
 function nativeControls(){
   const s=nativeSnapshot, interactive=nativeConnected&&!nativePending&&s?.configured===true;
   const pick=taskOpen&&interactive&&!s.active&&s.state==='IDLE'&&taskConfig?.configured===true&&!legacyInFlight();
@@ -309,43 +328,144 @@ function svgPart(tag,attrs){
   for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
   return n;
 }
+function strokeLine(svg, attrs){svg.append(svgPart('line',attrs));}
+function axisLabel(svg,x,y,label,anchor='start'){
+  const t=svgPart('text',{x,y,fill:'#577082','font-size':10,'font-family':'ui-monospace,monospace','text-anchor':anchor});
+  t.textContent=label;svg.append(t);
+}
+function renderPlot(id,series,options){
+  const svg=el(id);
+  const values=series.flatMap(s=>s.points);
+  svg.toggleAttribute('hidden',values.length===0);
+  svg.replaceChildren();
+  if(!values.length)return;
+  const xMin=options.xMin??Math.min(0,...values.map(p=>p[0]));
+  const xMax=Math.max(xMin+1,options.xMax??Math.max(...values.map(p=>p[0])));
+  const yPeak=Math.max(options.minimum??1,...values.map(p=>p[1]));
+  const increment=Math.pow(10,Math.floor(Math.log10(yPeak)))/2;
+  const yMax=Math.ceil(yPeak/increment)*increment;
+  const x=n=>40+405*(n-xMin)/(xMax-xMin);
+  const y=n=>106-96*n/yMax;
+  for(let i=0;i<=3;i++){
+    const v=yMax*i/3;
+    strokeLine(svg,{x1:40,x2:445,y1:y(v),y2:y(v),stroke:'#e3edf2'});
+    axisLabel(svg,4,y(v)+3,fmtAxis(v));
+  }
+  for(let i=0;i<=4;i++){
+    const v=xMin+(xMax-xMin)*i/4;
+    axisLabel(svg,x(v),124,options.xLabel(v),'middle');
+  }
+  for(const s of series){
+    const coords=s.points;
+    if(!coords.length)continue;
+    const path=coords.map(([xx,yy],i)=>
+      (i&&(!s.maximumGap||xx-coords[i-1][0]<=s.maximumGap)?'L':'M')+x(xx).toFixed(2)+' '+y(yy).toFixed(2)).join(' ');
+    svg.append(svgPart('path',{d:path,fill:'none',stroke:s.color,'stroke-width':1.5,'vector-effect':'non-scaling-stroke'}));
+    if(coords.length<=20){
+      for(const [xx,yy] of coords){
+        const circle=svgPart('circle',{cx:x(xx),cy:y(yy),r:2.5,fill:s.color});
+        const title=svgPart('title',{});title.textContent=options.xLabel(xx)+'：'+fmtAxis(yy)+' '+options.unit;
+        circle.append(title);svg.append(circle);
+      }
+    }
+  }
+}
+function fmtAxis(value){return new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(value);}
+function csvObjects(csv){
+  if(csv.length>6e6)return [];
+  const rows=[];let row=[],value='',quoted=false;
+  for(let i=0;i<=csv.length;i++){
+    const ch=csv[i]??'\n';
+    if(ch==='"'){
+      if(quoted&&csv[i+1]==='"'){value+='"';i++;}
+      else quoted=!quoted;
+    }else if(!quoted&&(ch===','||ch==='\n')){
+      row.push(value.replace(/\r$/,''));
+      value='';
+      if(ch==='\n'){if(row.some(Boolean))rows.push(row);row=[];}
+    }else{value+=ch;}
+  }
+  const cols=rows.shift()??[];
+  if(cols.length===0)return [];
+  cols[0]=cols[0].replace(/^\uFEFF/,'');
+  return rows.slice(0,30000).filter(values=>values.length===cols.length).map(values=>Object.fromEntries(values.map((v,i)=>[cols[i],v])));
+}
+const csvNum=v=>typeof v==='string'&&v.trim()!==''&&Number.isFinite(Number(v))?Number(v):null;
+function pairRows(rows,x,y,divide=1){
+  return rows.map(r=>[csvNum(r[x]),csvNum(r[y])]).filter(p=>p[0]!==null&&p[1]!==null&&p[1]>=0).map(([a,b])=>[a,b/divide]).sort((a,b)=>a[0]-b[0]);
+}
+function drawVerifiedExtras(){
+  const report=nativeReport;
+  const memory=report?.memory??[], heap=report?.heap??[];
+  const hasMemory=memory.length>0||heap.length>0;
+  el('native-memory-empty').hidden=hasMemory;
+  el('native-memory-legend').hidden=!hasMemory;
+  renderPlot('native-memory-chart',[{points:memory,color:'#465f98'},{points:heap,color:'#08766f'}],{unit:'MiB',minimum:16,xMin:0,xLabel:v=>fmtAxis(v/60)+'m'});
+  put('native-peak-rss',memory.length?new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(memory.reduce((max,p)=>Math.max(max,p[1]),0)/1024)+' GiB':'—');
+  put('native-memory-note',memory.length?'报告已核验 · 进程采样峰值':'仅在报告核验后展示');
+  const t=report?.dialogs??[];
+  put('native-pointplay-p99',t.length?msFmt(t[Math.ceil(t.length*.99)-1]):'—');
+  put('native-pointplay-note',t.length?fmt(t.length)+' 笔匹配事务 · 不含媒体':'仅在报告核验后展示');
+  if(report?.connections>0){
+    put('native-connections',fmt(report.connections));
+    put('native-connections-note','报告内注册表峰值 · 当前 '+fmt(nativeSnapshot?.progress?.connections));
+  }else{
+    put('native-connections',fmt(nativeSnapshot?.progress?.connections));
+    put('native-connections-note','已确认的本机连接');
+  }
+}
+const reportFiles=['heartbeat-rounds.csv','pointplay.csv','server-proc.csv','server-jvm.csv','native-registry.csv'];
+async function getVerifiedReport(s){
+  if(!s.reportReady||!s.runId||nativeReportId===s.runId)return;
+  const id=s.runId;nativeReportId=id;
+  const rows=await Promise.all(reportFiles.map(async name=>{
+    try{
+      const r=await fetch('/api/native/report/'+name,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(8000)});
+      return r.ok?csvObjects(await r.text()):[];
+    }catch{return [];}
+  }));
+  if(nativeSnapshot?.runId!==id||!nativeSnapshot.reportReady||nativeReportId!==id)return;
+  const waves=pairRows(rows[0],'round','lat_p99');
+  const dialogs=rows[1].filter(p=>String(p.ok).toLowerCase()==='true').map(p=>csvNum(p.dialog_rt_ms))
+    .filter(r=>r!==null&&r>=0).sort((a,b)=>a-b);
+  const memory=pairRows(rows[2],'elapsed_s','rss_kib',1024).filter(p=>p[0]>=0);
+  const heap=pairRows(rows[3],'elapsed_s','heap_post_gc',1048576).filter(p=>p[0]>=0);
+  const connections=Math.max(0,...rows[4].map(p=>csvNum(p.sessions)??0));
+  nativeReport={waves,dialogs,memory,heap,connections};
+  nativeChart(nativeSnapshot.progress??{});
+  drawVerifiedExtras();
+}
 function nativeChart(progress){
   if(nativeNum(progress.round)&&progress.round>0){
     if(nativeNum(progress.p99Ms))nativeWaves.set(progress.round,progress.p99Ms);
     else nativeWaves.delete(progress.round);
   }
-  const values=[...nativeWaves].sort(([a],[b])=>a-b);
-  const svg=el('native-chart');
+  const verified=nativeReport?.waves??[];
+  const values=verified.length?verified:[...nativeWaves].sort(([a],[b])=>a-b);
   el('native-chart-empty').hidden=values.length>0;
-  svg.toggleAttribute('hidden',values.length===0);
-  svg.style.display=values.length?'':'none';
-  put('native-chart-note','');
-  if(values.length===0){svg.replaceChildren();return;}
-  const maximum=Math.max(10,...values.map(([,v])=>v));
-  const range=Math.max(1,progress.totalRounds||values.at(-1)[0]);
-  const scaleX=n=>10+400*(n-1)/Math.max(1,range-1);
-  const scaleY=m=>94-84*m/maximum;
-  const nodes=[svgPart('path',{d:'M10 10V94H410',fill:'none',stroke:'#56687c'})];
-  // Do not connect non-adjacent samples: their intermediate values were never observed here.
-  for(const [i,[round,value]] of values.entries()){
-    const old=values[i-1];
-    if(old?.[0]===round-1)nodes.push(svgPart('line',{x1:scaleX(old[0]),y1:scaleY(old[1]),x2:scaleX(round),y2:scaleY(value),stroke:'currentColor','stroke-width':2}));
-    const point=svgPart('circle',{cx:scaleX(round),cy:scaleY(value),r:3,fill:'currentColor'});
-    const title=svgPart('title',{});title.textContent='第 '+round+' 轮：'+msFmt(value);point.append(title);nodes.push(point);
-  }
-  svg.replaceChildren(...nodes);
-  put('native-chart-note','已显示 '+values.length+' 个采样；纵轴上限 '+msFmt(maximum)+'。完整记录见报告。');
+  put('native-chart-source',verified.length?'报告采样':values.length?'实时采样':'等待采样');
+  renderPlot('native-chart',[{points:values,color:'#08766f',maximumGap:1}],{unit:'ms',minimum:10,xMin:1,xMax:progress.totalRounds||undefined,
+    xLabel:v=>Math.round(v)+' 轮'});
+  put('native-chart-note',values.length?(verified.length?'已核验报告包含 ':'本页收到 ')+fmt(values.length)+' 个零散或连续轮次采样；缺失轮次不连线。':'');
 }
 function acceptNative(s){
   if(!s||!Object.hasOwn(nativeStates,s.state)||typeof s.configured!=='boolean'||typeof s.active!=='boolean')throw new Error('状态无效');
   const p=s.progress&&typeof s.progress==='object'?s.progress:{};
-  if(nativeRun!==s.runId){nativeRun=s.runId;nativeWaves=new Map();}
+  if(nativeRun!==s.runId||!s.reportReady&&nativeReport){nativeRun=s.runId;nativeWaves=new Map();nativeReport=null;nativeReportId=null;}
   nativeSnapshot=s;nativeConnected=true;
   const phase=nativePhases[s.state]||(s.active?s.phase:'');
+  const phaseOrder=['initial','ramp','steady','drain','cooldown'];
   for(const node of document.querySelectorAll('.native-steps [data-phase]')){
+    const at=phaseOrder.indexOf(node.dataset.phase);
+    node.toggleAttribute('data-done',at<phaseOrder.indexOf(phase)||s.state==='COMPLETE'&&[
+      p.round>0,p.round>0,s.verdicts?.signal==='PASS',s.verdicts?.cleanup==='PASS',s.verdicts?.memory==='PASS',
+    ][at]===true);
     if(node.dataset.phase===phase)node.setAttribute('aria-current','step');else node.removeAttribute('aria-current');
   }
-  put('native-state',s.configured?nativeStates[s.state]:'原生运行器未配置');
+  el('native-state').dataset.tone=s.state==='FAILED'?'fail':s.state==='COMPLETE'&&s.verdicts?.signal==='PASS'?'pass':'pending';
+  const memVerdict=nativeVerdicts[s.verdicts?.memory]||nativeVerdicts.UNVERIFIED;
+  put('native-memory-badge','回收'+memVerdict[0]);el('native-memory-badge').dataset.tone=memVerdict[1];
+  put('native-state',s.configured?(s.state==='COMPLETE'&&s.verdicts?.signal==='PASS'?'信令达标':nativeStates[s.state]):'原生运行器未配置');
   put('native-connectivity','本机状态已同步');
   put('native-run',s.runId||'—');
   put('native-run-profile',nativeProfiles[s.profile]||'—');
@@ -359,7 +479,7 @@ function acceptNative(s){
     put(key,label);el(key).dataset.tone=tone;
   }
   problem('native-message',typeof s.message==='string'&&s.message?s.message:!s.configured?'请先由本机管理员配置原生运行器。':s.state==='UNKNOWN'?'上一次清理未确认，暂不能开始新一轮。':'');
-  nativeChart(p);controls();nativeControls();
+  nativeChart(p);drawVerifiedExtras();controls();nativeControls();void getVerifiedReport(s);
 }
 async function refreshNative(){
   if(nativePending)return;
@@ -426,12 +546,12 @@ function selectTab(name,focus=false){
 }
 for(const name of tabNames){
   const btn=el('tab-'+name);
-  btn.addEventListener('click',()=>{if(taskOpen||location.hash==='#native'){location.hash=name==='native'?'native':'baseline';}else selectTab(name);});
+  btn.addEventListener('click',()=>{location.hash=name;});
   btn.addEventListener('keydown',e=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
     e.preventDefault();
     const next=e.key==='Home'?'baseline':e.key==='End'?'native':tabNames.find(t=>t!==name);
-    if(taskOpen||location.hash==='#native'){location.hash=next;el('tab-'+next).focus();}else selectTab(next,true);
+    location.hash=next;el('tab-'+next).focus();
   });
 }
 el('native-profile').addEventListener('change',()=>{field('task-password','');problem('task-error','');renderTaskFields();nativeControls();});
@@ -488,12 +608,18 @@ function applyRoute(){
   taskOpen=location.hash==='#new-task';
   el('new-task-page').hidden=!taskOpen;
   el('mode-tabs').hidden=taskOpen;el('dashboard-header').hidden=taskOpen;
+  const section=location.hash.slice(1)||'native';
+  put('view-name',taskOpen?'新建压测任务':section==='baseline'?'模拟器基线':'压测验收总览');
+  for(const a of el('side-nav').querySelectorAll('[data-section]')){
+    if(a.dataset.section===section)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
+  }
   if(taskOpen){
     selectTab('native');el('new-task-title').focus();
     void fetchTaskConfig();
   }else{
     taskConfigVersion++;taskConfig=null;field('task-password','');
-    selectTab(location.hash==='#native'?'native':'baseline');
+    selectTab(section==='baseline'?'baseline':'native');
+    if(['performance','run-records'].includes(section))el(section).scrollIntoView();
   }
 }
 window.addEventListener('hashchange',applyRoute);

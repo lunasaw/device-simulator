@@ -4,10 +4,19 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 const { chromium } = await import(process.env.NATIVE_PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.NATIVE_PLAYWRIGHT_MODULE).href : 'playwright');
 const html = await readFile(new URL('../src/main/resources/index.html', import.meta.url));
 const log=[];
+const reportDir=process.env.NATIVE_UI_VERIFIED_REPORT;
+const reportFixtures={
+  'heartbeat-rounds.csv':'round,lat_p99\n1,125\n2,24.53\n4,19\n',
+  'pointplay.csv':'ok,dialog_rt_ms\nTrue,136.01\n',
+  'server-proc.csv':'elapsed_s,rss_kib\n0,512000\n5,533504\n10,1000000\n',
+  'server-jvm.csv':'elapsed_s,heap_post_gc\n0,40000000\n5,500000000\n10,390000000\n',
+  'native-registry.csv':'sessions\n0\n10000\n0\n',
+};
 const proofPassword='fixtureOnly123!';
 const upstream={host:'127.0.0.1',port:25060,platformId:'34020000002000000001',transport:'TCP'};
 const expectedStart={profile:'tcp-10k',upstream};
@@ -30,6 +39,12 @@ const server=createServer(async(req,res)=>{
   if(req.method==='GET'&&path==='/api/native/status')return failStatus?js(res,503,{}):js(res,200,status);
   if(req.method==='GET'&&path==='/api/native/config')return failConfig?js(res,503,{error:'配置未就绪'}):js(res,200,config);
   if(req.method==='GET'&&path==='/api/native/report')return js(res,status.reportReady?200:404,{reportReady:status.reportReady});
+  if(req.method==='GET'&&path.startsWith('/api/native/report/')){
+    const file=path.slice('/api/native/report/'.length);
+    if(!status.reportReady||!Object.hasOwn(reportFixtures,file))return js(res,404,{});
+    const payload=reportDir?await readFile(join(reportDir,file)):reportFixtures[file];
+    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8'});res.end(payload);return;
+  }
   if(req.method!=='POST')return js(res,404,{});
   let payload;
   for await(const chunk of req)payload=(payload??'')+chunk;
@@ -61,6 +76,9 @@ try{
   const button=name=>page.getByRole('button',{name,exact:true});
   const goNative=async()=>{await page.getByRole('tab',{name:'模拟器基线'}).focus();await page.keyboard.press('ArrowRight');};
   await page.goto(base);
+  assert.equal(await page.getByRole('tab',{name:'原生 TCP 验收'}).getAttribute('aria-selected'),'true');
+  await page.getByRole('tab',{name:'模拟器基线'}).click();
+  await exact('state-label','待初始化');
   assert.equal(await page.getByRole('tab',{name:'模拟器基线'}).getAttribute('aria-selected'),'true');
   assert.deepEqual(log,[]);
   await goNative();
@@ -122,11 +140,21 @@ try{
   assert.deepEqual(log,[['/api/native/start','',{...expectedStart,upstream:{...upstream,password:proofPassword}}],['/api/native/start','',expectedStart],['/api/native/stop','',undefined]]);
   await exact('native-state','注销中');
   status={...status,state:'COMPLETE',active:false,reportReady:true,
+    ...(reportDir?{runId:'tcp-reference',progress:{round:120,totalRounds:120,connections:0,acks:1200000,misses:0,p99Ms:11.893},elapsedMs:606220}:{}),
     verdicts:{signal:'PASS',pointplay:'PASS',cleanup:'PASS',memory:'UNVERIFIED',udpCold:'FAIL'}};
   await exact('native-verdict-signal','通过');
   await exact('native-verdict-memory','未核验');
   await exact('native-verdict-udpCold','未通过');
-  assert.ok(await page.getByRole('link',{name:'打开验收图表报告 ↗'}).isVisible());
+  await exact('native-chart-source','报告采样');
+  if(!reportDir)await exact('native-pointplay-p99','136.01 ms');
+  assert.ok(await byId('native-memory-chart').isVisible());
+  assert.equal(await byId('native-memory-chart').locator('path').count(),2);
+  assert.ok(await byId('native-verdict-memory').getAttribute('data-tone')==='pending');
+  if(process.env.NATIVE_UI_DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.NATIVE_UI_DASHBOARD_SCREENSHOT,fullPage:true});
+  await page.getByRole('link',{name:'性能与资源'}).click();
+  await page.waitForURL('**/#performance');
+  assert.ok(await byId('performance').isVisible());
+  await page.getByRole('link',{name:'打开验收图表报告 ↗'}).waitFor();
   assert.equal(await byId('native-report').getAttribute('href'),'/api/native/report');
   failStatus=true;
   await exact('native-connectivity','连接中断，显示上次记录');
