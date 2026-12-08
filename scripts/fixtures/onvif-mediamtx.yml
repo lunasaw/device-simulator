@@ -1,0 +1,34 @@
+# MediaMTX v1.15.2. The smoke replaces __PORT__ with a locally selected TCP port.
+logLevel: info
+logDestinations: [stdout]
+api: false
+metrics: false
+pprof: false
+playback: false
+rtsp: true
+rtspAddress: 127.0.0.1:__PORT__
+rtspTransports: [tcp]
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+authMethod: internal
+authInternalUsers:
+  - user: any
+    ips: [127.0.0.1]
+    permissions:
+      - action: publish
+        path: synthetic-main
+      - action: publish
+        path: synthetic-sub
+      - action: read
+        path: synthetic-main
+      - action: read
+        path: synthetic-sub
+paths:
+  synthetic-main:
+    source: publisher
+    overridePublisher: false
+  synthetic-sub:
+    source: publisher
+    overridePublisher: false
