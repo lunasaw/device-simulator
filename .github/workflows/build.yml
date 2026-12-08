@@ -18,3 +18,17 @@ jobs:
       - run: mvn -B verify
       - run: docker compose config --quiet
       - run: docker compose build
+      - name: Cold-start isolated Compose and verify actual SIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker compose down -v' EXIT
+          docker compose up -d
+          for n in $(seq 1 45); do
+            if curl -fsS --max-time 1 http://127.0.0.1:18081/api/evidence >/dev/null && curl -fsS --max-time 1 http://127.0.0.1:18090/api/status >/dev/null; then break; fi
+            sleep 1
+          done
+          sim=$(docker inspect --format '{{.State.Pid}}' "$(docker compose ps -q simulator)")
+          peer=$(docker inspect --format '{{.State.Pid}}' "$(docker compose ps -q peer)")
+          sudo python3 scripts/accept-sip-lab.py --count 2 --steady 7 --cycles 2 --sample 1 --rate 20 --sim-pid "$sim" --peer-pid "$peer" --out /tmp/simulator-compose.jsonl
+          tail -1 /tmp/simulator-compose.jsonl
