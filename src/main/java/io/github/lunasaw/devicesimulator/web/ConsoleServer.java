@@ -59,10 +59,15 @@ public final class ConsoleServer implements AutoCloseable {
                 switch(path) {
                     case "/api/init" -> {
                         var p=params(request.getRequestURI().getRawQuery());
-                        if(!Set.of("gb","onvif","rate","steady").containsAll(p.keySet()))
+                        if(!Set.of("gb","onvif","rate","steady","perturbWindow").containsAll(p.keySet()))
                             throw new IllegalArgumentException("UNKNOWN_SCENARIO_PARAM");
                         ok=coordinator.initialize(number(p,"gb",20000),number(p,"onvif",0),number(p,"rate",500),
-                            number(p,"steady",1800));
+                            number(p,"steady",1800),number(p,"perturbWindow",0));
+                    }
+                    case "/api/perturb" -> {
+                        var p=params(request.getRequestURI().getRawQuery());
+                        if (!Set.of("count").containsAll(p.keySet())) throw new IllegalArgumentException("UNKNOWN_PERTURB_PARAM");
+                        ok=coordinator.perturb(number(p,"count",100));
                     }
                     case "/api/start" -> ok=coordinator.start();
                     case "/api/stop","/api/destroy" -> ok=coordinator.stop();
