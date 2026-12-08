@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.gb.media;
 
+import gov.nist.javax.sdp.SessionDescriptionImpl;
 import gov.nist.javax.sdp.fields.TimeField;
 import gov.nist.javax.sdp.fields.URIField;
 import io.github.lunasaw.gb28181.common.entity.enums.InviteSessionNameEnum;
@@ -172,7 +173,9 @@ public final class LabPlaybackNegotiation {
 
     private String answerSdp(String channel,long start,long stop,String ssrc) throws SdpException {
         var factory=SdpFactory.getInstance();
-        var answer=factory.createSessionDescription();
+        // The convenience factory resolves the OS hostname before assigning its default origin.
+        // This isolated loopback answer already has an explicit origin and must never depend on DNS.
+        var answer=new SessionDescriptionImpl();
         answer.setVersion(factory.createVersion(0));
         answer.setOrigin(factory.createOrigin(channel,0,0,"IN","IP4",LOOPBACK));
         answer.setSessionName(factory.createSessionName("Playback"));
