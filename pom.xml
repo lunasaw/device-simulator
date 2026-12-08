@@ -12,7 +12,20 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <sip.version>1.8.10</sip.version>
     <onvif.version>0.1.2</onvif.version>
+    <jackson.version>2.21.9</jackson.version>
+    <json-smart.version>2.5.2</json-smart.version>
   </properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId><artifactId>jackson-bom</artifactId>
+        <version>${jackson.version}</version><type>pom</type><scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>net.minidev</groupId><artifactId>json-smart</artifactId><version>${json-smart.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
   <dependencies>
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>luna-common</artifactId><version>2.6.2</version></dependency>
     <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId><version>2.0.17</version></dependency>
@@ -21,7 +34,7 @@
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>gb28181-server</artifactId><version>${sip.version}</version></dependency>
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>onvif-server</artifactId><version>${onvif.version}</version></dependency>
     <dependency><groupId>io.github.lunasaw</groupId><artifactId>onvif-client</artifactId><version>${onvif.version}</version></dependency>
-    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.19.1</version></dependency>
+    <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.12.2</version><scope>test</scope></dependency>
   </dependencies>
   <build>
