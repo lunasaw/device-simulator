@@ -30,3 +30,9 @@ FROM runtime AS proof
 COPY --from=build /src/target/test-classes/io/github/lunasaw/devicesimulator/onvif/PairedComposeConsoleProbe.class /proof/io/github/lunasaw/devicesimulator/onvif/PairedComposeConsoleProbe.class
 ENTRYPOINT ["java","-cp","/proof:/app/classes:/app/lib/*"]
 CMD ["io.github.lunasaw.devicesimulator.onvif.PairedComposeConsoleProbe"]
+
+# Test image only: app and independent client use it on the fixed internal multicast bridge.
+FROM runtime AS multicast-proof
+COPY --from=build /src/target/test-classes/io/github/lunasaw/devicesimulator/onvif/PairedOnvifMulticastProbe.class /proof/io/github/lunasaw/devicesimulator/onvif/PairedOnvifMulticastProbe.class
+ENTRYPOINT ["java","-XX:MaxRAMPercentage=60.0","-cp","/proof:/app/classes:/app/lib/*"]
+CMD ["io.github.lunasaw.devicesimulator.web.PairedMain"]

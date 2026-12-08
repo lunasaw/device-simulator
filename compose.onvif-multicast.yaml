@@ -1,0 +1,57 @@
+# Test-only fixed private topology. No service publishes host or LAN ports.
+services:
+  simulator:
+    image: device-simulator-onvif-multicast-proof:local
+    build:
+      context: .
+      dockerfile: Dockerfile.onvif-paired
+      target: multicast-proof
+    networks:
+      multicast-lab:
+        ipv4_address: 172.28.197.2
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DS_DEVICE_CAP: "1"
+      DS_ONVIF_PAIRED_CAP: "1"
+      DS_ONVIF_NAMESPACE: internal-multicast-fixture
+      DS_ONVIF_DISCOVERY_MODE: isolated-multicast
+      DS_ONVIF_RTSP_MAIN: rtsp://172.28.197.2:8854/not-published-main
+      DS_ONVIF_RTSP_SUB: rtsp://172.28.197.2:8854/not-published-sub
+      DS_ONVIF_AUTH_USER: synthetic-multicast
+      DS_ONVIF_AUTH_PASSWORD_FILE: /run/secrets/multicast-test-secret
+    secrets: [multicast-test-secret]
+    tmpfs:
+      - /run/simulator:uid=10001,gid=10001,mode=0700
+      - /tmp:uid=10001,gid=10001,mode=0700
+    mem_limit: 384m
+  client:
+    profiles: [proof]
+    image: device-simulator-onvif-multicast-proof:local
+    entrypoint: ["/bin/sleep", "120"]
+    command: []
+    networks:
+      multicast-lab:
+        ipv4_address: 172.28.197.3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700
+    environment:
+      DS_ONVIF_AUTH_USER: synthetic-multicast
+      DS_ONVIF_AUTH_PASSWORD_FILE: /run/secrets/multicast-test-secret
+    secrets: [multicast-test-secret]
+    mem_limit: 256m
+networks:
+  multicast-lab:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: 172.28.197.0/28
+secrets:
+  multicast-test-secret:
+    file: ${DS_ONVIF_MULTICAST_SECRET_FILE:?use the isolated multicast proof launcher}
