@@ -1,0 +1,36 @@
+# Opt-in Linux container-local topology; not an override of the standard SIP lab.
+services:
+  simulator:
+    image: device-simulator-onvif-paired:local
+    build:
+      context: .
+      dockerfile: Dockerfile.onvif-paired
+      target: runtime
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DS_ONVIF_NAMESPACE: isolated-compose-onvif
+      DS_ONVIF_PAIRED_CAP: "2"
+      DS_DEVICE_CAP: "2"
+      DS_ONVIF_RTSP_MAIN: rtsp://127.0.0.1:8854/synthetic-main
+      DS_ONVIF_RTSP_SUB: rtsp://127.0.0.1:8854/synthetic-sub
+    tmpfs:
+      - /run/simulator:uid=10001,gid=10001,mode=0700
+      - /tmp:uid=10001,gid=10001,mode=0700
+    mem_limit: 512m
+  probe:
+    profiles: [proof]
+    image: device-simulator-onvif-paired-proof:local
+    build:
+      context: .
+      dockerfile: Dockerfile.onvif-paired
+      target: proof
+    network_mode: service:simulator
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700
+    mem_limit: 256m
