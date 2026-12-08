@@ -27,25 +27,50 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class LocalPsFixtureProvider implements LabPlaybackDispatcher.MediaLeaseProvider,AutoCloseable {
     public static final long FIXTURE_START=1_760_000_000L;
     public static final int FIXTURE_SECONDS=4;
+    static final int SCALE_FIXTURE_SECONDS=320;
     private static final int MAX_FIXTURE_BYTES=512*1024;
+    private static final int SCALE_MAX_FIXTURE_BYTES=92*1024*1024;
     private static final int VOB_PACK_BYTES=2048;
     private static final int RTP_PAYLOAD_BYTES=1200, RTP_HEADER_BYTES=12;
     private static final int PS_PAYLOAD_TYPE=96;
     private final InetSocketAddress source,destination;
-    private final List<Pack> fixture;
+    private final Profile fixture;
+    static final class Profile {
+        private final List<Pack> packs;
+        private final int seconds;
+        private Profile(List<Pack> packs,int seconds) { this.packs=packs; this.seconds=seconds; }
+    }
     private final ScheduledThreadPoolExecutor sender;
     private final AtomicReference<Lease> current=new AtomicReference<>();
     private final AtomicBoolean closed=new AtomicBoolean();
 
     public static LocalPsFixtureProvider prepare(int receiverPort,int sourcePort) throws IOException,InterruptedException {
-        if(receiverPort<1024 || receiverPort>65535 || sourcePort<1024 || sourcePort>65535 || sourcePort==receiverPort)
-            throw new IllegalArgumentException("Invalid fixed loopback RTP port pair");
-        var loopback=InetAddress.getByAddress(new byte[]{127,0,0,1});
-        return new LocalPsFixtureProvider(new InetSocketAddress(loopback,sourcePort),
-                new InetSocketAddress(loopback,receiverPort),parsePacks(encodeFixture()));
+        validatePorts(receiverPort,sourcePort);
+        return preparePorts(receiverPort,sourcePort,new Profile(parsePacks(encodeFixture(false),FIXTURE_SECONDS),FIXTURE_SECONDS));
     }
 
-    private LocalPsFixtureProvider(InetSocketAddress source,InetSocketAddress destination,List<Pack> fixture) {
+    static Profile prepareScaleFixture() throws IOException,InterruptedException {
+        return new Profile(parsePacks(encodeFixture(true),SCALE_FIXTURE_SECONDS),SCALE_FIXTURE_SECONDS);
+    }
+
+    static LocalPsFixtureProvider prepareScalePorts(int receiverPort,int sourcePort,Profile fixture) throws IOException {
+        if(fixture==null || fixture.seconds!=SCALE_FIXTURE_SECONDS) throw new IllegalArgumentException("Need fixed scale fixture");
+        return preparePorts(receiverPort,sourcePort,fixture);
+    }
+
+    private static void validatePorts(int receiverPort,int sourcePort) {
+        if(receiverPort<1024 || receiverPort>65535 || sourcePort<1024 || sourcePort>65535 || sourcePort==receiverPort)
+            throw new IllegalArgumentException("Invalid fixed loopback RTP port pair");
+    }
+
+    private static LocalPsFixtureProvider preparePorts(int receiverPort,int sourcePort,Profile fixture) throws IOException {
+        validatePorts(receiverPort,sourcePort);
+        var loopback=InetAddress.getByAddress(new byte[]{127,0,0,1});
+        return new LocalPsFixtureProvider(new InetSocketAddress(loopback,sourcePort),
+                new InetSocketAddress(loopback,receiverPort),fixture);
+    }
+
+    private LocalPsFixtureProvider(InetSocketAddress source,InetSocketAddress destination,Profile fixture) {
         this.source=source; this.destination=destination; this.fixture=fixture;
         sender=new ScheduledThreadPoolExecutor(1,task->{
             var thread=new Thread(task,"gb-local-ps-fixture");
@@ -57,7 +82,7 @@ public final class LocalPsFixtureProvider implements LabPlaybackDispatcher.Media
     @Override public CompletableFuture<LabPlaybackDispatcher.MediaLease> reserve(LabPlaybackDispatcher.FixtureSpec spec) {
         if(closed.get() || spec==null || !destination.equals(spec.destination()) || source.getPort()!=spec.localRtpPort()
                 || spec.payloadType()!=PS_PAYLOAD_TYPE || spec.startSeconds()!=FIXTURE_START
-                || spec.stopSeconds()!=FIXTURE_START+FIXTURE_SECONDS
+                || spec.stopSeconds()!=FIXTURE_START+fixture.seconds
                 || spec.channelId()==null || !spec.channelId().matches("[0-9]{10}131[0-9]{7}")
                 || spec.ssrc()<1_000_000_000L || spec.ssrc()>1_999_999_999L || current.get()!=null)
             return CompletableFuture.failedFuture(new IllegalArgumentException("Not the designated local synthetic PS fixture"));
@@ -84,31 +109,37 @@ public final class LocalPsFixtureProvider implements LabPlaybackDispatcher.Media
         sender.shutdownNow();
     }
 
-    private static byte[] encodeFixture() throws IOException,InterruptedException {
-        var process=new ProcessBuilder("/usr/bin/ffmpeg","-nostdin","-hide_banner","-loglevel","error",
-                "-filter_threads","1","-f","lavfi","-i","testsrc2=size=160x90:rate=10:duration="+FIXTURE_SECONDS,
-                "-an","-threads","1","-c:v","libx264","-preset","ultrafast","-tune","zerolatency",
-                "-pix_fmt","yuv420p","-g","10","-bf","0","-f","vob","pipe:1")
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+    private static byte[] encodeFixture(boolean scale) throws IOException,InterruptedException {
+        int seconds=scale?SCALE_FIXTURE_SECONDS:FIXTURE_SECONDS;
+        int limit=scale?SCALE_MAX_FIXTURE_BYTES:MAX_FIXTURE_BYTES;
+        var command=new ArrayList<>(List.of("/usr/bin/ffmpeg","-nostdin","-hide_banner","-loglevel","error",
+                "-filter_threads",scale?"2":"1","-f","lavfi","-i","testsrc2=size="+
+                (scale?"1920x1080:rate=25":"160x90:rate=10")+":duration="+seconds,
+                "-an","-threads",scale?"4":"1","-c:v","libx264","-preset","ultrafast","-tune","zerolatency",
+                "-pix_fmt","yuv420p","-g",scale?"25":"10","-bf","0"));
+        if(scale) command.addAll(List.of("-b:v","2M","-minrate","2M","-maxrate","2M","-bufsize","2M",
+                "-x264-params","nal-hrd=cbr"));
+        command.addAll(List.of("-f","vob","pipe:1"));
+        var process=new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {
             var reader=CompletableFuture.supplyAsync(()->{
-                try(var stream=process.getInputStream()) { return stream.readNBytes(MAX_FIXTURE_BYTES+1); }
+                try(var stream=process.getInputStream()) { return stream.readNBytes(limit+1); }
                 catch(IOException failure) { throw new UncheckedIOException(failure); }
             });
-            if(!process.waitFor(15,TimeUnit.SECONDS) || process.exitValue()!=0)
+            if(!process.waitFor(scale?180:15,TimeUnit.SECONDS) || process.exitValue()!=0)
                 throw new IOException("Fixed FFmpeg H.264/PS fixture generation failed");
             byte[] bytes;
             try { bytes=reader.get(2,TimeUnit.SECONDS); }
             catch(java.util.concurrent.ExecutionException|java.util.concurrent.TimeoutException failure) {
                 throw new IOException("Could not read fixed PS fixture",failure);
             }
-            if(bytes.length<2*VOB_PACK_BYTES || bytes.length>MAX_FIXTURE_BYTES || bytes.length%VOB_PACK_BYTES!=0)
+            if(bytes.length<2*VOB_PACK_BYTES || bytes.length>limit || bytes.length%VOB_PACK_BYTES!=0)
                 throw new IOException("Unexpected fixed FFmpeg PS pack size");
             return bytes;
         } finally { if(process.isAlive()) process.destroyForcibly(); }
     }
 
-    private static List<Pack> parsePacks(byte[] bytes) throws IOException {
+    private static List<Pack> parsePacks(byte[] bytes,int seconds) throws IOException {
         var result=new ArrayList<Pack>();
         long origin=-1, previous=-1;
         for(int offset=0;offset<bytes.length;offset+=VOB_PACK_BYTES) {
@@ -117,7 +148,7 @@ public final class LocalPsFixtureProvider implements LabPlaybackDispatcher.Media
             long scr=scrBase(bytes,offset);
             if(origin<0) origin=scr;
             long ticks=scr-origin;
-            if(ticks<previous || ticks>90_000L*(FIXTURE_SECONDS+1)) throw new IOException("Fixed PS SCR is out of range");
+            if(ticks<previous || ticks>90_000L*(seconds+1)) throw new IOException("Fixed PS SCR is out of range");
             previous=ticks;
             byte[] pack=Arrays.copyOfRange(bytes,offset,offset+VOB_PACK_BYTES);
             if(offset==0) pack=withMap(pack);
@@ -186,13 +217,13 @@ public final class LocalPsFixtureProvider implements LabPlaybackDispatcher.Media
         }
 
         private void schedule(int index) {
-            long due=startNs+fixture.get(index).clockTicks()*1_000_000_000L/90_000L;
+            long due=startNs+fixture.packs.get(index).clockTicks()*1_000_000_000L/90_000L;
             task=sender.schedule(()->emit(index),Math.max(0,due-System.nanoTime()),TimeUnit.NANOSECONDS);
         }
 
         private synchronized void emit(int index) {
             if(released) return;
-            var pack=fixture.get(index);
+            var pack=fixture.packs.get(index);
             int timestamp=initialTimestamp+(int)pack.clockTicks();
             try {
                 // RFC 2250 §2: MPEG-PS payload is a byte stream; marker is for discontinuity, not pack boundaries.
@@ -203,7 +234,7 @@ public final class LocalPsFixtureProvider implements LabPlaybackDispatcher.Media
                             .putInt(timestamp).putInt(ssrc).put(pack.bytes(),at,len);
                     socket.send(new DatagramPacket(packet.array(),packet.capacity()));
                 }
-                if(index+1<fixture.size()) schedule(index+1); else release();
+                if(index+1<fixture.packs.size()) schedule(index+1); else release();
             } catch(IOException|RuntimeException failure) { release(); }
         }
 

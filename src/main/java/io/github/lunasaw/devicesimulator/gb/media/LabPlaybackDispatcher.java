@@ -42,12 +42,31 @@ public final class LabPlaybackDispatcher implements AutoCloseable {
     private boolean closed;
 
     /** Deployment-only injection. RTP ports are pinned before any SIP request is seen. */
-    public record Configuration(int peerRtpPort,int localRtpPort,MediaLeaseProvider provider) {
-        public Configuration {
-            Objects.requireNonNull(provider);
+    public static final class Configuration {
+        private final int peerRtpPort,localRtpPort;
+        private final MediaLeaseProvider provider;
+        private final long maxPlaySeconds;
+
+        public Configuration(int peerRtpPort,int localRtpPort,MediaLeaseProvider provider) {
+            this(peerRtpPort,localRtpPort,provider,30);
+        }
+
+        static Configuration forIsolatedScale(int peerRtpPort,int localRtpPort,MediaLeaseProvider provider) {
+            return new Configuration(peerRtpPort,localRtpPort,provider,LocalPsFixtureProvider.SCALE_FIXTURE_SECONDS);
+        }
+
+        private Configuration(int peerRtpPort,int localRtpPort,MediaLeaseProvider provider,long maxPlaySeconds) {
+            this.provider=Objects.requireNonNull(provider);
             if(peerRtpPort<1024 || peerRtpPort>65535 || localRtpPort<1024 || localRtpPort>65535
                     || peerRtpPort==localRtpPort) throw new IllegalArgumentException("Invalid fixed RTP ports");
+            this.peerRtpPort=peerRtpPort;
+            this.localRtpPort=localRtpPort;
+            this.maxPlaySeconds=maxPlaySeconds;
         }
+
+        public int peerRtpPort() { return peerRtpPort; }
+        public int localRtpPort() { return localRtpPort; }
+        public MediaLeaseProvider provider() { return provider; }
     }
 
     /** The only selectable source is a built-in synthetic PS fixture, never a URI/path from SIP. */
@@ -74,7 +93,7 @@ public final class LabPlaybackDispatcher implements AutoCloseable {
     LabPlaybackDispatcher(String platform,int peerSipPort,int localSipPort,Configuration config,
             Predicate<String> isOnline,Consumer<Response> reply,Duration handshakeLimit) {
         this.config=Objects.requireNonNull(config);
-        this.negotiation=new LabPlaybackNegotiation(platform,peerSipPort,localSipPort,config.peerRtpPort,config.localRtpPort);
+        this.negotiation=new LabPlaybackNegotiation(platform,peerSipPort,localSipPort,config.peerRtpPort,config.localRtpPort,config.maxPlaySeconds);
         this.platform=platform;
         this.peerSipPort=peerSipPort;
         this.localSipPort=localSipPort;

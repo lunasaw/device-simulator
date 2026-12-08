@@ -99,7 +99,7 @@ public final class GbEngine implements ProtocolEngine {
         this(host,port,serverId,passwords,allowPrivate,null);
     }
 
-    private GbEngine(String host, int port, String serverId, Function<String, String> passwords, boolean allowPrivate,
+    GbEngine(String host, int port, String serverId, Function<String, String> passwords, boolean allowPrivate,
             LabPlaybackDispatcher.Configuration mediaConfig) {
         if (port < 1 || port > 65535) throw new IllegalArgumentException("Invalid lab SIP port");
         if (!validId(serverId)) throw new IllegalArgumentException("Invalid lab SIP server ID");

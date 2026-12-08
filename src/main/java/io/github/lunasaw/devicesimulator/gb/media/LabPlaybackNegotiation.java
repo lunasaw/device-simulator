@@ -44,7 +44,7 @@ public final class LabPlaybackNegotiation {
     private static final String LOOPBACK = "127.0.0.1";
     private static final int PS_PAYLOAD = 96;
     private static final int MAX_SDP_BYTES = 4096;
-    private static final long MAX_PLAY_SECONDS = 30;
+    private static final long DEFAULT_MAX_PLAY_SECONDS = 30;
     private static final Gb28181SdpParser PARSER = new Gb28181SdpParser(new Rfc4566SdpParser(),
             List.of(new YFieldParser(),new FFieldParser()),new Gb28181SemanticInterpreter());
 
@@ -53,8 +53,13 @@ public final class LabPlaybackNegotiation {
     private final int deviceSipPort;
     private final int peerRtpPort;
     private final int deviceRtpPort;
+    private final long maxPlaySeconds;
 
     public LabPlaybackNegotiation(String platform, int peerSipPort, int deviceSipPort, int peerRtpPort, int deviceRtpPort) {
+        this(platform,peerSipPort,deviceSipPort,peerRtpPort,deviceRtpPort,DEFAULT_MAX_PLAY_SECONDS);
+    }
+
+    LabPlaybackNegotiation(String platform,int peerSipPort,int deviceSipPort,int peerRtpPort,int deviceRtpPort,long maxPlaySeconds) {
         if (platform == null || !platform.matches("[0-9]{20}")) throw rejected();
         var ports = List.of(peerSipPort,deviceSipPort,peerRtpPort,deviceRtpPort);
         if (new HashSet<>(ports).size()!=ports.size() || ports.stream().anyMatch(p->p<1024 || p>65535))
@@ -64,6 +69,9 @@ public final class LabPlaybackNegotiation {
         this.deviceSipPort=deviceSipPort;
         this.peerRtpPort=peerRtpPort;
         this.deviceRtpPort=deviceRtpPort;
+        if(maxPlaySeconds!=DEFAULT_MAX_PLAY_SECONDS && maxPlaySeconds!=LocalPsFixtureProvider.SCALE_FIXTURE_SECONDS)
+            throw rejected();
+        this.maxPlaySeconds=maxPlaySeconds;
     }
 
     public record OfferAnswer(Response answer, InetSocketAddress destination, int payloadType, long ssrc,
@@ -107,7 +115,7 @@ public final class LabPlaybackNegotiation {
                     || !noAttrs(value.getRepeatTimes(false)) || !(value.getTime() instanceof TimeField time))
                 throw rejected();
             long start=time.getStartTime(),stop=time.getStopTime();
-            if(start<=0 || stop<=start || stop-start>MAX_PLAY_SECONDS) throw rejected();
+            if(start<=0 || stop<=start || stop-start>maxPlaySeconds) throw rejected();
 
             String sdp=answerSdp(channel,start,stop,offer.getSsrc());
             var response=SipRequestUtils.createResponse(Response.OK,request);
