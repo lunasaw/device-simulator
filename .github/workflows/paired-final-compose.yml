@@ -1,0 +1,24 @@
+name: Same-image paired ONVIF and GB cold Compose proof
+on:
+  push:
+    branches: ['test/paired-final-compose']
+permissions:
+  contents: read
+jobs:
+  integrated-cold-paired-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cold-build the paired image and prove both protocols
+        shell: bash
+        run: |
+          set -eo pipefail
+          bash scripts/run-paired-final-compose-proof.sh | tee "$RUNNER_TEMP/paired-final-compose.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-final-compose-log
+          path: ${{ runner.temp }}/paired-final-compose.log
+          if-no-files-found: ignore
+          retention-days: 7

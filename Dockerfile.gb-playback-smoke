@@ -1,0 +1,21 @@
+# One-shot test image only. SIMULATOR_IMAGE must be the candidate image under test.
+ARG SIMULATOR_IMAGE
+FROM ${SIMULATOR_IMAGE} AS simulator
+
+FROM eclipse-temurin:17-jdk AS verifier
+COPY --from=simulator /app /app
+COPY src/test/java/io/github/lunasaw/devicesimulator/gb/media/GbPlaybackMainSmoke.java /src/GbPlaybackMainSmoke.java
+RUN mkdir /smoke && javac --release 17 -cp "/app/classes:/app/lib/*" -d /smoke /src/GbPlaybackMainSmoke.java
+
+FROM simulator
+USER 0:0
+ARG FFMPEG_DEB_VERSION
+RUN test -n "$FFMPEG_DEB_VERSION" \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends "ffmpeg=$FFMPEG_DEB_VERSION" \
+ && test -x /usr/bin/ffmpeg && test -x /usr/bin/ffprobe \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=verifier /smoke /smoke
+USER 10001:10001
+ENTRYPOINT ["java", "-cp", "/smoke:/app/classes:/app/lib/*", "io.github.lunasaw.devicesimulator.gb.media.GbPlaybackMainSmoke"]
+CMD []

@@ -4,6 +4,7 @@ import io.github.lunasaw.devicesimulator.core.Coordinator;
 import io.github.lunasaw.devicesimulator.core.ProtocolEngine;
 import io.github.lunasaw.devicesimulator.gb.GbEngine;
 import io.github.lunasaw.devicesimulator.gb.ShardedGbEngine;
+import io.github.lunasaw.devicesimulator.gb.media.GbPlaybackRuntime;
 import io.github.lunasaw.devicesimulator.onvif.OnvifEngine;
 import java.net.URI;
 import java.nio.file.Files;
@@ -30,7 +31,8 @@ public final class Main {
         if (gbPort!=null && gbPorts!=null) throw new IllegalArgumentException("Specify one SIP port setting");
         var media=System.getenv("DS_ONVIF_RTSP_MAIN");
         var sub=System.getenv("DS_ONVIF_RTSP_SUB");
-        try (ProtocolEngine gb=gbPorts!=null?new ShardedGbEngine(java.util.Arrays.stream(gbPorts.split(",",-1))
+        try (var playback=GbPlaybackRuntime.prepare(System::getenv,gbPort,gbPorts);
+             ProtocolEngine gb=playback!=null?playback.openEngine():gbPorts!=null?new ShardedGbEngine(java.util.Arrays.stream(gbPorts.split(",",-1))
                 .map(String::trim).map(Integer::valueOf).toList()):gbPort==null?null:new GbEngine("127.0.0.1",Integer.parseInt(gbPort));
              ProtocolEngine onvif=media==null||sub==null?null:onvifFactory.create(URI.create(media), URI.create(sub));
              var c=new Coordinator(Integer.parseInt(env("DS_DEVICE_CAP","50000")),gb,onvif,state.resolve("active-run.fence"));

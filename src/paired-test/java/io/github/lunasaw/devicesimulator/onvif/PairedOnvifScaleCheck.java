@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.onvif;
 
 import io.github.lunasaw.devicesimulator.core.Coordinator;
+import io.github.lunasaw.devicesimulator.gb.ShardedGbEngine;
 import io.github.lunasaw.onvif.client.Discovery;
 import io.github.lunasaw.onvif.client.OnvifClient;
 
@@ -15,6 +16,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -32,29 +34,56 @@ public final class PairedOnvifScaleCheck {
     private static final int MAX_AUDIT_CLIENTS = 16;
 
     public static void main(String[] args) throws Exception {
-        if (args.length > 1) throw new IllegalArgumentException("Usage: PairedOnvifScaleCheck [device-count]");
-        int count = PairedOnvifEngine.validateCapacity(args.length == 0 ? 2 : Integer.parseInt(args[0]));
-        if (count > 2 && !"true".equals(System.getenv("DS_ALLOW_PAIRED_ONVIF_LOAD")))
-            throw new IllegalArgumentException("An isolated lab and explicit DS_ALLOW_PAIRED_ONVIF_LOAD=true are required above two devices");
+        if (args.length > 0 && args[0].equals("--plan")) {
+            var plan = Mixed.parse(args);
+            plan.print();
+            return;
+        }
+        final Mixed mixed;
+        final int count;
+        if (args.length > 0 && args[0].equals("--mixed")) {
+            mixed = Mixed.parse(args);
+            if (!"true".equals(System.getenv("DS_ALLOW_PAIRED_MIXED_LOAD")))
+                throw new IllegalArgumentException("A dedicated loopback lab and DS_ALLOW_PAIRED_MIXED_LOAD=true are required");
+            count = mixed.onvif;
+        } else {
+            if (args.length > 1) throw new IllegalArgumentException("Usage: PairedOnvifScaleCheck [device-count] | --plan|--mixed GB ONVIF [steady] [rate] [sip-csv] [evidence-csv]");
+            mixed = null;
+            count = PairedOnvifEngine.validateCapacity(args.length == 0 ? 2 : Integer.parseInt(args[0]));
+            if (count > 2 && !"true".equals(System.getenv("DS_ALLOW_PAIRED_ONVIF_LOAD")))
+                throw new IllegalArgumentException("An isolated lab and explicit DS_ALLOW_PAIRED_ONVIF_LOAD=true are required above two devices");
+        }
         var ids = IntStream.rangeClosed(1, count)
             .mapToObj(i -> "3402000000131" + String.format(Locale.ROOT, "%07d", i)).toList();
         int workers = Math.min(count, MAX_AUDIT_CLIENTS);
-        int steadySeconds = 20 + (count + workers - 1) / workers;
+        int steadySeconds = mixed == null ? minimumSteadySeconds(count) : mixed.steady;
+        int gbCount = mixed == null ? 0 : mixed.gb;
+        int total = count + gbCount;
+        int rate = mixed == null ? 500 : mixed.rate;
+        String namespace = mixed == null ? "paired-scale-check" : "paired-mixed-" + UUID.randomUUID();
+        var sipAudit = mixed == null ? null : new ShardedSipPeerAudit(gbCount, mixed.sip, mixed.evidence);
+        if (sipAudit != null) {
+            mixed.print();
+            sipAudit.requireEmptyPeers();
+        }
         var client = new OnvifClient(Duration.ofSeconds(3));
         var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         var probe = new Discovery();
         var executor = Executors.newFixedThreadPool(workers);
         int sharedHttpPort;
         try {
-            try (var engine = new PairedOnvifEngine(SOURCE, SOURCE, "paired-scale-check", count);
-                 var coordinator = new Coordinator(count, null, engine)) {
+            try (var gb = sipAudit == null ? null : new ShardedGbEngine(sipAudit.sipPorts());
+                 var engine = new PairedOnvifEngine(SOURCE, SOURCE, namespace, count);
+                 var coordinator = new Coordinator(total, gb, engine)) {
                 check(engine.capacity() == count, "effective adapter capacity");
-                check(coordinator.initialize(0, count, 500, steadySeconds), "initialize");
+                check(coordinator.initialize(gbCount, count, rate, steadySeconds), "initialize");
                 await(coordinator, "READY", 5);
                 check(coordinator.start(), "start");
-                var steady = await(coordinator, "STEADY", 120);
-                check(steady.registered() == count && steady.observed() == count && steady.failed() == 0,
-                    "coordinator saw every device");
+                var steady = await(coordinator, "STEADY", Math.max(120, (total + rate - 1) / rate + 120));
+                check(steady.gb() == gbCount && steady.onvif() == count && steady.registered() == total
+                    && steady.observed() == total && steady.failed() == 0, "coordinator saw both exact fleets");
+                List<ShardedSipPeerAudit.Observed> initialSip = sipAudit == null ? List.of() : sipAudit.steady();
+                if (sipAudit != null) System.out.println("MIXED_STEADY runId=" + steady.runId() + " " + initialSip);
                 var endpoints = ids.stream().map(id -> engine.endpoint(id).orElseThrow()).toList();
                 check(endpoints.stream().map(PairedOnvifEngine.Endpoint::discovery).distinct().count() == count,
                     "distinct UDP ports");
@@ -74,7 +103,7 @@ public final class PairedOnvifScaleCheck {
                         "one matching ProbeMatch for " + ids.get(i));
                     String epr = replies.get(0).endpointId();
                     var expected = UUID.nameUUIDFromBytes(
-                        ("voglander-device-simulator:onvif:v1:paired-scale-check:" + ids.get(i))
+                        ("voglander-device-simulator:onvif:v1:" + namespace + ":" + ids.get(i))
                             .getBytes(StandardCharsets.UTF_8));
                     check(epr.equals("urn:uuid:" + expected), "exact wire EPR for " + ids.get(i));
                     var info = client.deviceInformation(ep.soap(), null);
@@ -85,19 +114,29 @@ public final class PairedOnvifScaleCheck {
                 check(new HashSet<>(wire.stream().map(Identity::epr).toList()).size() == count, "unique wire EPRs");
                 check(new HashSet<>(wire.stream().map(Identity::serial).toList()).size() == count, "unique wire serials");
                 check(coordinator.snapshot().state().equals("STEADY"), "remained in steady during wire audit");
+                if (sipAudit != null)
+                    System.out.println("MIXED_AFTER_ONVIF_WIRE runId=" + steady.runId() + " " + sipAudit.steady());
                 for (int round = 0; round < 3; round++) {
                     audit(executor, count, i -> {
                         check(!client.deviceUtcTime(endpoints.get(i).soap()).isBlank(), "repeated independent SOAP health");
                         return true;
                     });
-                    check(coordinator.snapshot().observed() == count && coordinator.snapshot().failed() == 0,
+                    check(coordinator.snapshot().observed() == total && coordinator.snapshot().failed() == 0,
                         "all devices remained observed at repeated health checkpoint");
                     Thread.sleep(1000);
                 }
-                var destroyed = await(coordinator, "DESTROYED", steadySeconds + 20);
-                check(destroyed.allocated() == 0 && destroyed.observed() == 0 && destroyed.released() == count
+                if (sipAudit != null)
+                    System.out.println("MIXED_AFTER_ONVIF_HEALTH runId=" + steady.runId() + " " + sipAudit.steady());
+                // SIP and camera releases share the same coordinator; large builds may pace teardown.
+                int finishBudget = steadySeconds + Math.max(120, total / 100 + 60);
+                var destroyed = sipAudit == null ? await(coordinator, "DESTROYED", finishBudget)
+                    : awaitMixedDestroyed(coordinator, sipAudit, steady.runId(), total, finishBudget);
+                check(destroyed.allocated() == 0 && destroyed.observed() == 0 && destroyed.released() == total
                     && destroyed.failed() == 0 && destroyed.remoteUnconfirmed() == 0
                     && destroyed.verdict().equals("UNVERIFIED"), "coordinator release accounting");
+                check(steady.runId().equals(destroyed.runId()), "same coordinator run for both protocols");
+                if (sipAudit != null)
+                    System.out.println("MIXED_SIP_RELEASED runId=" + destroyed.runId() + " " + sipAudit.released(initialSip));
                 audit(executor, count, i -> {
                     check(engine.endpoint(ids.get(i)).isEmpty(), "endpoint removed");
                     var ep = endpoints.get(i);
@@ -119,8 +158,72 @@ public final class PairedOnvifScaleCheck {
             System.out.printf(Locale.ROOT, "PAIRED_ONVIF_WIRE_PASS count=%d uniqueEpr=%d uniqueSerial=%d "
                 + "soapHealthReplies=%d udpPortsReusable=%d soapRoutesRemoved=%d sharedListenerClosed=true%n",
                 count, count, count, 4 * count, count, count);
+            if (mixed != null)
+                System.out.printf(Locale.ROOT, "PAIRED_MIXED_WIRE_PASS gb=%d onvif=%d released=%d independentSipShards=%d%n",
+                    gbCount, count, total, mixed.sip.size());
         } finally {
             executor.shutdownNow();
+        }
+    }
+
+    private static Coordinator.Snapshot awaitMixedDestroyed(Coordinator coordinator, ShardedSipPeerAudit sip,
+            String runId, int total, int timeout) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout);
+        long nextSample = System.nanoTime();
+        Coordinator.Snapshot last;
+        do {
+            last = coordinator.snapshot();
+            if (last.state().equals("DESTROYED")) return last;
+            if (last.state().equals("FAILED") || !last.runId().equals(runId)) break;
+            long time = System.nanoTime();
+            if (last.state().equals("STEADY") && time >= nextSample) {
+                check(last.observed() == total && last.failed() == 0, "mixed steady coordinator count");
+                nextSample = time + TimeUnit.SECONDS.toNanos(5);
+                try {
+                    var shardEvidence = sip.steady();
+                    if (coordinator.snapshot().state().equals("STEADY"))
+                        System.out.println("MIXED_STEADY_SAMPLE runId=" + runId + " " + shardEvidence);
+                } catch (IllegalStateException e) {
+                    // A peer sample that crosses the transition into drain is not a steady sample.
+                    if (coordinator.snapshot().state().equals("STEADY")) throw e;
+                }
+            }
+            Thread.sleep(100);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("wanted mixed DESTROYED; got " + last);
+    }
+
+    private static int minimumSteadySeconds(int count) {
+        int workers = Math.min(count, MAX_AUDIT_CLIENTS);
+        return 20 + (count + workers - 1) / workers;
+    }
+
+    private record Mixed(int gb, int onvif, int steady, int rate, List<Integer> sip, List<Integer> evidence,
+                         List<ShardedSipPeerAudit.Expected> expected) {
+        static Mixed parse(String[] args) throws Exception {
+            if (args.length < 3 || args.length > 7)
+                throw new IllegalArgumentException("Usage: --plan|--mixed GB ONVIF [steady-seconds [ramp-per-sec [sip-csv [evidence-csv]]]]");
+            int gb = Integer.parseInt(args[1]);
+            int onvif = PairedOnvifEngine.validateCapacity(Integer.parseInt(args[2]));
+            if (gb < 1 || (long) gb + onvif > 20000)
+                throw new IllegalArgumentException("Mixed verifier allows 1..20000 total fixtures and needs both protocols");
+            int min = minimumSteadySeconds(onvif);
+            int seconds = args.length > 3 ? Integer.parseInt(args[3]) : Math.max(120, min);
+            int rate = args.length > 4 ? Integer.parseInt(args[4]) : 500;
+            if (seconds < min || seconds > 3600 || rate < 1 || rate > 1000)
+                throw new IllegalArgumentException("Invalid mixed steady (need " + min + "..3600 seconds) or rate (1..1000)");
+            var sip = args.length > 5 ? ports(args[5]) : ShardedSipPeerAudit.DEFAULT_SIP;
+            var evidence = args.length > 6 ? ports(args[6]) : ShardedSipPeerAudit.DEFAULT_EVIDENCE;
+            return new Mixed(gb, onvif, seconds, rate, sip, evidence, ShardedSipPeerAudit.plan(gb, sip, evidence));
+        }
+
+        private static List<Integer> ports(String csv) {
+            return Arrays.stream(csv.split(",", -1)).map(String::strip).map(Integer::valueOf).toList();
+        }
+
+        void print() {
+            System.out.printf(Locale.ROOT, "MIXED_PLAN gb=%d onvif=%d steadySeconds=%d rate=%d%n", gb, onvif, steady, rate);
+            for (var row : expected) System.out.println("MIXED_EXPECTED " + row);
         }
     }
 

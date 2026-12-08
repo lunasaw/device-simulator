@@ -1,0 +1,36 @@
+name: One-device GB playback image smoke
+on:
+  push:
+    branches: [ci/main-loopback-gb-playback-smoke]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the candidate simulator image
+        run: docker build -t "gb-playback-candidate:${GITHUB_SHA}" .
+      - name: Pin the codec package selected by the candidate distribution
+        run: |
+          set -euo pipefail
+          image="gb-playback-candidate:${GITHUB_SHA}"
+          version="$(docker run --rm --user 0 --entrypoint /bin/sh "$image" -ec \
+            'apt-get update -qq; apt-cache policy ffmpeg | sed -n "s/^[[:space:]]*Candidate: //p"')"
+          [[ "$version" =~ ^[0-9A-Za-z.+:~_-]+$ && "$version" != "(none)" ]]
+          echo "FFMPEG_DEB_VERSION=$version" >> "$GITHUB_ENV"
+          echo "candidate $(docker image inspect "$image" --format '{{.Id}}'); ffmpeg=$version"
+      - name: Verify Main with one synthetic device in the final image filesystem
+        run: |
+          set -eo pipefail
+          bash scripts/run-gb-playback-image-smoke.sh \
+            "gb-playback-candidate:${GITHUB_SHA}" "$FFMPEG_DEB_VERSION" | tee "$RUNNER_TEMP/gb-playback-image.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gb-playback-image-evidence
+          path: ${{ runner.temp }}/gb-playback-image.log
+          if-no-files-found: ignore
+          retention-days: 7
