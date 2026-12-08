@@ -58,3 +58,28 @@ external camera is involved.
   config writes and read-back, alarm subscriptions and RecordInfo.
 - Report the exact tested commit, host/decoder, counts, timing and any failed
   route. Do not label sending count as decoded capacity.
+
+## Combined harness coordinator (explicit isolated run only)
+
+`scripts/combined-media-reference.py verify` checks already captured GB log and
+ONVIF JSON with both exact exit codes. The checker requires 16 expected route
+IDs per protocol, valid decode, bitrate and stalling metrics independently,
+and on both sides full teardown. It computes the **actual epoch-window
+intersection**, not the difference between planned start and stop. Shorter than
+300 seconds, incomplete metrics, bad exits, or either protocol cleanup failure
+all fail the combined result.
+
+`run --approved-isolated-loopback` additionally takes the two prior completed
+formal standalone reports, the compiled classpaths, the fixed ONVIF harness
+checkout, the pinned MediaMTX archive, and a fresh output directory. The outer
+lock covers preflight and both direct child commands; do not run the
+standalone wrapper scripts inside the outer lock. Linux CPU affinity, idle
+counters, available memory, file limits, the pinned archive hash and exact
+source revisions are checked before sending. The GB fixture is prepared before
+the ONVIF decoder window opens. GB's negotiated cap is 320 seconds; ONVIF holds
+480 seconds to absorb startup skew. Both children must exit 0, and the
+independently observed epoch windows must overlap at least 300 seconds. The
+coordinator writes `combined.json` plus both logs on each isolated run.
+
+This still does not substitute for a combined smoke launched from the final
+product image and user entrypoint. Keep those result scopes separate.

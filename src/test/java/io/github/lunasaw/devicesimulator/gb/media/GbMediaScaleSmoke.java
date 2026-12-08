@@ -62,6 +62,7 @@ public final class GbMediaScaleSmoke {
                 catch(Throwable e) { fault.compareAndSet(null,e); }
             },0,5,TimeUnit.SECONDS);
             for(var route:routes) route.receiver.start();
+            System.out.printf("GB READY routes=%d coordinatedEpochMs=%d%n",count,coordinated);
             if(coordinated!=0) {
                 check(coordinated>=System.currentTimeMillis() && coordinated-System.currentTimeMillis()<=180_000,
                         "external start must be ready and within 3 minutes");
