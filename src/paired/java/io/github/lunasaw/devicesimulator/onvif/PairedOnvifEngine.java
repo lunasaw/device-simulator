@@ -13,6 +13,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -34,6 +35,15 @@ public final class PairedOnvifEngine implements ProtocolEngine {
     private static final String LOOPBACK = "127.0.0.1";
     private static final Duration DISCOVERY_TIMEOUT = Duration.ofMillis(250);
     public record Endpoint(URI soap, InetSocketAddress discovery) {}
+
+    /** A fixed read-only Profile G subset; this does not start an RTSP source or record anything. */
+    public record ArchiveFixture(URI replay, Instant startUtc, Instant endUtc) {
+        public ArchiveFixture {
+            replay = validateSource(replay);
+            if (startUtc == null || endUtc == null || !startUtc.isBefore(endUtc))
+                throw new IllegalArgumentException("ONVIF archive fixture requires an increasing UTC coverage range");
+        }
+    }
     private static final class Camera {
         final OnvifServer server;
         final Endpoint endpoint;
@@ -55,11 +65,22 @@ public final class PairedOnvifEngine implements ProtocolEngine {
     private final URI sub;
     private final String namespace;
     private final int capacity;
+    private final OnvifClient.Credentials credentials;
+    private final ArchiveFixture archive;
     private boolean closed;
 
     public PairedOnvifEngine(URI main, URI sub, String namespace, int capacity) throws IOException {
+        this(main, sub, namespace, capacity, null, null);
+    }
+
+    public PairedOnvifEngine(URI main, URI sub, String namespace, int capacity,
+            OnvifClient.Credentials credentials, ArchiveFixture archive) throws IOException {
         this.main = validateSource(main);
         this.sub = validateSource(sub);
+        if (archive != null && (archive.replay().equals(this.main) || archive.replay().equals(this.sub)))
+            throw new IllegalArgumentException("ONVIF archive replay source must differ from advertised live sources");
+        this.credentials = credentials;
+        this.archive = archive;
         if (namespace == null || !namespace.matches("[A-Za-z0-9_.-]{1,80}"))
             throw new IllegalArgumentException("A unique stable ONVIF namespace is required");
         this.namespace = namespace;
@@ -115,7 +136,10 @@ public final class PairedOnvifEngine implements ProtocolEngine {
             if (cameras.size() >= capacity) return CompletableFuture.completedFuture(false);
             var identity = identity(deviceId);
             try {
-                var cfg = new OnvifServer.Config(LOOPBACK, 0, 0, main, sub, deviceId, null, null, false);
+                var cfg = new OnvifServer.Config(LOOPBACK, 0, 0, main, sub, deviceId,
+                    credentials == null ? null : credentials.username(), credentials == null ? null : credentials.password(),
+                    false, archive == null ? null : archive.replay(), archive == null ? null : archive.startUtc(),
+                    archive == null ? null : archive.endUtc());
                 var pending = new Camera(group.start(cfg, identity, ignored -> {}), identity);
                 cameras.put(deviceId, pending);
                 try {
@@ -146,7 +170,7 @@ public final class PairedOnvifEngine implements ProtocolEngine {
             var replies = new Discovery().unicast(candidate.endpoint.discovery(), DISCOVERY_TIMEOUT);
             if (replies.size() == 1 && candidate.endpoint.soap().equals(replies.get(0).deviceService())
                     && ("urn:uuid:" + candidate.identity.endpointId()).equals(replies.get(0).endpointId())) {
-                var info = client.deviceInformation(candidate.endpoint.soap(), null);
+                var info = client.deviceInformation(candidate.endpoint.soap(), credentials);
                 ok = deviceId.equals(info.model()) && candidate.identity.serialNumber().equals(info.serial());
             }
         } catch (InterruptedException ex) {
@@ -171,7 +195,12 @@ public final class PairedOnvifEngine implements ProtocolEngine {
                 if (closed || camera == null || !camera.verified) return false;
             }
             try {
-                if (client.deviceUtcTime(camera.endpoint.soap()).isBlank()) return false;
+                if (credentials == null) {
+                    if (client.deviceUtcTime(camera.endpoint.soap()).isBlank()) return false;
+                } else {
+                    var info = client.deviceInformation(camera.endpoint.soap(), credentials);
+                    if (!deviceId.equals(info.model()) || !camera.identity.serialNumber().equals(info.serial())) return false;
+                }
                 synchronized (state) {
                     return !closed && cameras.get(deviceId) == camera;
                 }

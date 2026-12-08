@@ -1,0 +1,912 @@
+{
+  "schema": "onvif-operation-matrix-v1",
+  "source_pin": "b204db920407cbc37d19b6e90b53a1bb442e4821",
+  "topology": "paired-localhost-synthetic-fixture",
+  "limits": "Operation inventory for design PR #1; no certification or device interoperability claim.",
+  "outcome_scope": "Optional archive verifies SOAP catalog/config/search/URI, not recording creation or RTSP archive bytes.",
+  "field_notes": "configurable means deployer-set startup fixture configuration, not live API writes; can_report means an actual protocol response, not unsolicited or persistent delivery.",
+  "services": {
+    "WS-Discovery": {
+      "Probe": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Loopback UDP device address; stable namespace/device UUID and SOAP XAddr; no Hello/Bye or discovery-mode change.",
+        "proof": "wire"
+      },
+      "ProbeMatch": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Loopback UDP device address; stable namespace/device UUID and SOAP XAddr; no Hello/Bye or discovery-mode change.",
+        "proof": "wire"
+      },
+      "Hello": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Grouped mode is loopback unicast; multicast is a separate unevidenced gate.",
+        "proof": "source-audit"
+      },
+      "Bye": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Grouped mode is loopback unicast; multicast is a separate unevidenced gate.",
+        "proof": "source-audit"
+      },
+      "MulticastProbe": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Grouped mode is loopback unicast; multicast is a separate unevidenced gate.",
+        "proof": "source-audit"
+      }
+    },
+    "WS-Security": {
+      "UsernameTokenPasswordDigest": {
+        "disposition": "supported",
+        "available_when": "shared secret file and user",
+        "configurable": true,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Valid synthetic credentials succeed; no/bad credentials 401. Public UTC bootstrap is an intentional exception.",
+        "proof": "wire"
+      }
+    },
+    "Device": {
+      "GetDeviceInformation": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Manufacturer/model/firmware/serial/hardware; model is logical ID, serial derived from namespace.",
+        "proof": "wire"
+      },
+      "GetSystemDateAndTime": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "UTC system clock, unauthenticated bootstrap; no time setter.",
+        "proof": "wire"
+      },
+      "GetServices": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "SOAP endpoint/service namespaces and capability metadata; optional archive services present only if configured.",
+        "proof": "wire"
+      },
+      "GetCapabilities": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "SOAP endpoint/service namespaces and capability metadata; optional archive services present only if configured.",
+        "proof": "wire"
+      },
+      "SetSystemDateAndTime": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Clock is read-only in fixture.",
+        "proof": "wire-fault"
+      },
+      "GetHostname": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "SetHostname": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "GetNetworkInterfaces": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "SetNetworkInterfaces": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "GetUsers": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "CreateUsers": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "SetUser": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "DeleteUsers": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "GetScopes": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      },
+      "SetScopes": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No network, user, or discovery scope management. Credentials are fixture startup configuration.",
+        "proof": "source-audit"
+      }
+    },
+    "Media1": {
+      "GetProfiles": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Main/sub tokens, advertised H264, static width/height/fps and shared camera PTZ token.",
+        "proof": "wire"
+      },
+      "GetStreamUri": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": true,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Operator-supplied distinct or shared main/sub loopback RTSP URIs, exact advertised strings.",
+        "proof": "wire"
+      },
+      "SetVideoEncoderConfiguration": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No live encoder settings or snapshot service.",
+        "proof": "wire-fault"
+      },
+      "GetSnapshotUri": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No live encoder settings or snapshot service.",
+        "proof": "wire-fault"
+      }
+    },
+    "Media2": {
+      "GetProfiles": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No Media2 namespace or route advertised.",
+        "proof": "source-audit"
+      },
+      "GetStreamUri": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No Media2 namespace or route advertised.",
+        "proof": "source-audit"
+      }
+    },
+    "Imaging": {
+      "GetImagingSettings": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No Imaging namespace or route advertised.",
+        "proof": "wire-404"
+      },
+      "SetImagingSettings": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No Imaging namespace or route advertised.",
+        "proof": "wire-404"
+      }
+    },
+    "PTZ": {
+      "GetServiceCapabilities": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "StatusPosition/MoveStatus, configuration/node token, coordinate ranges/timeouts and current pan/tilt/zoom/status.",
+        "proof": "wire"
+      },
+      "GetConfigurations": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "StatusPosition/MoveStatus, configuration/node token, coordinate ranges/timeouts and current pan/tilt/zoom/status.",
+        "proof": "wire"
+      },
+      "GetConfiguration": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "StatusPosition/MoveStatus, configuration/node token, coordinate ranges/timeouts and current pan/tilt/zoom/status.",
+        "proof": "wire"
+      },
+      "GetConfigurationOptions": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "StatusPosition/MoveStatus, configuration/node token, coordinate ranges/timeouts and current pan/tilt/zoom/status.",
+        "proof": "wire"
+      },
+      "GetNodes": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "StatusPosition/MoveStatus, configuration/node token, coordinate ranges/timeouts and current pan/tilt/zoom/status.",
+        "proof": "wire"
+      },
+      "GetNode": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "StatusPosition/MoveStatus, configuration/node token, coordinate ranges/timeouts and current pan/tilt/zoom/status.",
+        "proof": "wire"
+      },
+      "GetStatus": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "StatusPosition/MoveStatus, configuration/node token, coordinate ranges/timeouts and current pan/tilt/zoom/status.",
+        "proof": "wire"
+      },
+      "AbsoluteMove": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Pan/tilt/zoom for one simulated camera; main/sub reference one head; different camera state independent.",
+        "proof": "wire"
+      },
+      "RelativeMove": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Pan/tilt/zoom for one simulated camera; main/sub reference one head; different camera state independent.",
+        "proof": "wire"
+      },
+      "ContinuousMove": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Pan/tilt/zoom for one simulated camera; main/sub reference one head; different camera state independent.",
+        "proof": "wire"
+      },
+      "Stop": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Pan/tilt/zoom for one simulated camera; main/sub reference one head; different camera state independent.",
+        "proof": "wire"
+      },
+      "GetPresets": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Current in-memory token/name/pose list scoped to one camera.",
+        "proof": "wire"
+      },
+      "SetPreset": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Create/rename/reach/remove presets with authenticated status/list read-back.",
+        "proof": "wire"
+      },
+      "GotoPreset": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Create/rename/reach/remove presets with authenticated status/list read-back.",
+        "proof": "wire"
+      },
+      "RemovePreset": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Create/rename/reach/remove presets with authenticated status/list read-back.",
+        "proof": "wire"
+      },
+      "SetConfiguration": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Preset/pose controls do not imply configuration or Home writes.",
+        "proof": "wire-fault for SetConfiguration; source-audit otherwise"
+      },
+      "SetHomePosition": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Preset/pose controls do not imply configuration or Home writes.",
+        "proof": "wire-fault for SetConfiguration; source-audit otherwise"
+      },
+      "GotoHomePosition": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Preset/pose controls do not imply configuration or Home writes.",
+        "proof": "wire-fault for SetConfiguration; source-audit otherwise"
+      }
+    },
+    "Events": {
+      "GetServiceCapabilities": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "PullPoint supported, one synthetic motion topic, no persistent notification storage.",
+        "proof": "wire"
+      },
+      "GetEventProperties": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "PullPoint supported, one synthetic motion topic, no persistent notification storage.",
+        "proof": "wire"
+      },
+      "CreatePullPointSubscription": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Per-camera/subscription state; synthetic motion true/false, renewal, expiry, synchronization, cross-camera token rejection. No real camera input.",
+        "proof": "wire"
+      },
+      "PullMessages": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Per-camera/subscription state; synthetic motion true/false, renewal, expiry, synchronization, cross-camera token rejection. No real camera input.",
+        "proof": "wire"
+      },
+      "Renew": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Per-camera/subscription state; synthetic motion true/false, renewal, expiry, synchronization, cross-camera token rejection. No real camera input.",
+        "proof": "wire"
+      },
+      "Unsubscribe": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Per-camera/subscription state; synthetic motion true/false, renewal, expiry, synchronization, cross-camera token rejection. No real camera input.",
+        "proof": "wire"
+      },
+      "SetSynchronizationPoint": {
+        "disposition": "supported",
+        "available_when": "paired",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Per-camera/subscription state; synthetic motion true/false, renewal, expiry, synchronization, cross-camera token rejection. No real camera input.",
+        "proof": "wire"
+      },
+      "PushSubscriptions": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No push subscription, historical event storage, or configurable event scripting.",
+        "proof": "source-audit"
+      },
+      "EventReplay": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No push subscription, historical event storage, or configurable event scripting.",
+        "proof": "source-audit"
+      },
+      "ArbitraryEventInjection": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No push subscription, historical event storage, or configurable event scripting.",
+        "proof": "source-audit"
+      }
+    },
+    "Recording": {
+      "GetServiceCapabilities": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "One lab-replay token, source address/content/name/location/retention metadata; max recording jobs zero.",
+        "proof": "wire"
+      },
+      "GetRecordings": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "One lab-replay token, source address/content/name/location/retention metadata; max recording jobs zero.",
+        "proof": "wire"
+      },
+      "GetRecordingConfiguration": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "One lab-replay token, source address/content/name/location/retention metadata; max recording jobs zero.",
+        "proof": "wire"
+      },
+      "SetRecordingConfiguration": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Grouped archive is read-only, no managed jobs.",
+        "proof": "wire-fault"
+      },
+      "GetRecordingJobs": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Grouped archive is read-only, no managed jobs.",
+        "proof": "wire-fault"
+      },
+      "CreateRecording": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No dynamic recordings, tracks or managed jobs.",
+        "proof": "source-audit"
+      },
+      "DeleteRecording": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No dynamic recordings, tracks or managed jobs.",
+        "proof": "source-audit"
+      },
+      "CreateTrack": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No dynamic recordings, tracks or managed jobs.",
+        "proof": "source-audit"
+      },
+      "DeleteTrack": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No dynamic recordings, tracks or managed jobs.",
+        "proof": "source-audit"
+      },
+      "CreateRecordingJob": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No dynamic recordings, tracks or managed jobs.",
+        "proof": "source-audit"
+      },
+      "SetRecordingJobMode": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No dynamic recordings, tracks or managed jobs.",
+        "proof": "source-audit"
+      }
+    },
+    "RecordingSearch": {
+      "GetRecordingInformation": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Fixed earliest/latest/track/status; SDK filters UTC intervals locally and releases the search session.",
+        "proof": "wire"
+      },
+      "FindRecordings": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Fixed earliest/latest/track/status; SDK filters UTC intervals locally and releases the search session.",
+        "proof": "wire"
+      },
+      "GetRecordingSearchResults": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Fixed earliest/latest/track/status; SDK filters UTC intervals locally and releases the search session.",
+        "proof": "wire"
+      },
+      "EndSearch": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": false,
+        "can_write": true,
+        "write_then_read": true,
+        "fields": "Fixed earliest/latest/track/status; SDK filters UTC intervals locally and releases the search session.",
+        "proof": "wire"
+      },
+      "GetSearchState": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "State is Completed for a live fixed-catalog search token; ended token fails 400.",
+        "proof": "wire"
+      },
+      "FindEvents": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No event/metadata or image search.",
+        "proof": "source-audit"
+      },
+      "FindMetadata": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "No event/metadata or image search.",
+        "proof": "source-audit"
+      }
+    },
+    "Replay": {
+      "GetReplayUri": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Returns the exact distinct configured loopback archive RTSP URI; does not start a recording or prove timed replay.",
+        "proof": "wire"
+      },
+      "GetServiceCapabilities": {
+        "disposition": "supported",
+        "available_when": "explicit fixed archive",
+        "configurable": false,
+        "can_report": true,
+        "can_query": true,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "ReversePlayback=false.",
+        "proof": "wire"
+      },
+      "SetReplayConfiguration": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Full Profile G recording and archive playback semantics are outside this fixture and not verified.",
+        "proof": "source-audit"
+      },
+      "ReverseReplay": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Full Profile G recording and archive playback semantics are outside this fixture and not verified.",
+        "proof": "source-audit"
+      },
+      "SeekTimedArchive": {
+        "disposition": "unsupported",
+        "available_when": "never",
+        "configurable": false,
+        "can_report": false,
+        "can_query": false,
+        "can_write": false,
+        "write_then_read": false,
+        "fields": "Full Profile G recording and archive playback semantics are outside this fixture and not verified.",
+        "proof": "source-audit"
+      }
+    }
+  }
+}

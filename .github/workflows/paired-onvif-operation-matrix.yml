@@ -1,0 +1,26 @@
+name: Paired ONVIF synthetic operation matrix
+on:
+  push:
+    branches: ['test/onvif-operation-matrix']
+permissions:
+  contents: read
+jobs:
+  local-wire-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate the operation matrix and run the exact paired loopback test
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          curl -fSsL --max-time 30 https://codeload.github.com/lunasaw/Onvif-Proxy/tar.gz/b204db920407cbc37d19b6e90b53a1bb442e4821 -o "$temp/onvif.tar.gz"
+          bash scripts/build-onvif-pr4-local.sh --archive "$temp/onvif.tar.gz" "$temp/m2"
+          python3 -m json.tool docs/acceptance/onvif-operation-matrix.json >/dev/null
+          mvn -B -Dmaven.repo.local="$temp/m2" -Ponvif-paired-pr4 -Dtest=PairedOnvifOperationMatrixTest,PairedOnvifEngineTest test
