@@ -1,0 +1,75 @@
+name: Browser-owned isolated SIP 20K lifecycle
+on:
+  push:
+    branches: [ci/browser-sip-20k-isolated]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Formal or inexpensive four-shard pilot
+        required: true
+        default: formal
+        type: choice
+        options: [formal, pilot]
+permissions:
+  contents: read
+concurrency:
+  group: browser-sip-20k-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  browser-owns-lifecycle:
+    timeout-minutes: 48
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: device-simulator-browser-four-peer-ci
+      SIP_BROWSER_ARTIFACTS: ${{ runner.temp }}/browser-sip-evidence
+      SIP_BROWSER_20K: ${{ inputs.profile || 'formal' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned browser driver
+        run: |
+          npm install --no-save --no-package-lock playwright@1.62.1
+          npx playwright install --with-deps chromium
+      - name: Build and start four independent SIP peers and console
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$SIP_BROWSER_ARTIFACTS"
+          git rev-parse HEAD > "$SIP_BROWSER_ARTIFACTS/source-sha.txt"
+          sha256sum scripts/browser-20k.mjs >> "$SIP_BROWSER_ARTIFACTS/source-sha.txt"
+          docker compose build
+          docker compose up -d credentials
+          docker compose wait credentials
+          for i in 0 1 2 3; do
+            docker compose run --no-deps -d --name "browser-sip-peer-$i" peer io.github.lunasaw.devicesimulator.peer.SipLabPeer "$((15060+i))" "$((18081+i))" 34020000002000000001 /run/lab/key 15
+          done
+          docker compose run --no-deps -d --name browser-sip-console --env DS_GB_LAB_PORT= --env DS_GB_LAB_PORTS=15060,15061,15062,15063 simulator
+          for i in 18081 18082 18083 18084 18090; do
+            path=evidence; [ "$i" != 18090 ] || path=status
+            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 --max-time 2 "http://127.0.0.1:$i/api/$path" >/dev/null
+          done
+          docker compose images --format json > "$SIP_BROWSER_ARTIFACTS/compose-images.json"
+      - name: Browser owns both complete device cycles
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/browser-20k.mjs | tee "$SIP_BROWSER_ARTIFACTS/run.jsonl"
+      - name: Preserve public final counters and tear down ephemeral runner
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$SIP_BROWSER_ARTIFACTS"
+          for i in 0 1 2 3; do
+            curl -fsS --max-time 2 "http://127.0.0.1:$((18081+i))/api/evidence" > "$SIP_BROWSER_ARTIFACTS/final-peer-$i.json" || true
+          done
+          curl -fsS --max-time 2 http://127.0.0.1:18090/api/status > "$SIP_BROWSER_ARTIFACTS/final-console.json" || true
+          docker rm -f browser-sip-console browser-sip-peer-0 browser-sip-peer-1 browser-sip-peer-2 browser-sip-peer-3 || true
+          docker compose down -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-sip-${{ inputs.profile || 'formal' }}
+          path: ${{ runner.temp }}/browser-sip-evidence
+          retention-days: 14
