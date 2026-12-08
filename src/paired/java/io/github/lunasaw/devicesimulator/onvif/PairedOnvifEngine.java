@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.onvif;
 
+import com.sun.management.UnixOperatingSystemMXBean;
 import io.github.lunasaw.devicesimulator.core.ProtocolEngine;
 import io.github.lunasaw.onvif.client.Discovery;
 import io.github.lunasaw.onvif.client.OnvifClient;
@@ -7,6 +8,7 @@ import io.github.lunasaw.onvif.server.OnvifServer;
 import io.github.lunasaw.onvif.server.OnvifServerGroup;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -25,7 +27,10 @@ import java.util.function.Supplier;
 
 /** Opt-in, paired with the pinned upstream shared-transport candidate only. */
 public final class PairedOnvifEngine implements ProtocolEngine {
-    public static final int MAX_PAIRED_CAMERAS = 32;
+    public static final int MAX_PAIRED_CAMERAS = 1000;
+    private static final int MAX_WORKERS = 32;
+    private static final int MAX_QUEUED_PROBES = 256;
+    private static final int FD_RESERVE = 96;
     private static final String LOOPBACK = "127.0.0.1";
     private static final Duration DISCOVERY_TIMEOUT = Duration.ofMillis(250);
     public record Endpoint(URI soap, InetSocketAddress discovery) {}
@@ -57,18 +62,47 @@ public final class PairedOnvifEngine implements ProtocolEngine {
         this.sub = validateSource(sub);
         if (namespace == null || !namespace.matches("[A-Za-z0-9_.-]{1,80}"))
             throw new IllegalArgumentException("A unique stable ONVIF namespace is required");
-        if (capacity < 1 || capacity > MAX_PAIRED_CAMERAS)
-            throw new IllegalArgumentException("Paired simulator supports 1–" + MAX_PAIRED_CAMERAS + " ONVIF devices");
         this.namespace = namespace;
-        this.capacity = capacity;
-        int workers = Math.min(8, capacity);
+        this.capacity = validateCapacity(capacity);
+        int workers = workerCount(capacity);
+        checkFileDescriptorBudget(capacity, workers);
         group = new OnvifServerGroup(0, capacity, workers);
         probes = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(2 * capacity), task -> {
+            new ArrayBlockingQueue<>(Math.min(MAX_QUEUED_PROBES, 2 * capacity)), task -> {
                 var thread = new Thread(task, "paired-onvif-client-probe");
                 thread.setDaemon(true);
                 return thread;
             });
+    }
+
+    public int capacity() { return capacity; }
+
+    public static int validateCapacity(int value) {
+        if (value < 1 || value > MAX_PAIRED_CAMERAS)
+            throw new IllegalArgumentException("Paired simulator supports 1–" + MAX_PAIRED_CAMERAS + " ONVIF devices");
+        return value;
+    }
+
+    static int workerCount(int capacity) {
+        // Scale only the bounded shared lanes, not the number of device threads. Two
+        // coordinator windows may overlap (startup and health), with a 3-second deadline.
+        return Math.min(capacity, Math.min(MAX_WORKERS, Math.max(8, (capacity + 7) / 8)));
+    }
+
+    static long requiredFreeDescriptors(int capacity, int workers) {
+        // One UDP bind/device, both sides of shared SOAP connections, and process headroom.
+        return (long) capacity + 2L * workers + FD_RESERVE;
+    }
+
+    private static void checkFileDescriptorBudget(int capacity, int workers) {
+        if (ManagementFactory.getOperatingSystemMXBean() instanceof UnixOperatingSystemMXBean unix) {
+            long max = unix.getMaxFileDescriptorCount();
+            long used = unix.getOpenFileDescriptorCount();
+            long needed = requiredFreeDescriptors(capacity, workers);
+            if (max >= 0 && used >= 0 && max - used < needed)
+                throw new IllegalArgumentException("Insufficient free file descriptors for paired ONVIF capacity "
+                    + capacity + ": need " + needed + ", available " + (max - used));
+        }
     }
 
     @Override public CompletableFuture<Boolean> start(String deviceId) {
