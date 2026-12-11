@@ -1,2 +1,25 @@
 # device-simulator
-基于独立的 SIP Proxy 与 ONVIF Proxy 构建的设备模拟平台，支持任意数量的 ONVIF、GB28181 模拟设备注册，以及设备参数、状态和媒体数据的全量模拟上报。
+
+首个可运行版：一台 GB28181 模拟设备、一个通道、一条本地直播。对接固定的 IPv4 loopback SIP 上级，支持 REGISTER（包括 Digest）、心跳、Catalog，以及 SIP Play → ACK → H.264 PS/RTP → BYE。合成画面每次最多播放 20 秒，不读取录像、摄像头或用户媒体。
+
+## 构建与运行
+
+需要 Java 17+、Maven 3.9+，以及 PATH 中支持 lavfi 与 libx264 的 FFmpeg。构建：
+
+    mvn -B clean package
+
+将 JAR 与同级的 lib/ 目录一起分发。让隔离测试上级监听 127.0.0.1，例如 SIP UDP 15060、RTP UDP 13000；另选未占用的设备 RTP 源端口 13001：
+
+    java -jar target/device-simulator-0.1.0-SNAPSHOT.jar 34020000001320000001 15060 13000 13001
+
+该例通道 ID 为 34020000001310000001。默认 SIP 上级 ID 为 34020000002000000001，可用 DEVICE_SIMULATOR_SIP_SERVER_ID 指定测试 ID；如果测试上级需要 Digest，设置 DEVICE_SIMULATOR_SIP_PASSWORD_FILE 指向仅当前用户可读的本地密码文件。SIP 源地址由测试上级从 REGISTER/Contact 获取，不占用固定 SIP 客户端端口。
+
+SIP 上级从已注册设备查询 Catalog，再对通道点播并发送 ACK。支持单路 UDP SDP（s=Play、t=0 0、PT96 PS/90000、10 位 0 开头的直播 SSRC、recvonly）。预设接收地址及端口不可由 SDP 改写。BYE 停止发送并释放该路 RTP；Ctrl+C 或 SIGTERM 还会尝试 Expires:0 注销并释放本地 SIP/RTP。对端未应答时不宣称已注销。
+
+## 验收
+
+    mvn -B -P live-smoke clean verify
+
+验收测试通过实际 JAR 启动进程，用独立环回 SIP 对端验证 Digest、Catalog、ACK 前无媒体、ACK 后收到 PS/RTP 并通过 FFmpeg 解码、BYE 后 RTP 静默且端口可重绑。再打开新直播，验证 SIGTERM 主动注销并释放 SIP 和 RTP。需要 PATH 中的 FFmpeg 和 FFprobe；不接触现场，也不需要 Web 前端、ZLMediaKit 或 Docker。常规 mvn verify 只跑单测，不跑此集成验收。
+
+本版不提供录像回放、ONVIF、TCP、跨机测试、网页控制台、容器镜像、压测或生产部署。信令代码取自 PR #2；PS/RTP 对话与合成素材发送器沿用 3d6224fde5c5d35f2a9b869a7a587d0a700b3b15 中的测试基础并收敛为单路直播。原压测分支和回放实验不受影响。
