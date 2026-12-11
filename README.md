@@ -38,6 +38,11 @@ SIP 上级从已注册设备查询 Catalog，再对通道点播并发送 ACK。�
 
 「上报合成位置」使用 Sip-Proxy 的 MobilePosition Notify（SIP MESSAGE），固定测试坐标为经度 −140、纬度 0，不读真实位置。页面分别显示 SIP 应答码、无最终应答、本地错误；SIP 确认不表示上级已经落库。
 
+位置上报 `Time` 保持已有的无偏移量本地时间格式。用
+`DEVICE_SIMULATOR_POSITION_ZONE` 设置 SIP 上级所采用的站点时区，例如
+Mac Voglander 验收用 `Asia/Shanghai`，不能依赖 Docker 默认 UTC。
+未配置则用 JVM 本地时区；无效配置会在打开网页前退出。不影响原 CLI 模式。
+
 隔离 Linux Docker（使用支持 host networking 的独立测试机）：
 
     docker build -f Dockerfile.single-gb-web -t device-simulator-web:local .

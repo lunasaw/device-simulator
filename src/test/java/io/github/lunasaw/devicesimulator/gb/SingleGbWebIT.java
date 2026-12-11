@@ -26,6 +26,7 @@ final class SingleGbWebIT {
                     "34020000001320000001",Integer.toString(peer.getLocalPort()),
                     Integer.toString(receiver.getLocalPort()),Integer.toString(sourcePort)).inheritIO();
             builder.environment().keySet().removeIf(k -> k.startsWith("DEVICE_SIMULATOR_"));
+            builder.environment().put("DEVICE_SIMULATOR_POSITION_ZONE", "Asia/Shanghai");
             var process = builder.start();
             try {
                 var client = HttpClient.newHttpClient();
@@ -58,6 +59,12 @@ final class SingleGbWebIT {
                 assertTrue(xml.contains("<Notify>") && xml.contains("<CmdType>MobilePosition</CmdType>")
                         && xml.contains("<DeviceID>34020000001320000001</DeviceID>")
                         && xml.contains("<Longitude>-140.0</Longitude>") && xml.contains("<Latitude>0.0</Latitude>"),xml);
+                var time = java.util.regex.Pattern.compile("<Time>([^<]+)</Time>").matcher(xml);
+                assertTrue(time.find(), "MobilePosition is missing Time");
+                var reported = java.time.LocalDateTime.parse(time.group(1));
+                var siteNow = java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai"));
+                assertTrue(java.time.Duration.between(reported, siteNow).abs().getSeconds() < 8,
+                        () -> "MobilePosition time is not local to the configured station: " + reported);
                 reply(peer,event,msg,200);
                 assertAck(report.get(4,TimeUnit.SECONDS));
 

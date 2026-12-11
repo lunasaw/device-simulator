@@ -5,6 +5,8 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
@@ -13,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 final class SingleGbWeb implements AutoCloseable {
     private final GbEngine engine;
     private final String device;
+    private final Clock stationClock;
     private final HttpServer server;
     private final String authority;
     private final java.util.concurrent.ExecutorService handlers=Executors.newFixedThreadPool(3);
@@ -22,9 +25,10 @@ final class SingleGbWeb implements AutoCloseable {
     private volatile String notice="unregistered";
     private volatile boolean closing;
 
-    SingleGbWeb(GbEngine engine,String device,int port) throws IOException {
+    SingleGbWeb(GbEngine engine,String device,int port,Clock stationClock) throws IOException {
         this.engine=engine;
         this.device=device;
+        this.stationClock=Objects.requireNonNull(stationClock);
         this.authority="127.0.0.1:"+port;
         server=HttpServer.create(new InetSocketAddress("127.0.0.1",port),8);
         server.setExecutor(handlers);
@@ -101,7 +105,7 @@ final class SingleGbWeb implements AutoCloseable {
                         result=engine.manualUnregister(device).get(6,TimeUnit.SECONDS);
                         if (result.accepted()) notice="unregistered";
                     }
-                    case "/api/position" -> result=engine.reportSyntheticPosition(device).get(6,TimeUnit.SECONDS);
+                    case "/api/position" -> result=engine.reportSyntheticPosition(device,stationClock).get(6,TimeUnit.SECONDS);
                     default -> {
                         json(x,404,"{\"result\":\"not_found\"}");
                         return;

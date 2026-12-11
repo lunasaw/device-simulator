@@ -18,6 +18,9 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
 import java.util.HashMap;
@@ -62,6 +65,7 @@ public final class GbEngine implements ProtocolEngine {
     private static final String DEFAULT_SERVER_ID = "34020000002000000001";
     private static final int EXPIRES = 240;
     private static final int TRANSACTION_MS = 2300;
+    private static final DateTimeFormatter POSITION_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss");
     private final DatagramSocket socket;
     private final LabLiveDispatcher liveMedia;
     private final MessageFactory parser;
@@ -279,7 +283,11 @@ public final class GbEngine implements ProtocolEngine {
 
     boolean registered(String id) { return mediaDeviceOnline(id); }
 
-    CompletableFuture<Outcome> reportSyntheticPosition(String id) {
+    static String positionTime(Clock stationClock) {
+        return LocalDateTime.now(stationClock).format(POSITION_TIME);
+    }
+
+    CompletableFuture<Outcome> reportSyntheticPosition(String id, Clock stationClock) {
         var device=devices.get(id);
         if (device==null || !registered(id)) return outcome("not_registered");
         return device.exclusiveOutcome(() -> {
@@ -287,8 +295,7 @@ public final class GbEngine implements ProtocolEngine {
             try {
                 var notify=new io.github.lunasaw.gb28181.common.entity.notify.MobilePositionNotify(
                         "MobilePosition",String.valueOf(device.sn()),id);
-                notify.setTime(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).withNano(0)
-                        .format(java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss")));
+                notify.setTime(positionTime(stationClock));
                 notify.setLongitude(-140.0);
                 notify.setLatitude(0.0);
                 var writer=new java.io.StringWriter();
