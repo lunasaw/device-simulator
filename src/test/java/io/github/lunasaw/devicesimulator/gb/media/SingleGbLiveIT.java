@@ -39,11 +39,38 @@ final class SingleGbLiveIT {
     private static final long SSRC=10_000_001L;
 
     @Test void liveCliRegistersDecodesAndCleansUpOnByeAndSignal(@org.junit.jupiter.api.io.TempDir Path scratch) throws Exception {
+        verifyLive(scratch,false);
+    }
+
+    @Test void voglanderOfferDecodesAndReleasesRtp(@org.junit.jupiter.api.io.TempDir Path scratch) throws Exception {
+        verifyLive(scratch,true);
+    }
+
+    private static final long COMPAT_SSRC=123_456_789L;
+
+    @Test void streamProfileIsInertInCompatibilityMode() throws Exception {
+        var negotiator=new LabLiveNegotiation("34020000002000000001",15060,15061,
+                new RtpReceiverPolicy(31000,31063,true),16000);
+        var platform="34020000002000000001";
+        var raw=compatSdp(platform,31040);
+        var with=negotiator.negotiate(createInvite(platform,15060,15061,raw),DEVICE,"fixedTag01");
+        var without=negotiator.negotiate(createInvite(platform,15060,15061,
+                raw.replace("a=streamprofile:0\r\n","")),DEVICE,"fixedTag01");
+        assertEquals(with.destination(),without.destination());
+        assertEquals(with.payloadType(),without.payloadType());
+        assertEquals(with.ssrc(),without.ssrc());
+        assertEquals(with.leaseSeconds(),without.leaseSeconds());
+        assertArrayEquals(with.answer().getRawContent(),without.answer().getRawContent());
+    }
+
+    private static void verifyLive(Path scratch, boolean compat) throws Exception {
         var loopback=InetAddress.getByName(LOOPBACK);
         var parser=SipFactory.getInstance().createMessageFactory();
         try(var peer=new DatagramSocket(0,loopback);var rtp=new DatagramSocket(0,loopback)) {
             int senderPort;
             try(var spare=new DatagramSocket(0,loopback)) { senderPort=spare.getLocalPort(); }
+            int lower=rtp.getLocalPort()-1;
+            if(lower==peer.getLocalPort() || lower==senderPort) lower=rtp.getLocalPort();
             peer.setSoTimeout(3500);
             rtp.setReceiveBufferSize(512*1024);
             String password=UUID.randomUUID().toString();
@@ -51,7 +78,13 @@ final class SingleGbLiveIT {
             Files.writeString(secret,password);
             var command=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                     "-jar",System.getProperty("simulator.jar"),DEVICE,
-                    Integer.toString(peer.getLocalPort()),Integer.toString(rtp.getLocalPort()),Integer.toString(senderPort));
+                    Integer.toString(peer.getLocalPort()),Integer.toString(compat?lower:rtp.getLocalPort()),Integer.toString(senderPort));
+            command.environment().remove("DEVICE_SIMULATOR_VOGLANDER_COMPAT");
+            command.environment().remove("DEVICE_SIMULATOR_RTP_RECEIVER_MAX");
+            if (compat) {
+                command.environment().put("DEVICE_SIMULATOR_VOGLANDER_COMPAT","true");
+                command.environment().put("DEVICE_SIMULATOR_RTP_RECEIVER_MAX",Integer.toString(rtp.getLocalPort()));
+            }
             command.environment().remove("DEVICE_SIMULATOR_SIP_DEVICE_PASSWORDS_FILE");
             command.environment().put("DEVICE_SIMULATOR_SIP_PASSWORD_FILE",secret.toString());
             command.environment().put("DEVICE_SIMULATOR_SIP_SERVER_ID","34020000002000000001");
@@ -78,7 +111,30 @@ final class SingleGbLiveIT {
                 send(peer,deviceSocket,SipRequestUtils.createResponse(200,catalogReply).toString());
 
 
-                var invite=invite(platform,peer.getLocalPort(),devicePort,rtp.getLocalPort());
+                var compatOffer=compatSdp(platform,rtp.getLocalPort());
+                var rejectedOffers=new java.util.ArrayList<String>();
+                if(!compat) rejectedOffers.add(compatOffer);
+                else {
+                    rejectedOffers.add(compatSdp(platform,rtp.getLocalPort()+1));
+                    rejectedOffers.add(compatOffer.replace("96 PS/90000","96 H265/90000"));
+                    rejectedOffers.add(compatOffer.replace("97 H264/90000","97 PS/90000"));
+                    rejectedOffers.add(compatOffer.replace("m=video "+rtp.getLocalPort()+" RTP/AVP 96 97",
+                            "m=video "+rtp.getLocalPort()+" RTP/AVP 97"));
+                    for(String wrong: java.util.List.of("34020000001310000002:0","34020000001310099999:0",
+                            "http://127.0.0.1/","",CHANNEL+":1",CHANNEL+":0\r\nu="+CHANNEL+":0"))
+                        rejectedOffers.add(compatOffer.replace("u="+CHANNEL+":0","u="+wrong));
+                    for(String wrong: java.util.List.of("streamprofile","streamprofile:1","streamprofile:0\r\na=streamprofile:0"))
+                        rejectedOffers.add(compatOffer.replace("streamprofile:0",wrong));
+                    rejectedOffers.add(compatOffer.replace("a=streamprofile:0\r\n","")
+                            .replace("t=0 0\r\n","t=0 0\r\na=streamprofile:0\r\n"));
+                    for(String wrong: java.util.List.of("0000000000","4294967296","12345678","12345678901","12345678x",
+                            COMPAT_SSRC+"\r\ny="+COMPAT_SSRC))
+                        rejectedOffers.add(compatOffer.replace("y="+COMPAT_SSRC,"y="+wrong));
+                }
+                for(String rejected:rejectedOffers)
+                    assertRejected(peer,deviceSocket,createInvite(platform,peer.getLocalPort(),devicePort,rejected),parser);
+                var invite=compat?createInvite(platform,peer.getLocalPort(),devicePort,compatOffer)
+                        :invite(platform,peer.getLocalPort(),devicePort,rtp.getLocalPort());
                 send(peer,deviceSocket,invite.toString());
                 var trying=parser.createResponse(wire(receive(peer,16384)));
                 assertEquals(100,trying.getStatusCode());
@@ -86,6 +142,11 @@ final class SingleGbLiveIT {
                 assertEquals(200,answer.getStatusCode());
                 var answerSdp=new String(answer.getRawContent(),StandardCharsets.US_ASCII);
                 assertTrue(answerSdp.contains("s=Play\r\n") && answerSdp.contains("t=0 0\r\n") && answerSdp.contains("PS/90000"),answerSdp);
+                if(compat) {
+                    assertTrue(answerSdp.contains("y="+COMPAT_SSRC+"\r\n"),answerSdp);
+                    assertFalse(answerSdp.contains("streamprofile"));
+                    assertFalse(answerSdp.contains("97 H264"));
+                }
                 String tag=((ToHeader)answer.getHeader(ToHeader.NAME)).getTag();
                 long seq=((CSeqHeader)invite.getHeader(CSeqHeader.NAME)).getSeqNumber();
                 rtp.setSoTimeout(160);
@@ -109,7 +170,7 @@ final class SingleGbLiveIT {
                     if(previous>=0) assertEquals((previous+1)&0xffff,current);
                     previous=current;
                     long timestamp=Integer.toUnsignedLong(data.getInt());
-                    assertEquals(SSRC,Integer.toUnsignedLong(data.getInt()));
+                    assertEquals(compat?COMPAT_SSRC:SSRC,Integer.toUnsignedLong(data.getInt()));
                     if(firstTime<0) firstTime=timestamp;
                     if(lastTime>=0 && timestamp!=lastTime) {
                         pending.writeTo(capture); pending.reset();
@@ -154,14 +215,25 @@ final class SingleGbLiveIT {
                 System.out.printf("GB live localhost: RTP=%d PS=%d decoded=%d H.264 160x90; BYE released socket%n",
                         packets,ps.length,frames.size());
 
-                var second=invite(platform,peer.getLocalPort(),devicePort,rtp.getLocalPort());
+                var second=compat?createInvite(platform,peer.getLocalPort(),devicePort,
+                        compatOffer.replace("a=streamprofile:0\r\n","").replace("m=video "+rtp.getLocalPort()+" RTP/AVP 96 97",
+                        "m=video "+rtp.getLocalPort()+" RTP/AVP 97 98").replace("96 PS/90000","98 PS/90000"))
+                        :invite(platform,peer.getLocalPort(),devicePort,rtp.getLocalPort());
                 send(peer,deviceSocket,second.toString());
                 assertEquals(100,parser.createResponse(wire(receive(peer,16384))).getStatusCode());
                 var secondAnswer=parser.createResponse(wire(receive(peer,16384)));
                 assertEquals(200,secondAnswer.getStatusCode());
                 send(peer,deviceSocket,control(second,"ACK",((CSeqHeader)second.getHeader(CSeqHeader.NAME)).getSeqNumber(),((ToHeader)secondAnswer.getHeader(ToHeader.NAME)).getTag()).toString());
                 rtp.setSoTimeout(1400);
-                assertEquals(senderPort,receive(rtp,1500).getPort());
+                var secondPacket=receive(rtp,1500);
+                assertEquals(senderPort,secondPacket.getPort());
+                if(compat) {
+                    String secondSdp=new String(secondAnswer.getRawContent(),StandardCharsets.US_ASCII);
+                    assertTrue(secondSdp.contains("98 PS/90000") && !secondSdp.contains("97 H264"));
+                    var header=ByteBuffer.wrap(secondPacket.getData(),0,secondPacket.getLength());
+                    assertEquals(98,header.get(1)&0x7f);
+                    assertEquals(COMPAT_SSRC,Integer.toUnsignedLong(header.getInt(8)));
+                }
                 simulator.destroy();
                 register(peer,receive(peer,16384),password,0);
                 assertTrue(simulator.waitFor(8,TimeUnit.SECONDS));
@@ -211,8 +283,24 @@ final class SingleGbLiveIT {
         return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(text.getBytes(StandardCharsets.US_ASCII)));
     }
 
+    private static String compatSdp(String platform,int media) {
+        return "v=0\r\no="+platform+" 0 0 IN IP4 "+LOOPBACK+"\r\ns=Play\r\nu="+CHANNEL+":0\r\nc=IN IP4 "+LOOPBACK
+                +"\r\nt=0 0\r\nm=video "+media+" RTP/AVP 96 97\r\na=recvonly\r\na=rtpmap:96 PS/90000\r\na=rtpmap:97 H264/90000\r\ny="
+                +COMPAT_SSRC+"\r\na=streamprofile:0\r\n";
+    }
+
+    private static void assertRejected(DatagramSocket peer, java.net.SocketAddress target, Request req,
+                                       javax.sip.message.MessageFactory parser) throws Exception {
+        send(peer,target,req.toString());
+        assertEquals(488,parser.createResponse(wire(receive(peer,16384))).getStatusCode());
+    }
+
     private static Request invite(String platform,int peer,int local,int media) throws Exception {
         String sdp="v=0\r\no="+platform+" 0 0 IN IP4 "+LOOPBACK+"\r\ns=Play\r\nc=IN IP4 "+LOOPBACK+"\r\nt=0 0\r\nm=video "+media+" RTP/AVP 96\r\na=recvonly\r\na=rtpmap:96 PS/90000\r\ny="+String.format(java.util.Locale.ROOT,"%010d",SSRC)+"\r\n";
+        return createInvite(platform,peer,local,sdp);
+    }
+
+    private static Request createInvite(String platform,int peer,int local,String sdp) throws Exception {
         var req=SipRequestBuilderFactory.createInviteRequest(FromDevice.getInstance(platform,LOOPBACK,peer),
                 ToDevice.getInstance(CHANNEL,LOOPBACK,local),sdp,CHANNEL+":"+SSRC+","+platform+":0",
                 UUID.randomUUID()+"@localhost");

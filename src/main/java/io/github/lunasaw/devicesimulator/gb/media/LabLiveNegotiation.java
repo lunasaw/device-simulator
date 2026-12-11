@@ -43,18 +43,18 @@ public final class LabLiveNegotiation {
     private final String platform;
     private final int peerSipPort;
     private final int deviceSipPort;
-    private final int peerRtpPort;
+    private final RtpReceiverPolicy receiver;
     private final int deviceRtpPort;
 
-    public LabLiveNegotiation(String platform, int peerSipPort, int deviceSipPort, int peerRtpPort, int deviceRtpPort) {
+    public LabLiveNegotiation(String platform, int peerSipPort, int deviceSipPort, RtpReceiverPolicy receiver, int deviceRtpPort) {
         if (platform == null || !platform.matches("[0-9]{20}")) throw rejected();
-        var ports = List.of(peerSipPort,deviceSipPort,peerRtpPort,deviceRtpPort);
+        var ports = List.of(peerSipPort,deviceSipPort,deviceRtpPort);
         if (new HashSet<>(ports).size()!=ports.size() || ports.stream().anyMatch(p->p<1024 || p>65535))
             throw rejected();
         this.platform=platform;
         this.peerSipPort=peerSipPort;
         this.deviceSipPort=deviceSipPort;
-        this.peerRtpPort=peerRtpPort;
+        this.receiver=receiver.excluding(peerSipPort,deviceSipPort,deviceRtpPort);
         this.deviceRtpPort=deviceRtpPort;
     }
 
@@ -69,7 +69,13 @@ public final class LabLiveNegotiation {
         String raw=body(request);
 
         var wireSsrc=raw.lines().map(String::strip).filter(line->line.startsWith("y=")).toList();
-        if(wireSsrc.size()!=1 || !wireSsrc.get(0).matches("y=0[0-9]{9}")) throw rejected();
+        if(wireSsrc.size()!=1 || (!wireSsrc.get(0).matches("y=0[0-9]{9}")
+                && !(receiver.compatible() && wireSsrc.get(0).matches("y=[1-9][0-9]{8}")))) throw rejected();
+        String offeredSsrc=wireSsrc.get(0).substring(2);
+        long ssrc=Long.parseLong(offeredSsrc);
+        if(ssrc<1 || ssrc>0xffff_ffffL) throw rejected();
+        String parserSsrc=offeredSsrc.length()==9?"0"+offeredSsrc:offeredSsrc;
+        if(receiver.compatible()) raw=normalizeCompatibility(raw,channel,parserSsrc);
         var connections=raw.lines().map(String::strip).filter(line->line.startsWith("c=")).toList();
         if(connections.isEmpty() || connections.size()>2 || connections.stream().anyMatch(
                 line->!"c=IN IP4 127.0.0.1".equals(line))) throw rejected();
@@ -77,10 +83,8 @@ public final class LabLiveNegotiation {
         try {
             var offer=PARSER.parse(raw,StandardCharsets.US_ASCII);
             if(offer.getSessionType()!=InviteSessionNameEnum.PLAY || offer.getTransport()!=TransportEnum.UDP
-                    || !LOOPBACK.equals(offer.getAddress()) || !Integer.valueOf(peerRtpPort).equals(offer.getPort())
-                    || offer.getSsrc()==null || !wireSsrc.get(0).substring(2).equals(offer.getSsrc())) throw rejected();
-            long ssrc=Long.parseLong(offer.getSsrc());
-            if(ssrc==0) throw rejected();
+                    || !LOOPBACK.equals(offer.getAddress()) || offer.getPort()==null || !receiver.allows(offer.getPort())
+                    || !parserSsrc.equals(offer.getSsrc())) throw rejected();
             var base=offer.getBaseSdb();
             if(base.getURI()!=null || !fixedConnection(base.getConnection()) || base.getKey()!=null || !noAttrs(base.getAttributes(false)))
                 throw rejected();
@@ -89,9 +93,14 @@ public final class LabLiveNegotiation {
             if(mediaList==null || mediaList.size()!=1 || !(mediaList.get(0) instanceof MediaDescription media)
                     || !"video".equals(media.getMedia().getMediaType()) || !"RTP/AVP".equals(media.getMedia().getProtocol())
                     || media.getMedia().getPortCount()>1 || media.getKey()!=null
-                    || !List.of(Integer.toString(PS_PAYLOAD)).equals(media.getMedia().getMediaFormats(false))
                     || (media.getConnection()!=null && !fixedConnection(media.getConnection()))) throw rejected();
-            validateMediaAttributes(media);
+            int payload;
+            if(receiver.compatible()) payload=compatibilityPayload(media);
+            else {
+                if(!List.of(Integer.toString(PS_PAYLOAD)).equals(media.getMedia().getMediaFormats(false))) throw rejected();
+                validateMediaAttributes(media);
+                payload=PS_PAYLOAD;
+            }
 
             var times=base.getTimeDescriptions(false);
             if(times==null || times.size()!=1 || !(times.get(0) instanceof TimeDescription value)
@@ -99,13 +108,13 @@ public final class LabLiveNegotiation {
                 throw rejected();
             if(time.getStartTime()!=0 || time.getStopTime()!=0) throw rejected();
 
-            String sdp=answerSdp(channel,offer.getSsrc());
+            String sdp=answerSdp(channel,offeredSsrc,payload);
             var response=SipRequestUtils.createResponse(Response.OK,request);
             ((ToHeader)response.getHeader(ToHeader.NAME)).setTag(localDialogTag);
             response.addHeader(SipRequestUtils.createContactHeader(channel,LOOPBACK+":"+deviceSipPort));
             response.setContent(sdp,SipRequestUtils.createContentTypeHeader("application","sdp"));
             // Destination is reconstructed from the preconfigured port; never propagated from SDP text.
-            return new OfferAnswer(response,new InetSocketAddress(LOOPBACK,peerRtpPort),PS_PAYLOAD,ssrc,LocalPsFixtureProvider.FIXTURE_SECONDS);
+            return new OfferAnswer(response,new InetSocketAddress(LOOPBACK,offer.getPort()),payload,ssrc,LocalPsFixtureProvider.FIXTURE_SECONDS);
         } catch (SdpException | java.text.ParseException e) {
             throw rejected();
         }
@@ -161,7 +170,61 @@ public final class LabLiveNegotiation {
         if(!seen.equals(Set.of("recvonly","rtpmap"))) throw rejected();
     }
 
-    private String answerSdp(String channel,String ssrc) throws SdpException {
+    private static String normalizeCompatibility(String raw,String channel,String parserSsrc) {
+        boolean inMedia=false, uri=false, profile=false;
+        var normalized=new StringBuilder();
+        for(String original:raw.lines().toList()) {
+            String line=original.strip();
+            if(line.startsWith("m=")) inMedia=true;
+            if(line.startsWith("u=")) {
+                if(uri || inMedia || !line.equals("u="+channel+":0")) throw rejected();
+                uri=true;
+            } else if(line.equals("a=streamprofile") || line.startsWith("a=streamprofile:")) {
+                if(profile || !inMedia || !line.equals("a=streamprofile:0")) throw rejected();
+                profile=true;
+            } else {
+                normalized.append(line.startsWith("y=")?"y="+parserSsrc:original).append("\r\n");
+            }
+        }
+        return normalized.toString();
+    }
+
+    private static int compatibilityPayload(MediaDescription media) throws SdpException {
+        var formats=media.getMedia().getMediaFormats(false);
+        if(formats==null || formats.isEmpty() || formats.size()>32) throw rejected();
+        Set<Integer> offered=new HashSet<>(), mapped=new HashSet<>();
+        for(Object format:formats) {
+            String id=String.valueOf(format);
+            if(!id.matches("0|[1-9][0-9]{0,2}")) throw rejected();
+            int type=Integer.parseInt(id);
+            if(type>127 || !offered.add(type)) throw rejected();
+        }
+        var attrs=media.getAttributes(false);
+        if(attrs==null) throw rejected();
+        boolean recvOnly=false;
+        int ps=-1;
+        for(Object element:attrs) {
+            if(!(element instanceof Attribute attribute)) throw rejected();
+            if("recvonly".equals(attribute.getName())) {
+                if(recvOnly || attribute.hasValue()) throw rejected();
+                recvOnly=true;
+            } else if("rtpmap".equals(attribute.getName()) && attribute.hasValue()) {
+                String value=attribute.getValue();
+                if(value==null || !value.matches("(0|[1-9][0-9]{0,2}) [A-Za-z0-9._-]+/[0-9]{1,6}(/[0-9]{1,2})?")) throw rejected();
+                int gap=value.indexOf(' ');
+                int type=Integer.parseInt(value.substring(0,gap));
+                if(!offered.contains(type) || !mapped.add(type)) throw rejected();
+                if(value.substring(gap+1).equalsIgnoreCase("PS/90000")) {
+                    if(ps!=-1 || type<96) throw rejected();
+                    ps=type;
+                }
+            } else throw rejected();
+        }
+        if(!recvOnly || ps==-1) throw rejected();
+        return ps;
+    }
+
+    private String answerSdp(String channel,String ssrc,int payload) throws SdpException {
         var factory=SdpFactory.getInstance();
         // The convenience factory resolves the OS hostname before assigning its default origin.
         // This isolated loopback answer already has an explicit origin and must never depend on DNS.
@@ -174,9 +237,9 @@ public final class LabLiveNegotiation {
         time.setStartTime(0);
         time.setStopTime(0);
         answer.setTimeDescriptions(new Vector<>(List.of(factory.createTimeDescription(time))));
-        var media=factory.createMediaDescription("video",deviceRtpPort,1,"RTP/AVP",new int[]{PS_PAYLOAD});
+        var media=factory.createMediaDescription("video",deviceRtpPort,1,"RTP/AVP",new int[]{payload});
         media.setAttribute("sendonly",null);
-        media.setAttribute("rtpmap","96 PS/90000");
+        media.setAttribute("rtpmap",payload+" PS/90000");
         answer.setMediaDescriptions(new Vector<>(List.of(media)));
         // JAIN-SDP encodes RFC fields; GB's validated y= extension is not in its writer.
         return answer+"y="+ssrc+"\r\n";
