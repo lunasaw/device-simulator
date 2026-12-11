@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Opt-in, single-lease synthetic H.264/MPEG-2 PS sender for the local live lab.
  * The codec receives one hardcoded lavfi input; no URL, media path or network
- * destination can be supplied by SIP. The sender binds and connects a fixed IPv4
+ * destination can be supplied by SIP. The sender binds within the designated IPv4
  * loopback port pair before issuing the lease. Nothing is transmitted until ACK.
  */
 public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeaseProvider,AutoCloseable {
@@ -30,7 +30,8 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
     private static final int VOB_PACK_BYTES=2048;
     private static final int RTP_PAYLOAD_BYTES=1200, RTP_HEADER_BYTES=12;
     private static final int PS_PAYLOAD_TYPE=96;
-    private final InetSocketAddress source,destination;
+    private final InetSocketAddress source;
+    private final RtpReceiverPolicy receiver;
     private final Profile fixture;
     static final class Profile {
         private final List<Pack> packs;
@@ -41,25 +42,16 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
     private final AtomicReference<Lease> current=new AtomicReference<>();
     private final AtomicBoolean closed=new AtomicBoolean();
 
-    public static LocalPsFixtureProvider prepare(int receiverPort,int sourcePort) throws IOException,InterruptedException {
-        validatePorts(receiverPort,sourcePort);
-        return preparePorts(receiverPort,sourcePort,new Profile(parsePacks(encodeFixture(),FIXTURE_SECONDS),FIXTURE_SECONDS));
-    }
-
-    private static void validatePorts(int receiverPort,int sourcePort) {
-        if(receiverPort<1024 || receiverPort>65535 || sourcePort<1024 || sourcePort>65535 || sourcePort==receiverPort)
-            throw new IllegalArgumentException("Invalid fixed loopback RTP port pair");
-    }
-
-    private static LocalPsFixtureProvider preparePorts(int receiverPort,int sourcePort,Profile fixture) throws IOException {
-        validatePorts(receiverPort,sourcePort);
+    public static LocalPsFixtureProvider prepare(RtpReceiverPolicy receiver,int sourcePort) throws IOException,InterruptedException {
+        if(sourcePort<1024 || sourcePort>65535) throw new IllegalArgumentException("Invalid local RTP port");
+        receiver.excluding(sourcePort);
         var loopback=InetAddress.getByAddress(new byte[]{127,0,0,1});
-        return new LocalPsFixtureProvider(new InetSocketAddress(loopback,sourcePort),
-                new InetSocketAddress(loopback,receiverPort),fixture);
+        return new LocalPsFixtureProvider(new InetSocketAddress(loopback,sourcePort),receiver,
+                new Profile(parsePacks(encodeFixture(),FIXTURE_SECONDS),FIXTURE_SECONDS));
     }
 
-    private LocalPsFixtureProvider(InetSocketAddress source,InetSocketAddress destination,Profile fixture) {
-        this.source=source; this.destination=destination; this.fixture=fixture;
+    private LocalPsFixtureProvider(InetSocketAddress source,RtpReceiverPolicy receiver,Profile fixture) {
+        this.source=source; this.receiver=receiver; this.fixture=fixture;
         sender=new ScheduledThreadPoolExecutor(1,task->{
             var thread=new Thread(task,"gb-local-ps-fixture");
             thread.setDaemon(true); return thread;
@@ -68,16 +60,18 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
     }
 
     @Override public CompletableFuture<LabLiveDispatcher.MediaLease> reserve(LabLiveDispatcher.FixtureSpec spec) {
-        if(closed.get() || spec==null || !destination.equals(spec.destination()) || source.getPort()!=spec.localRtpPort()
-                || spec.payloadType()!=PS_PAYLOAD_TYPE || spec.leaseSeconds()!=fixture.seconds
+        if(closed.get() || spec==null || spec.destination()==null
+                || !source.getAddress().equals(spec.destination().getAddress()) || !receiver.allows(spec.destination().getPort())
+                || source.getPort()!=spec.localRtpPort() || spec.payloadType()<96 || spec.payloadType()>127
+                || (!receiver.compatible() && spec.payloadType()!=PS_PAYLOAD_TYPE) || spec.leaseSeconds()!=fixture.seconds
                 || spec.channelId()==null || !spec.channelId().matches("[0-9]{10}131[0-9]{7}")
-                || spec.ssrc()<1L || spec.ssrc()>999_999_999L || current.get()!=null)
+                || spec.ssrc()<1L || spec.ssrc()>0xffff_ffffL || current.get()!=null)
             return CompletableFuture.failedFuture(new IllegalArgumentException("Not the designated local synthetic PS fixture"));
         DatagramSocket socket=null;
         try {
             socket=new DatagramSocket(source);
-            socket.connect(destination);
-            var lease=new Lease(socket,(int)spec.ssrc());
+            socket.connect(spec.destination());
+            var lease=new Lease(socket,(int)spec.ssrc(),spec.payloadType());
             if(!current.compareAndSet(null,lease) || closed.get()) {
                 lease.release();
                 return CompletableFuture.failedFuture(new IllegalStateException("Local PS sender is unavailable"));
@@ -179,13 +173,13 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
 
     private final class Lease implements LabLiveDispatcher.MediaLease {
         private final DatagramSocket socket;
-        private final int ssrc, initialTimestamp=ThreadLocalRandom.current().nextInt();
+        private final int ssrc,payloadType, initialTimestamp=ThreadLocalRandom.current().nextInt();
         private int sequence=ThreadLocalRandom.current().nextInt(65536);
         private boolean started,released;
         private long startNs;
         private ScheduledFuture<?> task;
 
-        Lease(DatagramSocket socket,int ssrc) { this.socket=socket; this.ssrc=ssrc; }
+        Lease(DatagramSocket socket,int ssrc,int payloadType) { this.socket=socket; this.ssrc=ssrc; this.payloadType=payloadType; }
 
         @Override public synchronized CompletableFuture<Void> start() {
             if(released || closed.get()) return CompletableFuture.failedFuture(new IllegalStateException("Media lease is closed"));
@@ -212,7 +206,7 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
                 for(int at=0;at<pack.bytes().length;at+=RTP_PAYLOAD_BYTES) {
                     int len=Math.min(RTP_PAYLOAD_BYTES,pack.bytes().length-at);
                     var packet=ByteBuffer.allocate(RTP_HEADER_BYTES+len);
-                    packet.put((byte)0x80).put((byte)PS_PAYLOAD_TYPE).putShort((short)sequence++)
+                    packet.put((byte)0x80).put((byte)payloadType).putShort((short)sequence++)
                             .putInt(timestamp).putInt(ssrc).put(pack.bytes(),at,len);
                     socket.send(new DatagramPacket(packet.array(),packet.capacity()));
                 }

@@ -2,7 +2,7 @@ package io.github.lunasaw.devicesimulator.gb;
 
 import io.github.lunasaw.devicesimulator.gb.media.LabLiveDispatcher;
 import io.github.lunasaw.devicesimulator.gb.media.LocalPsFixtureProvider;
-import java.util.HashSet;
+import io.github.lunasaw.devicesimulator.gb.media.RtpReceiverPolicy;
 import java.util.concurrent.TimeUnit;
 
 /** One lab device, one channel, and one fixed loopback SIP/RTP peer. */
@@ -13,16 +13,25 @@ public final class SingleGbMain {
 
     private SingleGbMain() {}
 
-    record Options(String deviceId, int sipPort, int receiverPort, int sourcePort) {
-        static Options parse(String[] args) {
+    record Options(String deviceId, int sipPort, RtpReceiverPolicy receiver, int sourcePort) {
+        Options(String deviceId, int sipPort, int receiverPort, int sourcePort) {
+            this(deviceId,sipPort,new RtpReceiverPolicy(receiverPort,receiverPort,false),sourcePort);
+        }
+
+        static Options parse(String[] args) { return parse(args,null,null); }
+
+        static Options parse(String[] args, String mode, String receiverMax) {
             if (args.length != 4 || !args[0].matches("[0-9]{10}132[0-9]{7}")) {
                 throw new IllegalArgumentException("Supply one 20-digit lab device ID of type 132");
             }
             int sip = port(args[1]), receiver = port(args[2]), source = port(args[3]);
-            if (new HashSet<>(java.util.List.of(sip, receiver, source)).size() != 3) {
-                throw new IllegalArgumentException("SIP, RTP receiver, and RTP sender ports must be distinct");
-            }
-            return new Options(args[0], sip, receiver, source);
+            if(sip==source) throw new IllegalArgumentException("SIP and RTP sender ports must be distinct");
+            if(mode!=null && !"true".equals(mode) && !"false".equals(mode))
+                throw new IllegalArgumentException("Compatibility switch must be true or false");
+            boolean compat="true".equals(mode);
+            if(compat!=(receiverMax!=null)) throw new IllegalArgumentException("RTP receiver maximum requires enabled compatibility (and vice versa)");
+            var policy=new RtpReceiverPolicy(receiver,compat?port(receiverMax):receiver,compat).excluding(sip,source);
+            return new Options(args[0],sip,policy,source);
         }
 
         private static int port(String value) {
@@ -40,7 +49,8 @@ public final class SingleGbMain {
         }
         Options options;
         try {
-            options = Options.parse(args);
+            options = Options.parse(args,System.getenv("DEVICE_SIMULATOR_VOGLANDER_COMPAT"),
+                    System.getenv("DEVICE_SIMULATOR_RTP_RECEIVER_MAX"));
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             System.err.println(USAGE);
@@ -48,9 +58,9 @@ public final class SingleGbMain {
             return;
         }
 
-        try (var fixture = LocalPsFixtureProvider.prepare(options.receiverPort(), options.sourcePort());
+        try (var fixture = LocalPsFixtureProvider.prepare(options.receiver(), options.sourcePort());
              var engine = new GbEngine(LOOPBACK, options.sipPort(),
-                     new LabLiveDispatcher.Configuration(options.receiverPort(), options.sourcePort(), fixture))) {
+                     new LabLiveDispatcher.Configuration(options.receiver(), options.sourcePort(), fixture))) {
             var stop = new Stop(engine, options.deviceId());
             var hook = new Thread(stop::run, "gb-single-shutdown");
             Runtime.getRuntime().addShutdownHook(hook);

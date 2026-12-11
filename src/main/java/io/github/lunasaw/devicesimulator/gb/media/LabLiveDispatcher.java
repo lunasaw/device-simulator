@@ -43,18 +43,16 @@ public final class LabLiveDispatcher implements AutoCloseable {
 
     /** Deployment-only injection. RTP ports are pinned before any SIP request is seen. */
     public static final class Configuration {
-        private final int peerRtpPort,localRtpPort;
+        private final RtpReceiverPolicy receiver;
+        private final int localRtpPort;
         private final MediaLeaseProvider provider;
 
-        public Configuration(int peerRtpPort,int localRtpPort,MediaLeaseProvider provider) {
+        public Configuration(RtpReceiverPolicy receiver,int localRtpPort,MediaLeaseProvider provider) {
             this.provider=Objects.requireNonNull(provider);
-            if(peerRtpPort<1024 || peerRtpPort>65535 || localRtpPort<1024 || localRtpPort>65535
-                    || peerRtpPort==localRtpPort) throw new IllegalArgumentException("Invalid fixed RTP ports");
-            this.peerRtpPort=peerRtpPort;
+            if(localRtpPort<1024 || localRtpPort>65535) throw new IllegalArgumentException("Invalid local RTP port");
+            this.receiver=Objects.requireNonNull(receiver).excluding(localRtpPort);
             this.localRtpPort=localRtpPort;
         }
-
-        public int peerRtpPort() { return peerRtpPort; }
         public int localRtpPort() { return localRtpPort; }
         public MediaLeaseProvider provider() { return provider; }
     }
@@ -83,7 +81,7 @@ public final class LabLiveDispatcher implements AutoCloseable {
     LabLiveDispatcher(String platform,int peerSipPort,int localSipPort,Configuration config,
             Predicate<String> isOnline,Consumer<Response> reply,Duration handshakeLimit) {
         this.config=Objects.requireNonNull(config);
-        this.negotiation=new LabLiveNegotiation(platform,peerSipPort,localSipPort,config.peerRtpPort,config.localRtpPort);
+        this.negotiation=new LabLiveNegotiation(platform,peerSipPort,localSipPort,config.receiver,config.localRtpPort);
         this.platform=platform;
         this.peerSipPort=peerSipPort;
         this.localSipPort=localSipPort;

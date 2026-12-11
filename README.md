@@ -16,6 +16,10 @@
 
 SIP 上级从已注册设备查询 Catalog，再对通道点播并发送 ACK。支持单路 UDP SDP（s=Play、t=0 0、PT96 PS/90000、10 位 0 开头的直播 SSRC、recvonly）。预设接收地址及端口不可由 SDP 改写。BYE 停止发送并释放该路 RTP；Ctrl+C 或 SIGTERM 还会尝试 Expires:0 注销并释放本地 SIP/RTP。对端未应答时不宣称已注销。
 
+## 可选：Voglander 单台隔离联调
+
+默认仍为固定接收端口，只接受首版的单一 PS offer。若隔离 Voglander 的 SIP 发送与注册端口已统一，可将 `DEVICE_SIMULATOR_VOGLANDER_COMPAT=true` 和 `DEVICE_SIMULATOR_RTP_RECEIVER_MAX` 一起设置。第三个位置参数此时是获准的 RTP 接收端口下界；上界包含在范围内。最多允许 64 个连续的非特权端口，且不能与 SIP 或模拟器本地 RTP 端口相交。仍只向已配置的 IPv4 loopback 对端发送，媒体只选择 PS，不访问 SDP 的 u=，不增加现场或跨主机支持。
+
 ## 验收
 
     mvn -B -P live-smoke clean verify
