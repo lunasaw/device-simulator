@@ -44,11 +44,18 @@ public final class SingleGbMain {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && "--help".equals(args[0])) {
-            System.out.println(USAGE);
+            System.out.println(USAGE+"\nWeb mode: insert --web HTTP_PORT before DEVICE_ID");
             return;
         }
+        int webPort=0;
+        boolean webMode=args.length>0 && "--web".equals(args[0]);
         Options options;
         try {
+            if (webMode) {
+                if (args.length!=6) throw new IllegalArgumentException("Web mode requires --web HTTP_PORT before the four device arguments");
+                webPort=Options.port(args[1]);
+                args=java.util.Arrays.copyOfRange(args,2,args.length);
+            }
             options = Options.parse(args,System.getenv("DEVICE_SIMULATOR_VOGLANDER_COMPAT"),
                     System.getenv("DEVICE_SIMULATOR_RTP_RECEIVER_MAX"));
         } catch (IllegalArgumentException e) {
@@ -61,6 +68,18 @@ public final class SingleGbMain {
         try (var fixture = LocalPsFixtureProvider.prepare(options.receiver(), options.sourcePort());
              var engine = new GbEngine(LOOPBACK, options.sipPort(),
                      new LabLiveDispatcher.Configuration(options.receiver(), options.sourcePort(), fixture))) {
+            if (webMode) {
+                try (var web=new SingleGbWeb(engine,options.deviceId(),webPort)) {
+                    var webHook=new Thread(web::close,"gb-web-shutdown");
+                    Runtime.getRuntime().addShutdownHook(webHook);
+                    try { web.run(); }
+                    finally {
+                        try { Runtime.getRuntime().removeShutdownHook(webHook); }
+                        catch (IllegalStateException ignored) {}
+                    }
+                }
+                return;
+            }
             var stop = new Stop(engine, options.deviceId());
             var hook = new Thread(stop::run, "gb-single-shutdown");
             Runtime.getRuntime().addShutdownHook(hook);
