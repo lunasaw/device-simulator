@@ -3,6 +3,9 @@ package io.github.lunasaw.devicesimulator.gb;
 import io.github.lunasaw.devicesimulator.gb.media.LabLiveDispatcher;
 import io.github.lunasaw.devicesimulator.gb.media.LocalPsFixtureProvider;
 import io.github.lunasaw.devicesimulator.gb.media.RtpReceiverPolicy;
+import java.time.Clock;
+import java.time.DateTimeException;
+import java.time.ZoneId;
 import java.util.concurrent.TimeUnit;
 
 /** One lab device, one channel, and one fixed loopback SIP/RTP peer. */
@@ -42,13 +45,31 @@ public final class SingleGbMain {
         }
     }
 
+    static ZoneId positionZone(String configured) {
+        if (configured == null || configured.isBlank()) return ZoneId.systemDefault();
+        try {
+            return ZoneId.of(configured.strip());
+        } catch (DateTimeException invalid) {
+            throw new IllegalArgumentException("DEVICE_SIMULATOR_POSITION_ZONE must be a valid station time zone");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && "--help".equals(args[0])) {
-            System.out.println(USAGE);
+            System.out.println(USAGE+"\nWeb mode: insert --web HTTP_PORT before DEVICE_ID");
             return;
         }
+        int webPort=0;
+        boolean webMode=args.length>0 && "--web".equals(args[0]);
         Options options;
+        Clock stationClock = null;
         try {
+            if (webMode) {
+                if (args.length!=6) throw new IllegalArgumentException("Web mode requires --web HTTP_PORT before the four device arguments");
+                webPort=Options.port(args[1]);
+                stationClock=Clock.system(positionZone(System.getenv("DEVICE_SIMULATOR_POSITION_ZONE")));
+                args=java.util.Arrays.copyOfRange(args,2,args.length);
+            }
             options = Options.parse(args,System.getenv("DEVICE_SIMULATOR_VOGLANDER_COMPAT"),
                     System.getenv("DEVICE_SIMULATOR_RTP_RECEIVER_MAX"));
         } catch (IllegalArgumentException e) {
@@ -61,6 +82,18 @@ public final class SingleGbMain {
         try (var fixture = LocalPsFixtureProvider.prepare(options.receiver(), options.sourcePort());
              var engine = new GbEngine(LOOPBACK, options.sipPort(),
                      new LabLiveDispatcher.Configuration(options.receiver(), options.sourcePort(), fixture))) {
+            if (webMode) {
+                try (var web=new SingleGbWeb(engine,options.deviceId(),webPort,stationClock)) {
+                    var webHook=new Thread(web::close,"gb-web-shutdown");
+                    Runtime.getRuntime().addShutdownHook(webHook);
+                    try { web.run(); }
+                    finally {
+                        try { Runtime.getRuntime().removeShutdownHook(webHook); }
+                        catch (IllegalStateException ignored) {}
+                    }
+                }
+                return;
+            }
             var stop = new Stop(engine, options.deviceId());
             var hook = new Thread(stop::run, "gb-single-shutdown");
             Runtime.getRuntime().addShutdownHook(hook);

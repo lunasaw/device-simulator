@@ -18,6 +18,9 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
 import java.util.HashMap;
@@ -62,6 +65,7 @@ public final class GbEngine implements ProtocolEngine {
     private static final String DEFAULT_SERVER_ID = "34020000002000000001";
     private static final int EXPIRES = 240;
     private static final int TRANSACTION_MS = 2300;
+    private static final DateTimeFormatter POSITION_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss");
     private final DatagramSocket socket;
     private final LabLiveDispatcher liveMedia;
     private final MessageFactory parser;
@@ -209,7 +213,9 @@ public final class GbEngine implements ProtocolEngine {
         });
     }
 
-    @Override public CompletableFuture<Boolean> tick(String deviceId) {
+    @Override public CompletableFuture<Boolean> tick(String deviceId) { return tick(deviceId,true); }
+
+    CompletableFuture<Boolean> tick(String deviceId, boolean autoRenew) {
         var device = devices.get(deviceId);
         if (closed.get() || device == null) return no();
         return device.exclusive(() -> {
@@ -217,7 +223,7 @@ public final class GbEngine implements ProtocolEngine {
             var heartbeat = message(device, "<Notify><CmdType>Keepalive</CmdType><SN>" + device.sn()
                     + "</SN><DeviceID>" + device.id + "</DeviceID><Status>OK</Status></Notify>");
             return heartbeat.thenApply(ok -> {
-                if (Boolean.TRUE.equals(ok)) maybeRenew(device);
+                if (autoRenew && Boolean.TRUE.equals(ok)) maybeRenew(device);
                 return ok;
             });
         });
@@ -241,22 +247,77 @@ public final class GbEngine implements ProtocolEngine {
     }
 
     @Override public CompletableFuture<Boolean> stop(String deviceId) {
-        var device = devices.get(deviceId);
-        if (closed.get() || device == null) return no();
-        // A lost initial response may still mean the peer accepted the device.
-        return device.exclusive(() -> {
-            if (liveMedia!=null) {
-                device.mediaBlocked=true;
-                liveMedia.withdraw(deviceId);
+        return manualUnregister(deviceId).thenApply(Outcome::accepted);
+    }
+
+    CompletableFuture<Outcome> manualRegister(String id) {
+        if (closed.get() || !validId(id)) return outcome("local_error");
+        var device = devices.computeIfAbsent(id, key -> new Device(key,localIp,socket.getLocalPort()));
+        return device.exclusiveOutcome(() -> registerOutcome(device, EXPIRES).thenApply(result -> {
+            if (result.accepted()) {
+                device.mediaBlocked=false;
+                device.online=true;
             }
-            return device.renewal.thenCompose(ignored -> register(device, 0)).thenApply(ok -> {
-                if (ok) {
-                    device.online = false;
-                    devices.remove(deviceId, device);
+            return result;
+        }));
+    }
+
+    CompletableFuture<Outcome> manualUnregister(String id) {
+        var device = devices.get(id);
+        if (closed.get() || device == null) return outcome("not_registered");
+        // Even when REGISTER acknowledgement was lost, attempt Expires:0.
+        return device.exclusiveOutcome(() -> {
+            if (liveMedia != null) {
+                device.mediaBlocked=true;
+                liveMedia.withdraw(id);
+            }
+            return device.renewal.thenCompose(ignored -> registerOutcome(device,0)).thenApply(result -> {
+                if (result.accepted()) {
+                    device.online=false;
+                    devices.remove(id,device);
                 }
-                return ok;
+                return result;
             });
         });
+    }
+
+    boolean registered(String id) { return mediaDeviceOnline(id); }
+
+    static String positionTime(Clock stationClock) {
+        return LocalDateTime.now(stationClock).format(POSITION_TIME);
+    }
+
+    CompletableFuture<Outcome> reportSyntheticPosition(String id, Clock stationClock) {
+        var device=devices.get(id);
+        if (device==null || !registered(id)) return outcome("not_registered");
+        return device.exclusiveOutcome(() -> {
+            if (!registered(id)) return outcome("not_registered");
+            try {
+                var notify=new io.github.lunasaw.gb28181.common.entity.notify.MobilePositionNotify(
+                        "MobilePosition",String.valueOf(device.sn()),id);
+                notify.setTime(positionTime(stationClock));
+                notify.setLongitude(-140.0);
+                notify.setLatitude(0.0);
+                var writer=new java.io.StringWriter();
+                jakarta.xml.bind.JAXBContext.newInstance(notify.getClass()).createMarshaller().marshal(notify,writer);
+                return messageOutcome(device,writer.toString());
+            } catch (Exception e) {
+                return outcome("local_error");
+            }
+        });
+    }
+
+    record Outcome(String result, Integer sipStatus) {
+        boolean accepted() { return "ack".equals(result); }
+    }
+
+    private static CompletableFuture<Outcome> outcome(String result) {
+        return CompletableFuture.completedFuture(new Outcome(result,null));
+    }
+
+    private static Outcome sipOutcome(Response reply, boolean ack) {
+        if (reply==null) return new Outcome("no_final_response",null);
+        return new Outcome(ack ? "ack" : ok(reply) ? "unconfirmed" : "rejected",reply.getStatusCode());
     }
 
     public long renewalsConfirmed() {
@@ -274,28 +335,31 @@ public final class GbEngine implements ProtocolEngine {
             long receiveErrors, long timeouts, long authenticationErrors, long renewals) { }
 
     private CompletableFuture<Boolean> register(Device device, int expiry) {
+        return registerOutcome(device,expiry).thenApply(Outcome::accepted);
+    }
+
+    private CompletableFuture<Outcome> registerOutcome(Device device,int expiry) {
         try {
-            var first = registrationRequest(device, expiry);
-            return transact(first).thenCompose(reply -> {
-                if (reply == null) return no();
-                if (reply.getStatusCode() == Response.UNAUTHORIZED || reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED) {
+            return transact(registrationRequest(device,expiry)).thenCompose(reply -> {
+                if (reply != null && (reply.getStatusCode() == Response.UNAUTHORIZED
+                        || reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED)) {
                     try {
-                        String password = passwords.apply(device.id);
-                        if (password == null || password.isEmpty()) { authenticationErrors.increment(); return no(); }
-                        Request authenticated = registrationRequest(device, expiry);
-                        var credentials = authorization(authenticated, reply, device.id, password);
-                        if (credentials == null) { authenticationErrors.increment(); return no(); }
-                        authenticated.addHeader(credentials);
-                        return transact(authenticated).thenApply(confirmed -> confirmedRegistration(device, confirmed, expiry));
-                    } catch (Exception e) {
-                        authenticationErrors.increment();
-                        return no();
-                    }
+                        String password=passwords.apply(device.id);
+                        Request authenticated=registrationRequest(device,expiry);
+                        var header=(password==null || password.isEmpty())?null:
+                                authorization(authenticated,reply,device.id,password);
+                        if (header!=null) {
+                            authenticated.addHeader(header);
+                            return transact(authenticated).thenApply(finalReply ->
+                                    sipOutcome(finalReply,confirmedRegistration(device,finalReply,expiry)));
+                        }
+                    } catch (Exception ignored) { /* No usable Digest challenge. */ }
+                    authenticationErrors.increment();
                 }
-                return CompletableFuture.completedFuture(confirmedRegistration(device, reply, expiry));
+                return CompletableFuture.completedFuture(sipOutcome(reply,confirmedRegistration(device,reply,expiry)));
             });
         } catch (Exception e) {
-            return no();
+            return outcome("local_error");
         }
     }
 
@@ -381,13 +445,17 @@ public final class GbEngine implements ProtocolEngine {
         return alternate;
     }
 
-    private CompletableFuture<Boolean> message(Device device, String xml) {
+    private CompletableFuture<Boolean> message(Device device,String xml) {
+        return messageOutcome(device,"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+xml)
+                .thenApply(Outcome::accepted);
+    }
+
+    private CompletableFuture<Outcome> messageOutcome(Device device,String xml) {
         try {
-            String content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" + xml;
-            var request = SipRequestBuilderFactory.createMessageRequest(device.from, to(), content, UUID.randomUUID() + "@" + localIp);
-            return transact(sequence(request, device)).thenApply(GbEngine::ok);
+            var request=SipRequestBuilderFactory.createMessageRequest(device.from,to(),xml,UUID.randomUUID()+"@"+localIp);
+            return transact(sequence(request,device)).thenApply(reply -> sipOutcome(reply,ok(reply)));
         } catch (Exception e) {
-            return no();
+            return outcome("local_error");
         }
     }
 
@@ -630,16 +698,25 @@ public final class GbEngine implements ProtocolEngine {
             return Integer.toString(serial.updateAndGet(previous -> previous == 999999 ? 1 : previous + 1));
         }
 
+        CompletableFuture<Outcome> exclusiveOutcome(java.util.function.Supplier<CompletableFuture<Outcome>> action) {
+            return exclusive(action,new Outcome("busy",null),new Outcome("local_error",null));
+        }
+
         CompletableFuture<Boolean> exclusive(java.util.function.Supplier<CompletableFuture<Boolean>> action) {
-            if (!busy.compareAndSet(false, true)) return no();
+            return exclusive(action,false,false);
+        }
+
+        private <T> CompletableFuture<T> exclusive(java.util.function.Supplier<CompletableFuture<T>> action,
+                T occupied,T failure) {
+            if (!busy.compareAndSet(false,true)) return CompletableFuture.completedFuture(occupied);
             try {
-                return action.get().handle((ok, error) -> {
+                return action.get().handle((value,error) -> {
                     busy.set(false);
-                    return error == null && Boolean.TRUE.equals(ok);
+                    return error == null ? value : failure;
                 });
             } catch (RuntimeException e) {
                 busy.set(false);
-                return no();
+                return CompletableFuture.completedFuture(failure);
             }
         }
     }
