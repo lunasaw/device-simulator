@@ -51,7 +51,7 @@ main{max-width:1600px;width:100%;min-width:0;margin:0 auto;padding:0 28px 26px}.
   <form id="config">
     <fieldset id="parameters" disabled>
       <legend class="muted">预填模板（不会启动压测）</legend>
-      <div class="presets"><button type="button" data-preset="20000,0">2 万 GB28181</button><button type="button" data-preset="2,0">2 路 GB 冒烟</button><button type="button" data-preset="0,2">2 路 ONVIF 冒烟</button></div>
+      <div class="presets"><button type="button" data-preset="20000,0">2 万 GB28181</button><button type="button" data-preset="1,0">1 台 GB28181</button><button type="button" data-preset="2,0">2 路 GB 冒烟</button><button type="button" data-preset="0,2">2 路 ONVIF 冒烟</button></div>
       <div class="radios"><label><input type="radio" id="mode-count" name="mode" checked> 按数量</label><label><input type="radio" id="mode-ratio" name="mode"> 按比例</label></div>
       <div class="grid" id="count-fields"><label>GB28181 数量<input type="number" id="gb" value="20000" min="0" step="1" required></label><label>ONVIF 数量<input type="number" id="onvif" value="0" min="0" step="1" required></label></div>
       <div class="grid" id="ratio-fields" hidden><label>设备总量<input type="number" id="total" value="20000" min="1" step="1" required disabled></label><span aria-hidden="true"></span><label>GB28181 权重<input type="number" id="gb-weight" value="80" min="0" step="1" required disabled></label><label>ONVIF 权重<input type="number" id="onvif-weight" value="20" min="0" step="1" required disabled></label></div>
