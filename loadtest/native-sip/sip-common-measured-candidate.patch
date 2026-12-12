@@ -1,0 +1,51 @@
+--- a/sip-common/src/main/java/io/github/lunasaw/sip/common/utils/XmlUtils.java
++++ b/sip-common/src/main/java/io/github/lunasaw/sip/common/utils/XmlUtils.java
+@@ -29,0 +30,19 @@
++    // JAXBContext is thread-safe; Unmarshaller/Marshaller are not. ClassValue keeps
++    // entries tied to the bound DTO classes instead of retaining their class loaders.
++    private static final ClassValue<JAXBContext> READ_CONTEXTS = new ClassValue<>() {
++        @Override
++        @SneakyThrows
++        protected JAXBContext computeValue(Class<?> type) {
++            return JAXBContext.newInstance(type);
++        }
++    };
++
++    @SneakyThrows
++    private static JAXBContext readContext(Class<?> type) {
++        // Do not cache provider selection across a caller-supplied context class loader.
++        if (Thread.currentThread().getContextClassLoader() != type.getClassLoader()) {
++            return JAXBContext.newInstance(type);
++        }
++        return READ_CONTEXTS.get(type);
++    }
++
+@@ -59 +78 @@
+-        JAXBContext jaxbContext = JAXBContext.newInstance(clazz);
++        JAXBContext jaxbContext = readContext(clazz);
+@@ -127,0 +147,12 @@
++    }
++
++    /** The routing fields from one document parsed using the existing XML path. */
++    public record MessageRoute(String rootType, String cmdType) {}
++
++    @SneakyThrows
++    public static MessageRoute getMessageRoute(String xmlStr) {
++        SAXReader reader = new SAXReader();
++        Document document = reader.read(new StringReader(cleanXmlString(xmlStr)));
++        Element root = document.getRootElement();
++        Element cmdType = root.element("CmdType");
++        return new MessageRoute(root.getName(), cmdType == null ? null : cmdType.getText());
+--- a/sip-common/src/main/java/io/github/lunasaw/sip/common/transmit/event/request/SipRequestProcessorAbstract.java
++++ b/sip-common/src/main/java/io/github/lunasaw/sip/common/transmit/event/request/SipRequestProcessorAbstract.java
+@@ -3 +2,0 @@
+-import com.alibaba.fastjson2.JSON;
+@@ -79,3 +78,3 @@
+-        log.info("开始处理消息 doMessageHandForEvt::fromDevice = {}, xmlStr = {}", JSON.toJSONString(fromDevice), xmlStr);
+-        String cmdType = XmlUtils.getCmdType(xmlStr);
+-        String rootType = XmlUtils.getRootType(xmlStr);
++        XmlUtils.MessageRoute route = XmlUtils.getMessageRoute(xmlStr);
++        String cmdType = route.cmdType();
++        String rootType = route.rootType();
+@@ -82,0 +82 @@
++        log.debug("SIP message dispatch: method={}, rootType={}, cmdType={}", method, rootType, cmdType);

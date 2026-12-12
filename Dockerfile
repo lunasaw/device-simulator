@@ -1,0 +1,17 @@
+FROM maven:3.9.11-eclipse-temurin-17 AS build
+# NativeRunsTest exercises the real Python report subprocess during verify.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY pom.xml .
+COPY src ./src
+RUN mvn -B verify dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/app/lib \
+ && mkdir -p /app/classes && cp -R target/classes/. /app/classes/
+
+FROM eclipse-temurin:17-jre
+COPY --from=build /app /app
+USER 10001:10001
+WORKDIR /run/simulator
+ENV DS_STATE_DIR=/run/simulator DS_HTTP_PORT=18090
+ENTRYPOINT ["java","-XX:MaxRAMPercentage=60.0","-cp","/app/classes:/app/lib/*"]
+CMD ["io.github.lunasaw.devicesimulator.web.Main"]

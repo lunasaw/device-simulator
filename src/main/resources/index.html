@@ -1,0 +1,639 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>设备压测控制台</title>
+<style>
+:root{font:14px/1.55 system-ui,"PingFang SC","Noto Sans CJK SC",sans-serif;color:#152434;background:#f2f5f7;--panel:#fff;--line:#dce5eb;--muted:#516676;--teal:#08766f;--nav:#102938;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0}[hidden]{display:none!important}button,input,select{font:inherit}a{color:var(--teal)}:focus-visible{outline:2px solid #2379c1;outline-offset:3px}h1,h2,p,figure{margin:0}h2{font-size:1.1rem;margin-bottom:.5rem}.muted,small{color:var(--muted)}small{display:block}.note{margin-top:.5rem}.mono{font-family:var(--mono);overflow-wrap:anywhere}.problem{color:#8e321f;background:#fff1e8;border-radius:6px;padding:.42rem .6rem;overflow-wrap:anywhere}
+.shell{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:100vh}.sidebar{background:var(--nav);color:#e5f4f5;display:flex;flex-direction:column;padding:26px 16px;min-width:0}.brand{display:flex;align-items:center;gap:10px;font-size:1.02rem;font-weight:740;line-height:1.25}.brand small{color:#a6c0cd;font-size:.78rem;font-weight:500;margin-top:.2rem}.brand-mark{border-radius:10px;background:#a9efdf;color:var(--nav);display:grid;place-items:center;width:36px;height:36px;flex:none}.sidebar nav{display:grid;gap:4px}.sidebar nav p{margin:39px 9px 7px;color:#a4bdc8;font:650 11px var(--mono);letter-spacing:.12em}.sidebar nav a{display:flex;align-items:center;gap:.7rem;color:#bfd3db;padding:.63rem .72rem;border-radius:8px;text-decoration:none;white-space:nowrap}.sidebar nav a[aria-current],.sidebar nav a:hover{background:#234453;color:#cbf7eb}.sidebar nav a span{width:1.1rem;font-family:var(--mono);text-align:center}.aside-bottom{border-top:1px solid #35505c;margin-top:auto;padding:15px 8px 0;color:#bbd0d8;font-size:.8rem}.aside-bottom strong{color:#f1f8fb}
+main{max-width:1600px;width:100%;min-width:0;margin:0 auto;padding:0 28px 26px}.topbar{display:flex;justify-content:space-between;align-items:center;gap:.5rem;min-height:64px;border-bottom:1px solid var(--line);color:var(--muted);font-size:.86rem}.topbar strong{color:#152434}.pill{display:inline-flex;align-items:center;gap:6px;background:#eaf0f3;color:#405864;border-radius:99px;padding:.19rem .55rem;white-space:nowrap;font-size:.79rem;font-weight:730}.pill:before{content:'';border-radius:50%;height:6px;width:6px;background:currentColor}.pill[data-tone=pass]{background:#e0f2eb;color:#16634d}.pill[data-tone=fail]{background:#fae9e8;color:#993b36}.pill[data-tone=pending]{background:#fff0d9;color:#80500c}.top-pill{background:#fff;border:1px solid #cddbe1;color:#2a665f}.headline{display:flex;justify-content:space-between;align-items:flex-end;gap:1rem;margin:20px 0 17px}.headline h1,.task-intro h2{font-size:clamp(1.55rem,4vw,2.2rem);margin:0 0 .12rem;font-weight:790;letter-spacing:-.04em}.eyebrow{color:var(--teal);font:700 11px var(--mono);letter-spacing:.12em;margin-bottom:.3rem}.mode-tabs{display:flex;gap:3px;background:#e8eff2;padding:3px;border:1px solid #d6e2e8;border-radius:9px;flex:none}.mode-tabs button{background:transparent;border:0;padding:.4rem .65rem;white-space:nowrap;color:#405b68;font-size:.86rem;font-weight:650}.mode-tabs [aria-selected=true]{background:#fff;color:#145850;box-shadow:0 1px 2px #1e3d4d1f}
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:.9rem}.box{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem}section.box{margin-bottom:.9rem}.status{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem 1rem}.status h2{margin-bottom:0}.status strong{color:#145850}.steps,.metrics{display:grid;list-style:none;padding:0;margin:.75rem 0 0;gap:.5rem}.steps{grid-template-columns:repeat(5,minmax(0,1fr))}.steps li,.metrics>div{border:1px solid var(--line);border-radius:8px;padding:.55rem;min-width:0}.steps li[aria-current=step]{border-color:var(--teal);color:var(--teal)}.steps span{display:block;font-size:.76rem;color:var(--muted)}.metrics{grid-template-columns:1fr 1fr}.metrics dt{color:var(--muted);font-size:.88rem;font-weight:650}.metrics dd{margin:0;font-size:1.38rem;font-variant-numeric:tabular-nums;font-weight:650;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin:.8rem 0}.grid label{min-width:0}input:not([type=radio]),select{display:block;width:100%;margin-top:.25rem;padding:.48rem .55rem;border:1px solid #c9d8df;border-radius:7px;background:#f9fbfc;color:#1b3140}fieldset{margin:0;padding:0;border:0}fieldset:disabled{opacity:.66}.radios,.actions,.presets{display:flex;flex-wrap:wrap;gap:.45rem .6rem}.radios{margin-top:.65rem}.radios input{accent-color:var(--teal)}button,.task-link{font:inherit;color:#233e4b;background:white;border:1px solid #cfdae0;border-radius:7px;padding:.43rem .65rem;cursor:pointer}.task-link{display:inline-block;text-decoration:none}.actions{margin-top:.8rem}.primary{background:var(--teal);color:white;border-color:var(--teal);font-weight:700}.danger{color:#9a3929;border-color:#e0c4bb}button:disabled{opacity:.48;cursor:not-allowed}.diagnostics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.5rem;margin:.65rem 0 0;padding:0;list-style:none}.diagnostics li{border:1px solid var(--line);border-radius:7px;padding:.5rem;overflow-wrap:anywhere}.diagnostics strong{display:block}.foot,.current-config{margin-top:.65rem}
+.native-hero{background:repeating-linear-gradient(90deg,transparent 0 29px,#9beed009 29px 30px),#113440;color:white;border-radius:13px;padding:16px 18px}.hero-top,.hero-heading{display:flex;align-items:center;gap:.65rem}.hero-top{justify-content:space-between;align-items:flex-start}.hero-heading{flex-wrap:wrap}.hero-heading h2{margin:.12rem 0 0;font-size:1.4rem}.hero-kicker,.hero-meta,.hero-note{color:#b3cfd2;font-size:.81rem}.hero-meta{text-align:right;font:650 11px/1.6 var(--mono)}.hero-meta span{display:block}.hero-note{margin-top:.5rem}.native-steps{gap:.45rem;margin-top:.95rem}.native-steps li{border:0;border-radius:0;border-top:2px solid #507683;padding:.4rem 0 0;color:#c3dcde;font-size:.8rem}.native-steps li[aria-current=step]{border-color:#ffcf8d;color:#ffdfb6}.native-steps li[data-done]{border-color:#7fd7bb;color:#dff4e9}.native-steps li[data-done]:after{content:' ✓';color:#aaf0d4}.native-stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;margin-top:.9rem}.native-stats>div{background:#fff;border-radius:11px;padding:.78rem .9rem}.native-stats dd{font:730 clamp(1.2rem,2.3vw,1.72rem)/1.25 var(--mono);letter-spacing:-.045em;margin:.25rem 0}.native-stats small{font-size:.78rem}.native-charts{grid-template-columns:1.14fr 1fr;margin:.9rem 0}.native-trend{margin:0}.native-trend figcaption{display:flex;justify-content:space-between;align-items:flex-start;gap:.4rem}.native-trend h2,.native-records h2{margin:0;font-size:1.03rem}.native-trend svg{display:block;width:100%;height:auto;max-height:160px;margin:.3rem 0;color:#08766f}.native-trend .chart-empty{display:grid;place-items:center;min-height:125px;padding:12px;text-align:center;border-radius:7px;background:repeating-linear-gradient(to bottom,#fff 0,#fff 32px,#edf2f5 33px,#fff 34px);font-size:.85rem}.chart-legend{display:flex;flex-wrap:wrap;gap:.7rem;font-size:.82rem;color:var(--muted)}.chart-legend span:before{content:'';display:inline-block;width:10px;height:2px;vertical-align:middle;background:var(--teal);margin-right:4px}.chart-legend span:first-child:before{background:#465f98}.native-records{overflow:auto}.native-records table{width:100%;border-collapse:collapse;text-align:left;margin-top:.6rem}.native-records th,.native-records td{padding:.33rem .4rem;border-top:1px solid #edf2f5;font-size:.86rem}.native-records thead th{color:var(--muted);font-weight:650}.records-head a{font-weight:680}
+.task-toolbar{position:relative;background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:.55rem .7rem;z-index:2}.task-toolbar .actions{margin:0}.task-toolbar .muted{font-size:.8rem}.task-breadcrumb{margin-top:1rem}.task-breadcrumb a{text-decoration:none;font-weight:650}.task-intro{margin-top:.85rem}.task-layout{align-items:stretch}.task-layout section.box{margin:0}.task-inputs input[readonly]{color:#29515e}.task-secret-box{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;font-size:.87rem;color:var(--muted)}.task-secret-box strong{color:#152434}.task-password{display:block;margin-top:.65rem}.task-rules{margin:.65rem 0 0}.task-rules div{border-bottom:1px solid var(--line);padding:.34rem 0}.task-rules dt{font-size:.88rem;color:var(--muted)}.task-rules dd{margin:0;overflow-wrap:anywhere}.task-scenario{grid-column:1/-1}.task-scenario select{max-width:32rem}.task-submit{justify-content:flex-end;background:#fff;padding:.45rem 0}
+@media(max-width:1100px){.shell{grid-template-columns:166px minmax(0,1fr)}main{padding-inline:20px}}@media(max-width:780px){.shell{display:block}.sidebar{padding:10px 14px;gap:.45rem}.sidebar nav{display:flex;flex-wrap:wrap;gap:3px}.sidebar nav p,.aside-bottom{display:none}.sidebar nav a{padding:.3rem .45rem;font-size:.8rem}.brand-mark{width:31px;height:31px}.brand small{display:none}main{padding-inline:13px}.topbar{min-height:42px}.headline{margin:14px 0 12px;align-items:flex-start;flex-wrap:wrap}.layout,.native-charts{grid-template-columns:1fr}.native-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.native-steps{grid-template-columns:repeat(3,1fr)}.task-toolbar{position:static}}@media(max-width:420px){.grid.task-inputs{grid-template-columns:1fr}.box,.native-hero{padding:.7rem}.hero-heading h2{font-size:1.12rem}.hero-meta{font-size:.72rem}.native-gates{padding-inline:0}}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar" aria-label="工作区导航">
+  <div class="brand"><span class="brand-mark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h4l3-6 4 12 3-6h6"/></svg></span><div>设备压测台<small>device-simulator</small></div></div>
+  <nav id="side-nav" aria-label="快捷导航"><p>WORKSPACE</p>
+   <a data-section="native" href="#native"><span aria-hidden="true">▣</span>验收总览</a>
+   <a data-section="performance" href="#performance"><span aria-hidden="true">◩</span>性能与资源</a>
+   <a data-section="run-records" href="#run-records"><span aria-hidden="true">☰</span>运行记录</a>
+   <a data-section="new-task" href="#new-task"><span aria-hidden="true">＋</span>新建任务</a>
+   <a id="manual-link" href="/manual/" hidden>单设备手动调试</a>
+  </nav>
+  <div class="aside-bottom"><strong>隔离验收环境</strong><br>本机 Sip-Proxy · 单实例<br>标准信令 · 不含媒体拉流</div>
+</aside>
+<main>
+<div class="topbar"><span>工作区 / <strong id="view-name">压测验收总览</strong></span><span class="pill top-pill">仅本机操作</span></div>
+<header id="dashboard-header" class="headline"><div><p class="eyebrow">PERFORMANCE VALIDATION</p><h1>Sip-Proxy 压测验收</h1><p class="muted">单实例信令、点播事务和资源回收分别验收。</p></div>
+<div class="mode-tabs" id="mode-tabs" role="tablist" aria-label="压测方式">
+  <button type="button" role="tab" id="tab-native" aria-selected="true" aria-controls="native-panel">原生 TCP 验收</button>
+  <button type="button" role="tab" id="tab-baseline" aria-selected="false" aria-controls="baseline-panel" tabindex="-1">模拟器基线</button>
+</div></header>
+<div id="baseline-panel" role="tabpanel" aria-labelledby="tab-baseline" hidden>
+<section class="box" aria-labelledby="lifecycle">
+  <div class="status"><h2 id="lifecycle">压测进程</h2><strong id="state-label" role="status">读取状态…</strong></div>
+  <ol class="steps" aria-label="压测阶段">
+    <li id="step-init"><span>01</span>初始化</li><li id="step-ready"><span>02</span>就绪</li><li id="step-ramp"><span>03</span>注册爬坡</li><li id="step-steady"><span>04</span>稳态维持</li><li id="step-destroy"><span>05</span>停止 / 销毁</li>
+  </ol>
+  <p class="muted current-config">任务 <span id="run-id" class="mono">—</span> · 创建后经过 <span id="elapsed">—</span> · <span id="connectivity" role="status">正在连接</span></p>
+  <p id="cleanup-warning" class="problem note" role="status" hidden></p>
+  <p id="server-error" class="problem note" role="alert" hidden></p>
+</section>
+<div class="layout">
+<section class="box" aria-labelledby="config-heading">
+  <h2 id="config-heading">配置设备规模</h2>
+  <form id="config">
+    <fieldset id="parameters" disabled>
+      <legend class="muted">预填模板（不会启动压测）</legend>
+      <div class="presets"><button type="button" data-preset="20000,0">2 万 GB28181</button><button type="button" data-preset="1,0">1 台 GB28181</button><button type="button" data-preset="2,0">2 路 GB 冒烟</button><button type="button" data-preset="0,2">2 路 ONVIF 冒烟</button></div>
+      <div class="radios"><label><input type="radio" id="mode-count" name="mode" checked> 按数量</label><label><input type="radio" id="mode-ratio" name="mode"> 按比例</label></div>
+      <div class="grid" id="count-fields"><label>GB28181 数量<input type="number" id="gb" value="20000" min="0" step="1" required></label><label>ONVIF 数量<input type="number" id="onvif" value="0" min="0" step="1" required></label></div>
+      <div class="grid" id="ratio-fields" hidden><label>设备总量<input type="number" id="total" value="20000" min="1" step="1" required disabled></label><span aria-hidden="true"></span><label>GB28181 权重<input type="number" id="gb-weight" value="80" min="0" step="1" required disabled></label><label>ONVIF 权重<input type="number" id="onvif-weight" value="20" min="0" step="1" required disabled></label></div>
+      <p class="muted">配置预览：GB28181 <output id="gb-preview" for="gb total gb-weight">20,000</output> · ONVIF <output id="onvif-preview" for="onvif total onvif-weight">0</output></p>
+      <small id="ratio-note" hidden>按权重分配整数路数；余数相同时优先分给 GB28181。</small>
+      <div class="grid"><label>爬坡速率（设备/秒）<input type="number" id="rate" value="500" min="1" max="1000" step="1" required></label><label>稳态时长（秒）<input type="number" id="steady" value="1800" min="1" max="7200" step="1" required></label></div>
+    </fieldset>
+    <div class="actions"><button type="submit" id="init" disabled>初始化设备</button><button type="button" id="start" class="primary" disabled>启动压测</button><button type="button" id="stop" class="danger" disabled>停止并销毁</button></div>
+    <p class="problem note" role="alert" id="action-error" hidden></p>
+  </form>
+</section>
+<section class="box" aria-labelledby="result-heading">
+  <h2 id="result-heading">服务端实测</h2>
+  <p class="muted">本轮规模：GB28181 <span id="metric-gb">—</span> · ONVIF <span id="metric-onvif">—</span></p>
+  <dl class="metrics">
+    <div><dt>已初始化</dt><dd id="metric-initialized">—</dd></div>
+    <div><dt>协议响应确认</dt><dd id="metric-registered">—</dd></div>
+    <div><dt>已观测在线</dt><dd id="metric-observed">—</dd></div>
+    <div><dt>失败</dt><dd id="metric-failed">—</dd></div>
+    <div><dt>已释放</dt><dd id="metric-released">—</dd></div>
+    <div><dt>远端清理未确认</dt><dd id="metric-remoteUnconfirmed">—</dd></div>
+    <div><dt>当前分配设备</dt><dd id="metric-allocated">—</dd></div>
+    <div><dt>当前在途操作</dt><dd id="metric-inFlight">—</dd></div>
+  </dl>
+  <p class="muted foot">本地清理 <span id="localCleanup">—</span> · 远端清理 <span id="remoteCleanup">—</span> · 验收结论 <strong id="verdict">—</strong></p>
+</section>
+</div>
+<section class="box" aria-labelledby="deps-heading"><h2 id="deps-heading">依赖诊断</h2><p class="muted" id="deps-empty">服务端尚未返回诊断记录。</p><ul class="diagnostics" id="dependencies"></ul></section>
+</div>
+<div id="native-panel" role="tabpanel" aria-labelledby="tab-native" hidden>
+<section class="native-hero" aria-labelledby="native-title">
+  <div class="hero-top"><div><p class="hero-kicker">GB28181 标准信令 · 原生单实例</p>
+  <div class="hero-heading"><h2 id="native-title">TCP 混合信令</h2><strong class="pill" id="native-state" role="status">等待连接</strong></div></div>
+  <div class="hero-meta"><span id="native-run-profile">—</span><span id="native-connectivity" role="status">等待连接</span></div></div>
+  <ol class="steps native-steps" aria-label="原生压测阶段">
+    <li data-phase="initial">连接检查与初始化</li><li data-phase="ramp">注册爬坡</li><li data-phase="steady">稳态信令</li><li data-phase="drain">注销与归零</li><li data-phase="cooldown">空载观察</li>
+  </ol>
+  <p class="hero-note">任务 <span class="mono" id="native-run">—</span> · 轮次 <span id="native-round">—</span> · <span id="native-time">—</span></p>
+  <p class="problem note" id="native-message" role="status" hidden></p>
+</section>
+<dl class="metrics native-stats" aria-label="核心实测指标">
+ <div><dt>TCP 连接</dt><dd id="native-connections">—</dd><small id="native-connections-note">已确认的本机连接</small></div>
+ <div><dt>心跳端到端 P99 · 最近轮次</dt><dd id="native-p99">—</dd><small><span id="native-acks">—</span> 回执 · <span id="native-misses">—</span> 超时</small></div>
+ <div><dt>点播信令全链路 P99</dt><dd id="native-pointplay-p99">—</dd><small id="native-pointplay-note">仅在报告核验后展示</small></div>
+ <div><dt>JVM 峰值 RSS</dt><dd id="native-peak-rss">—</dd><small id="native-memory-note">仅在报告核验后展示</small></div>
+</dl>
+<div class="layout native-charts" id="performance">
+ <figure class="box native-trend" aria-labelledby="native-chart-title">
+  <figcaption><div><h2 id="native-chart-title">心跳端到端 RT</h2><small>实际发送到匹配回执 · 每 5 秒窗口</small></div><span id="native-chart-source" class="pill">等待采样</span></figcaption>
+  <p class="chart-empty muted" id="native-chart-empty">尚无有效轮次数据；不会填补未上报采样。</p>
+  <svg id="native-chart" viewBox="0 0 460 130" role="img" aria-label="逐轮 P99"></svg>
+  <small id="native-chart-note" class="note"></small>
+ </figure>
+ <figure class="box native-trend" aria-labelledby="native-memory-title">
+  <figcaption><div><h2 id="native-memory-title">JVM 内存走势</h2><small>单个受测进程 · MiB</small></div><span id="native-memory-badge" class="pill">回收未核验</span></figcaption>
+  <p class="chart-empty muted" id="native-memory-empty">核验完成后展示进程 RSS 与最近 GC 后堆占用。</p>
+  <svg id="native-memory-chart" viewBox="0 0 460 130" role="img" aria-label="JVM RSS 和 GC 后堆占用" hidden></svg>
+  <div id="native-memory-legend" class="chart-legend" hidden><span>进程 RSS</span><span>最近 GC 后堆占用</span></div>
+ </figure>
+</div>
+<section class="box native-records" id="run-records" aria-labelledby="native-records-title">
+ <div class="status records-head">
+   <div><h2 id="native-records-title">验收记录</h2><small>当前任务的独立验收结论</small></div>
+   <a id="native-report" href="/api/native/report" target="_blank" rel="noopener" hidden>打开验收图表报告 ↗</a>
+   <a id="previous-report" target="_blank" rel="noopener" hidden>上一份报告 ↗</a>
+   <small id="native-report-pending">核验结果就绪后提供报告。</small>
+ </div>
+ <table><thead><tr><th scope="col">验收项</th><th scope="col">结论</th><th scope="col">核对口径</th></tr></thead><tbody id="native-verdicts">
+  <tr><th scope="row">TCP 信令</th><td><span id="native-verdict-signal" class="pill">未核验</span></td><td>逐笔 P99 &lt; 1 秒</td></tr>
+  <tr><th scope="row">点播信令</th><td><span id="native-verdict-pointplay" class="pill">未核验</span></td><td>匹配完整事务，不含媒体</td></tr>
+  <tr><th scope="row">注销和清理</th><td><span id="native-verdict-cleanup" class="pill">未核验</span></td><td>注销回执、注册表与点播会话</td></tr>
+  <tr><th scope="row">内存回收</th><td><span id="native-verdict-memory" class="pill">未核验</span></td><td>退出负载后独立观察</td></tr>
+  <tr><th scope="row">UDP 冷态</th><td><span id="native-verdict-udpCold" class="pill">未核验</span></td><td>不以本轮 TCP 结果替代</td></tr>
+ </tbody></table>
+</section>
+<section class="task-toolbar" aria-label="当前任务操作">
+  <div class="status"><p class="muted">本机隔离 · 确认后才发起任务</p>
+  <div class="actions">
+    <button type="button" class="danger" id="native-stop" disabled>停止并注销</button>
+    <button type="button" id="native-reset" disabled>清除本轮显示</button>
+    <a class="primary task-link" id="native-new" href="#new-task">新建压测任务</a>
+  </div></div>
+ <p id="native-error" class="problem note" role="alert" hidden></p>
+</section>
+</div>
+<div id="new-task-page" aria-labelledby="new-task-title" hidden>
+  <p class="task-breadcrumb"><a id="back-to-native" href="#native">← 返回原生 TCP 验收</a></p>
+  <section class="box task-intro" aria-labelledby="new-task-title">
+    <p class="eyebrow">独立原生 SIP 任务</p>
+    <h2 id="new-task-title" tabindex="-1">新建压测任务</h2>
+    <p class="muted">检查上级参数和默认设备规则，选择一个服务端支持的场景后提交。</p>
+  </section>
+  <form id="native-config">
+    <div class="layout task-layout">
+      <section class="box" aria-labelledby="task-upstream-title">
+        <h2 id="task-upstream-title">上级 SIP 参数</h2>
+        <p class="muted">部署仅允许已核验的本机隔离测试平台，不连接外部服务。</p>
+        <div class="grid task-inputs">
+          <label>上级地址<input id="task-upstream-host" readonly placeholder="等待读取"></label>
+          <label>SIP 端口<input id="task-upstream-port" readonly inputmode="numeric" placeholder="等待选择"></label>
+          <label>上级平台 ID<input id="task-platform-id" readonly inputmode="numeric" placeholder="等待读取"></label>
+          <label>注册用户名<input id="task-sip-user" readonly placeholder="由运行器配置"></label>
+        </div>
+        <div id="task-secret-fixed" class="task-secret-box"><strong>注册密码</strong><span id="task-secret-status">仅由服务器持有，不回显</span></div>
+        <label class="task-password" id="task-password-label" for="task-password" hidden>本轮注册密码（可选）
+          <input id="task-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" aria-describedby="task-password-help" disabled>
+          <small id="task-password-help">仅适用于本机测试夹具的临时凭据。留空使用部署配置；密码不显示在任务状态或报告中。</small>
+        </label>
+        <small id="task-upstream-transport" class="note"></small>
+      </section>
+      <section class="box" aria-labelledby="task-rules-title">
+        <h2 id="task-rules-title">默认 SIP 规则</h2>
+        <p class="muted">按所选场景生成标准设备身份和节奏，不发送自定义负载。</p>
+        <dl class="task-rules">
+          <div><dt>设备编号规则</dt><dd class="mono" id="task-device-ids">—</dd></div>
+          <div><dt>心跳间隔</dt><dd id="task-heartbeat">—</dd></div>
+          <div><dt>注册续期间隔</dt><dd id="task-renewal">—</dd></div>
+          <div><dt>设备注册有效期</dt><dd id="task-expiry">—</dd></div>
+        </dl>
+      </section>
+      <section class="box task-scenario" aria-labelledby="task-scenario-title">
+        <h2 id="task-scenario-title">选择场景</h2>
+        <label for="native-profile">验收场景</label>
+        <button type="button" id="native-single" disabled>选择 1 台</button>
+        <select id="native-profile" required disabled><option value="">等待服务端场景</option></select>
+        <p id="native-profile-description" class="muted note">选择不会启动任务。只运行你明确提交的场景。</p>
+        <p id="task-availability" class="muted note" role="status">正在检查运行器和配置…</p>
+        <p id="task-error" class="problem note" role="alert" hidden></p>
+        <div class="actions task-submit"><a href="#native" class="task-link">取消</a><button type="submit" class="primary" id="native-start" disabled>提交并启动压测</button></div>
+      </section>
+    </div>
+  </form>
+</div>
+</main></div>
+<script>
+fetch("/manual/api/status",{cache:"no-store"}).then(r=>{if(r.ok)document.getElementById("manual-link").hidden=false;}).catch(()=>{});
+'use strict';
+const el=id=>document.getElementById(id);
+const labels={IDLE:'待初始化',INITIALIZING:'初始化中',READY:'就绪',RAMPING:'注册爬坡',STEADY:'稳态维持',DRAINING:'正在停止',DESTROYING:'销毁中',DESTROYED:'已销毁',FAILED:'失败'};
+const steps={IDLE:'init',INITIALIZING:'init',READY:'ready',RAMPING:'ramp',STEADY:'steady',DRAINING:'destroy',DESTROYING:'destroy',DESTROYED:'destroy'};
+const fields=['gb','onvif','initialized','registered','observed','failed','released','remoteUnconfirmed','allocated','inFlight'];
+const nf=new Intl.NumberFormat('zh-CN');
+let snapshot=null, connected=false, pending=false, revision=0;
+const fmt=n=>Number.isSafeInteger(n)&&n>=0?nf.format(n):'—';
+const put=(id,value)=>{const target=el(id);if(target.textContent!==String(value))target.textContent=value;};
+const problem=(id,value)=>{put(id,value||'');el(id).hidden=!value;};
+function canInit(s){return s&&(['IDLE','DESTROYED'].includes(s.state))&&!(s.remoteUnconfirmed>0);}
+function controls(){
+  const state=snapshot?.state, active=connected&&!pending;
+  el('parameters').disabled=!(active&&canInit(snapshot));
+  el('init').disabled=!(active&&canInit(snapshot));
+  el('start').disabled=!(active&&state==='READY');
+  el('stop').disabled=!(active&&(['INITIALIZING','READY','RAMPING','STEADY'].includes(state)));
+  nativeControls();
+}
+function clock(ms){if(!Number.isFinite(ms)||ms<0)return '—';const s=Math.floor(ms/1000);return [Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(n=>String(n).padStart(2,'0')).join(':');}
+const resultLabels={NOT_STARTED:'未开始',UNKNOWN:'未确认',PENDING:'进行中',COMPLETE:'已完成',NO_PENDING_ACK:'无待确认',UNVERIFIED:'未核验',INCOMPLETE:'未完成',FAILED:'失败',PASSED:'通过',PASS:'通过'};
+function summary(v){return v==null||v===''?'—':v===true?'已确认':v===false?'未确认':typeof v==='object'?(v.state||v.code||'—'):(Object.hasOwn(resultLabels,v)?resultLabels[v]:v);}
+function render(data){
+  snapshot=data;
+  put('state-label',labels[data.state]||'状态未知');
+  for(const name of ['init','ready','ramp','steady','destroy']){
+    const step=el('step-'+name);
+    if(steps[data.state]===name)step.setAttribute('aria-current','step');else step.removeAttribute('aria-current');
+  }
+  put('run-id',data.runId||'—');put('elapsed',clock(data.elapsedMs));
+  for(const k of fields)put('metric-'+k,fmt(data[k]));
+  for(const k of ['localCleanup','remoteCleanup','verdict'])put(k,summary(data[k]));
+  problem('server-error',data.error);
+  problem('cleanup-warning',data.state==='DESTROYED'&&data.remoteUnconfirmed>0?'仍有远端清理未确认，不能初始化新一轮。':'');
+  const items=Array.isArray(data.dependencies)?data.dependencies:[];
+  el('deps-empty').hidden=items.length>0;
+  el('dependencies').replaceChildren(...items.map(d=>{
+    const li=document.createElement('li'), title=document.createElement('strong'), code=document.createElement('small');
+    title.textContent=d.kind||'未知依赖';code.textContent=[d.state,d.code].filter(Boolean).join(' · ')||'—';
+    li.append(title,code);return li;
+  }));
+  controls();
+}
+function integer(id){const input=el(id), n=input.valueAsNumber;return input.validity.valid&&Number.isSafeInteger(n)?n:null;}
+function choice(){
+  if(!el('mode-ratio').checked){
+    const gb=integer('gb'), onvif=integer('onvif');
+    return gb!==null&&onvif!==null&&Number.isSafeInteger(gb+onvif)&&gb+onvif>0?{gb,onvif}:null;
+  }
+  const total=integer('total'), gbw=integer('gb-weight'), onw=integer('onvif-weight');
+  if(total===null||gbw===null||onw===null||(gbw===0&&onw===0))return null;
+  const G=BigInt(gbw), O=BigInt(onw), T=BigInt(total), W=G+O;
+  let gb=T*G/W, onvif=T*O/W;
+  if(gb+onvif<T){if(T*G%W>=T*O%W)gb++;else onvif++;}
+  return {gb:Number(gb),onvif:Number(onvif)};
+}
+function preview(){
+  const ratio=el('mode-ratio').checked;
+  el('ratio-fields').hidden=!ratio;el('ratio-note').hidden=!ratio;el('count-fields').hidden=ratio;
+  for(const id of ['total','gb-weight','onvif-weight'])el(id).disabled=!ratio;
+  for(const id of ['gb','onvif'])el(id).disabled=ratio;
+  const c=choice();
+  put('gb-preview',fmt(c?.gb));put('onvif-preview',fmt(c?.onvif));
+}
+async function api(path,method='GET',body){
+  const response=await fetch(path,{method,cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000),
+    ...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
+  let data; try{data=await response.json();}catch{throw new Error('服务端返回了无法读取的响应（HTTP '+response.status+'）。');}
+  if(!response.ok)throw new Error(data?.error||('请求失败（HTTP '+response.status+'）。'));
+  return data;
+}
+async function refresh(){
+  if(pending)return;
+  const version=revision;
+  try{
+    const data=await api('/api/status');
+    if(version!==revision)return;
+    if(!data||!Object.hasOwn(labels,data.state))throw new Error('状态无效');
+    connected=true;put('connectivity','状态已同步');render(data);
+  }catch{
+    if(version!==revision)return;
+    connected=false;put('connectivity','状态连接中断，显示上次记录');controls();
+  }
+}
+async function act(path){
+  if(pending||!connected)return;
+  pending=true;revision++;controls();problem('action-error','');
+  try{
+    const data=await api(path,'POST');
+    if(data&&Object.hasOwn(labels,data.state))render(data);
+  }catch(e){problem('action-error',e.message||'操作请求未确认，请查看当前状态。');}
+  finally{pending=false;await refresh();}
+}
+el('config').addEventListener('input',preview);
+el('config').addEventListener('submit',e=>{
+  e.preventDefault();
+  if(el('init').disabled)return;
+  const c=choice(), rate=integer('rate'), steady=integer('steady');
+  if(!c||rate===null||steady===null){problem('action-error','请填写有效的整数路数、权重、速率和时长。');return;}
+  void act('/api/init?'+new URLSearchParams({...c,rate,steady}));
+});
+for(const btn of document.querySelectorAll('[data-preset]'))btn.addEventListener('click',()=>{
+  const [gb,onvif]=btn.dataset.preset.split(',');
+  el('mode-count').checked=true;el('gb').value=gb;el('onvif').value=onvif;preview();problem('action-error','');
+});
+el('start').addEventListener('click',()=>void act('/api/start'));
+el('stop').addEventListener('click',()=>void act('/api/stop'));
+async function poll(){await refresh();setTimeout(poll,document.hidden?4000:900);}
+const nativeStates={IDLE:'待启动',INITIALIZING:'初始化中',RAMPING:'注册爬坡',STEADY:'稳态运行',DRAINING:'注销中',COOLDOWN:'空载观察',COMPLETE:'已完成',FAILED:'本轮失败',CANCELLED:'已取消',UNKNOWN:'结果待复核'};
+const nativePhases={IDLE:'',INITIALIZING:'initial',RAMPING:'ramp',STEADY:'steady',DRAINING:'drain',COOLDOWN:'cooldown'};
+const nativeVerdicts={PASS:['通过','pass'],FAIL:['未通过','fail'],PENDING:['待最终核验','pending'],UNVERIFIED:['未核验','pending']};
+const nativePorts={'tcp-single':25112,'tcp-pair':25112,'tcp-smoke':25112,'tcp-10k':25060};
+const nativeProfiles={'tcp-single':'TCP 单设备 · 1 台','tcp-pair':'TCP 小批量 · 2 台','tcp-smoke':'TCP 冒烟 · 128 台','tcp-10k':'TCP 稳态 · 1 万连接'};
+const nativeTerminal=['COMPLETE','FAILED','CANCELLED'];
+const tabNames=['baseline','native'];
+const svgNamespace='http://www.w3.org/2000/svg';
+let selectedTab='native', nativeSnapshot=null, nativePending=false, nativeConnected=false;
+let nativeRevision=0, nativeTimer=0, nativeRun=null, nativeWaves=new Map();
+let taskConfig=null, taskConfigVersion=0, taskOpen=false;
+let nativeReport=null,nativeReportId=null;
+const nativeNum=n=>Number.isFinite(n)&&n>=0;
+const msFmt=n=>nativeNum(n)?new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(n)+' ms':'—';
+function nativeControls(){
+  const s=nativeSnapshot, interactive=nativeConnected&&!nativePending&&s?.configured===true;
+  const pick=taskOpen&&interactive&&!s.active&&(s.state==='IDLE'||nativeTerminal.includes(s.state))&&taskConfig?.configured===true&&!legacyInFlight();
+  const nativeActive=s?.active===true;
+  const crossBlocked=nativeActive||s?.state==='UNKNOWN';
+  el('native-profile').disabled=!pick;
+  el('native-single').disabled=!(pick && taskConfig.profiles.some(p=>p.id==='tcp-single'));
+  el('native-start').disabled=!(pick&&selectedProfile());
+  el('task-password').disabled=!(pick&&taskConfig.allowCredentialOverride===true);
+  if(taskOpen&&taskConfig){put('task-availability',pick?(selectedProfile()?'已核对服务端配置，可以提交。':'已核对服务端配置；请选择场景。'):!nativeConnected?'暂不能确认运行状态，提交已禁用。':!taskConfig.configured?'原生运行器未配置，不可启动。':'现在无法新建：已有任务，或等待停止及核验完成。');}
+  el('native-stop').disabled=!(interactive&&nativeActive&&['INITIALIZING','RAMPING','STEADY'].includes(s.state));
+  el('native-reset').disabled=!(interactive&&!nativeActive&&nativeTerminal.includes(s.state));
+  const hasReport=nativeConnected&&s?.reportReady===true;
+  el('native-report').hidden=!hasReport;
+  const previous=el('previous-report');
+  previous.hidden=!s?.previousReportId;
+  if(!previous.hidden)previous.href='/api/native/reports/'+encodeURIComponent(s.previousReportId);
+  el('native-report-pending').hidden=hasReport;
+  if(crossBlocked)for(const id of ['parameters','init','start'])el(id).disabled=true;
+}
+function svgPart(tag,attrs){
+  const n=document.createElementNS(svgNamespace,tag);
+  for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
+  return n;
+}
+function strokeLine(svg, attrs){svg.append(svgPart('line',attrs));}
+function axisLabel(svg,x,y,label,anchor='start'){
+  const t=svgPart('text',{x,y,fill:'#577082','font-size':10,'font-family':'ui-monospace,monospace','text-anchor':anchor});
+  t.textContent=label;svg.append(t);
+}
+function renderPlot(id,series,options){
+  const svg=el(id);
+  const values=series.flatMap(s=>s.points);
+  svg.toggleAttribute('hidden',values.length===0);
+  svg.replaceChildren();
+  if(!values.length)return;
+  const xMin=options.xMin??Math.min(0,...values.map(p=>p[0]));
+  const xMax=Math.max(xMin+1,options.xMax??Math.max(...values.map(p=>p[0])));
+  const yPeak=Math.max(options.minimum??1,...values.map(p=>p[1]));
+  const increment=Math.pow(10,Math.floor(Math.log10(yPeak)))/2;
+  const yMax=Math.ceil(yPeak/increment)*increment;
+  const x=n=>40+405*(n-xMin)/(xMax-xMin);
+  const y=n=>106-96*n/yMax;
+  for(let i=0;i<=3;i++){
+    const v=yMax*i/3;
+    strokeLine(svg,{x1:40,x2:445,y1:y(v),y2:y(v),stroke:'#e3edf2'});
+    axisLabel(svg,4,y(v)+3,fmtAxis(v));
+  }
+  for(let i=0;i<=4;i++){
+    const v=xMin+(xMax-xMin)*i/4;
+    axisLabel(svg,x(v),124,options.xLabel(v),'middle');
+  }
+  for(const s of series){
+    const coords=s.points;
+    if(!coords.length)continue;
+    const path=coords.map(([xx,yy],i)=>
+      (i&&(!s.maximumGap||xx-coords[i-1][0]<=s.maximumGap)?'L':'M')+x(xx).toFixed(2)+' '+y(yy).toFixed(2)).join(' ');
+    svg.append(svgPart('path',{d:path,fill:'none',stroke:s.color,'stroke-width':1.5,'vector-effect':'non-scaling-stroke'}));
+    if(coords.length<=20){
+      for(const [xx,yy] of coords){
+        const circle=svgPart('circle',{cx:x(xx),cy:y(yy),r:2.5,fill:s.color});
+        const title=svgPart('title',{});title.textContent=options.xLabel(xx)+'：'+fmtAxis(yy)+' '+options.unit;
+        circle.append(title);svg.append(circle);
+      }
+    }
+  }
+}
+function fmtAxis(value){return new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(value);}
+function csvObjects(csv){
+  if(csv.length>6e6)return [];
+  const rows=[];let row=[],value='',quoted=false;
+  for(let i=0;i<=csv.length;i++){
+    const ch=csv[i]??'\n';
+    if(ch==='"'){
+      if(quoted&&csv[i+1]==='"'){value+='"';i++;}
+      else quoted=!quoted;
+    }else if(!quoted&&(ch===','||ch==='\n')){
+      row.push(value.replace(/\r$/,''));
+      value='';
+      if(ch==='\n'){if(row.some(Boolean))rows.push(row);row=[];}
+    }else{value+=ch;}
+  }
+  const cols=rows.shift()??[];
+  if(cols.length===0)return [];
+  cols[0]=cols[0].replace(/^\uFEFF/,'');
+  return rows.slice(0,30000).filter(values=>values.length===cols.length).map(values=>Object.fromEntries(values.map((v,i)=>[cols[i],v])));
+}
+const csvNum=v=>typeof v==='string'&&v.trim()!==''&&Number.isFinite(Number(v))?Number(v):null;
+function pairRows(rows,x,y,divide=1){
+  return rows.map(r=>[csvNum(r[x]),csvNum(r[y])]).filter(p=>p[0]!==null&&p[1]!==null&&p[1]>=0).map(([a,b])=>[a,b/divide]).sort((a,b)=>a[0]-b[0]);
+}
+function drawVerifiedExtras(){
+  const report=nativeReport;
+  const memory=report?.memory??[], heap=report?.heap??[];
+  const hasMemory=memory.length>0||heap.length>0;
+  el('native-memory-empty').hidden=hasMemory;
+  el('native-memory-legend').hidden=!hasMemory;
+  renderPlot('native-memory-chart',[{points:memory,color:'#465f98'},{points:heap,color:'#08766f'}],{unit:'MiB',minimum:16,xMin:0,xLabel:v=>fmtAxis(v/60)+'m'});
+  put('native-peak-rss',memory.length?new Intl.NumberFormat('zh-CN',{maximumFractionDigits:2}).format(memory.reduce((max,p)=>Math.max(max,p[1]),0)/1024)+' GiB':'—');
+  put('native-memory-note',memory.length?'报告已核验 · 进程采样峰值':'仅在报告核验后展示');
+  const t=report?.dialogs??[];
+  put('native-pointplay-p99',t.length?msFmt(t[Math.ceil(t.length*.99)-1]):'—');
+  put('native-pointplay-note',t.length?fmt(t.length)+' 笔匹配事务 · 不含媒体':'仅在报告核验后展示');
+  if(report?.connections>0){
+    put('native-connections',fmt(report.connections));
+    put('native-connections-note','报告内注册表峰值 · 当前 '+fmt(nativeSnapshot?.progress?.connections));
+  }else{
+    put('native-connections',fmt(nativeSnapshot?.progress?.connections));
+    put('native-connections-note','已确认的本机连接');
+  }
+}
+const reportFiles=['heartbeat-rounds.csv','pointplay.csv','server-proc.csv','server-jvm.csv','native-registry.csv'];
+async function getVerifiedReport(s){
+  if(!s.reportReady||!s.runId||nativeReportId===s.runId)return;
+  const id=s.runId;nativeReportId=id;
+  const rows=await Promise.all(reportFiles.map(async name=>{
+    try{
+      const r=await fetch('/api/native/report/'+name,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(8000)});
+      return r.ok?csvObjects(await r.text()):[];
+    }catch{return [];}
+  }));
+  if(nativeSnapshot?.runId!==id||!nativeSnapshot.reportReady||nativeReportId!==id)return;
+  const waves=pairRows(rows[0],'round','lat_p99');
+  const dialogs=rows[1].filter(p=>String(p.ok).toLowerCase()==='true').map(p=>csvNum(p.dialog_rt_ms))
+    .filter(r=>r!==null&&r>=0).sort((a,b)=>a-b);
+  const memory=pairRows(rows[2],'elapsed_s','rss_kib',1024).filter(p=>p[0]>=0);
+  const heap=pairRows(rows[3],'elapsed_s','heap_post_gc',1048576).filter(p=>p[0]>=0);
+  const connections=Math.max(0,...rows[4].map(p=>csvNum(p.sessions)??0));
+  nativeReport={waves,dialogs,memory,heap,connections};
+  nativeChart(nativeSnapshot.progress??{});
+  drawVerifiedExtras();
+}
+function nativeChart(progress){
+  if(nativeNum(progress.round)&&progress.round>0){
+    if(nativeNum(progress.p99Ms))nativeWaves.set(progress.round,progress.p99Ms);
+    else nativeWaves.delete(progress.round);
+  }
+  const verified=nativeReport?.waves??[];
+  const values=verified.length?verified:[...nativeWaves].sort(([a],[b])=>a-b);
+  el('native-chart-empty').hidden=values.length>0;
+  put('native-chart-source',verified.length?'报告采样':values.length?'实时采样':'等待采样');
+  renderPlot('native-chart',[{points:values,color:'#08766f',maximumGap:1}],{unit:'ms',minimum:10,xMin:1,xMax:progress.totalRounds||undefined,
+    xLabel:v=>Math.round(v)+' 轮'});
+  put('native-chart-note',values.length?(verified.length?'已核验报告包含 ':'本页收到 ')+fmt(values.length)+' 个零散或连续轮次采样；缺失轮次不连线。':'');
+}
+function acceptNative(s){
+  if(!s||!Object.hasOwn(nativeStates,s.state)||typeof s.configured!=='boolean'||typeof s.active!=='boolean')throw new Error('状态无效');
+  const p=s.progress&&typeof s.progress==='object'?s.progress:{};
+  if(nativeRun!==s.runId||!s.reportReady&&nativeReport){nativeRun=s.runId;nativeWaves=new Map();nativeReport=null;nativeReportId=null;}
+  nativeSnapshot=s;nativeConnected=true;
+  const phase=nativePhases[s.state]||(s.active?s.phase:'');
+  const phaseOrder=['initial','ramp','steady','drain','cooldown'];
+  for(const node of document.querySelectorAll('.native-steps [data-phase]')){
+    const at=phaseOrder.indexOf(node.dataset.phase);
+    node.toggleAttribute('data-done',at<phaseOrder.indexOf(phase)||s.state==='COMPLETE'&&[
+      p.round>0,p.round>0,s.verdicts?.signal==='PASS',s.verdicts?.cleanup==='PASS',s.verdicts?.memory==='PASS',
+    ][at]===true);
+    if(node.dataset.phase===phase)node.setAttribute('aria-current','step');else node.removeAttribute('aria-current');
+  }
+  el('native-state').dataset.tone=s.state==='FAILED'?'fail':s.state==='COMPLETE'&&s.verdicts?.signal==='PASS'?'pass':'pending';
+  const memVerdict=nativeVerdicts[s.verdicts?.memory]||nativeVerdicts.UNVERIFIED;
+  put('native-memory-badge','回收'+memVerdict[0]);el('native-memory-badge').dataset.tone=memVerdict[1];
+  put('native-state',s.configured?(s.state==='COMPLETE'&&s.verdicts?.signal==='PASS'?'信令达标':nativeStates[s.state]):'原生运行器未配置');
+  put('native-connectivity','本机状态已同步');
+  put('native-run',s.runId||'—');
+  put('native-run-profile',nativeProfiles[s.profile]||'—');
+  for(const k of ['connections','acks','misses'])put('native-'+k,fmt(p[k]));
+  put('native-round',nativeNum(p.round)&&nativeNum(p.totalRounds)?fmt(p.round)+' / '+fmt(p.totalRounds):'—');
+  put('native-p99',msFmt(p.p99Ms));
+  put('native-time',clock(p.elapsedMs??s.elapsedMs));
+  for(const k of ['signal','pointplay','cleanup','memory','udpCold']){
+    const key='native-verdict-'+k, v=s.verdicts?.[k];
+    const [label,tone]=Object.hasOwn(nativeVerdicts,v)?nativeVerdicts[v]:nativeVerdicts.UNVERIFIED;
+    put(key,label);el(key).dataset.tone=tone;
+  }
+  problem('native-message',typeof s.message==='string'&&s.message?s.message:!s.configured?'请先由本机管理员配置原生运行器。':s.state==='UNKNOWN'?'上一次清理未确认，暂不能开始新一轮。':'');
+  nativeChart(p);drawVerifiedExtras();controls();nativeControls();void getVerifiedReport(s);
+}
+async function refreshNative(){
+  if(nativePending)return;
+  const version=nativeRevision;
+  try{
+    const data=await api('/api/native/status');
+    if(version===nativeRevision&&selectedTab==='native')acceptNative(data);
+  }catch{
+    if(version!==nativeRevision||selectedTab!=='native')return;
+    nativeConnected=false;put('native-connectivity','连接中断，显示上次记录');nativeControls();
+  }
+}
+function queueNative(delay){
+  clearTimeout(nativeTimer);
+  if(selectedTab==='native')nativeTimer=setTimeout(async()=>{await refreshNative();queueNative(document.hidden?4000:900);},delay);
+}
+async function nativeAct(action){
+  const btn=el('native-'+action);
+  if(btn.disabled||nativePending||selectedTab!=='native')return;
+  const selected=selectedProfile();
+  if(action==='start'&&(!taskOpen||!selected))return;
+  let body, hasPassword=false;
+  if(action==='start'){
+    const password=taskConfig.allowCredentialOverride===true?el('task-password').value:'';
+    if(password&&!/^[A-Za-z0-9!@#%^*._+=-]{12,128}$/.test(password)){
+      problem('task-error','临时密码需为 12–128 位英文字母、数字或支持的符号（!@#%^*._+=-）。');
+      el('task-password').focus();return;
+    }
+    const u=taskConfig.upstream;
+    // Only assert the exact supported server-provided test target. UI inputs cannot set the destination.
+    if(!u||u.host!=='127.0.0.1'||u.transport!=='TCP'||!/^\d{20}$/.test(u.platformId)||selected.port!==nativePorts[selected.id]){
+      problem('task-error','本机测试配置与场景不匹配，未发起请求。');return;
+    }
+    hasPassword=password.length>0;
+    body={profile:selected.id,upstream:{host:u.host,port:selected.port,platformId:u.platformId,transport:u.transport,...(hasPassword?{password}:{})}};
+    if(hasPassword)field('task-password','');
+  }
+  nativePending=true;nativeRevision++;nativeControls();problem('native-error','');problem('task-error','');
+  try{
+    const data=await api('/api/native/'+action,'POST',body);
+    if(!data||!Object.hasOwn(nativeStates,data.state))throw new Error('任务未确认，请查看服务端状态。');
+    acceptNative(data);
+    if(action==='start')location.hash='native';
+  }catch(e){
+    problem(taskOpen?'task-error':'native-error',hasPassword?'启动未确认。请检查本机运行器状态后再试。':e.message||'操作未确认，请查看服务端状态。');
+  }finally{
+    nativePending=false;nativeControls();queueNative(0);
+  }
+}
+function selectTab(name,focus=false){
+  if(!tabNames.includes(name))return;
+  selectedTab=name;nativeRevision++;
+  for(const tab of tabNames){
+    const btn=el('tab-'+tab), selected=tab===name;
+    btn.setAttribute('aria-selected',String(selected));btn.tabIndex=selected?0:-1;
+    el(tab+'-panel').hidden=!selected||taskOpen;
+    if(selected&&focus)btn.focus();
+  }
+  if(name==='native'){
+    nativeConnected=false;
+    put('native-connectivity','正在读取本机状态');nativeControls();
+  }
+  queueNative(0);
+}
+for(const name of tabNames){
+  const btn=el('tab-'+name);
+  btn.addEventListener('click',()=>{location.hash=name;});
+  btn.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    const next=e.key==='Home'?'baseline':e.key==='End'?'native':tabNames.find(t=>t!==name);
+    location.hash=next;el('tab-'+next).focus();
+  });
+}
+el('native-single').addEventListener('click',()=>{el('native-profile').value='tcp-single';el('native-profile').dispatchEvent(new Event('change'));});
+el('native-profile').addEventListener('change',()=>{field('task-password','');problem('task-error','');renderTaskFields();nativeControls();});
+el('task-password').addEventListener('input',()=>problem('task-error',''));
+el('native-config').addEventListener('submit',e=>{e.preventDefault();void nativeAct('start');});
+el('native-stop').addEventListener('click',()=>void nativeAct('stop'));
+el('native-reset').addEventListener('click',()=>void nativeAct('reset'));
+
+function legacyInFlight(){return ['INITIALIZING','READY','RAMPING','STEADY','DRAINING','DESTROYING'].includes(snapshot?.state);}
+function selectedProfile(){return taskConfig?.profiles?.find(p=>p.id===el('native-profile').value);}
+function boundedText(v){return typeof v==='string'&&v.length<=128?v:'';}
+function field(id,value){el(id).value=value??'';}
+function seconds(v){return Number.isSafeInteger(v)&&v>0?fmt(v)+' 秒':'—';}
+function renderTaskFields(){
+  const c=taskConfig, profile=selectedProfile();
+  const upstream=c?.upstream??{}, rules=profile?.rules??c?.rules??{};
+  field('task-upstream-host',boundedText(profile?.host??upstream.host));
+  const port=profile?.port??upstream.port;
+  field('task-upstream-port',Number.isSafeInteger(port)&&port>0&&port<=65535?port:'');
+  field('task-platform-id',boundedText(profile?.platformId??upstream.platformId));
+  field('task-sip-user',upstream.usernameMode==='per-device-id'?'按设备编号使用独立用户名':boundedText(upstream.username));
+  put('task-secret-status',upstream.passwordConfigured===true?'已配置，密码仅由服务器持有':upstream.passwordConfigured===false?'服务端尚未配置，不回显':'仅由服务器持有，不回显');
+  el('task-password-label').hidden=c?.allowCredentialOverride!==true;
+  put('task-upstream-transport',upstream.transport==='TCP'?'TCP · '+(boundedText(upstream.alias)||'本地隔离测试平台'):'');
+  put('task-device-ids',boundedText(rules.deviceIdTemplate)||'—');
+  put('task-heartbeat',seconds(rules.heartbeatSeconds));
+  put('task-renewal',seconds(rules.renewalSeconds));
+  put('task-expiry',seconds(rules.registrationExpirySeconds));
+  put('native-profile-description',profile?'已选 '+nativeProfiles[profile.id]+(nativeNum(profile.steadySeconds)?' · '+seconds(profile.steadySeconds):'')+(nativeNum(profile.totalRounds)?' · '+fmt(profile.totalRounds)+' 个轮次':'')+'。确认后提交。':'选择不会启动任务。只运行你明确提交的场景。');
+}
+function setTaskOptions(profiles){
+  const select=el('native-profile'), current=select.value;
+  select.replaceChildren(new Option(profiles.length?'请选择':'暂无可用场景',''),...profiles.map(p=>new Option(nativeProfiles[p.id],p.id)));
+  if(profiles.some(p=>p.id===current))select.value=current;
+}
+async function fetchTaskConfig(){
+  const version=++taskConfigVersion;
+  taskConfig=null;setTaskOptions([]);renderTaskFields();nativeControls();
+  problem('task-error','');put('task-availability','正在检查运行器和配置…');
+  try{
+    const data=await api('/api/native/config');
+    if(version!==taskConfigVersion||!taskOpen)return;
+    if(!data||typeof data.configured!=='boolean'||!Array.isArray(data.profiles))throw new Error('服务端未提供可验收场景。');
+    const profiles=data.profiles.filter(p=>p&&typeof p.id==='string'&&Object.hasOwn(nativeProfiles,p.id));
+    taskConfig={...data,profiles};setTaskOptions(profiles);renderTaskFields();nativeControls();
+    if(!profiles.length)put('task-availability','服务端尚未提供可用场景。');
+  }catch(e){
+    if(version!==taskConfigVersion||!taskOpen)return;
+    put('task-availability','暂不能核对上级配置，无法提交任务。');
+    problem('task-error',e.message||'配置读取失败。');nativeControls();
+  }
+}
+function applyRoute(){
+  taskOpen=location.hash==='#new-task';
+  el('new-task-page').hidden=!taskOpen;
+  el('mode-tabs').hidden=taskOpen;el('dashboard-header').hidden=taskOpen;
+  const section=location.hash.slice(1)||'native';
+  put('view-name',taskOpen?'新建压测任务':section==='baseline'?'模拟器基线':'压测验收总览');
+  for(const a of el('side-nav').querySelectorAll('[data-section]')){
+    if(a.dataset.section===section)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
+  }
+  if(taskOpen){
+    selectTab('native');el('new-task-title').focus();
+    void fetchTaskConfig();
+  }else{
+    taskConfigVersion++;taskConfig=null;field('task-password','');
+    selectTab(section==='baseline'?'baseline':'native');
+    if(['performance','run-records'].includes(section))el(section).scrollIntoView();
+  }
+}
+window.addEventListener('hashchange',applyRoute);
+applyRoute();
+preview();void poll();
+</script>
+</body>
+</html>

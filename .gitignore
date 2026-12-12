@@ -23,6 +23,11 @@
 hs_err_pid*
 replay_pid*
 
+.local-lab/
+state/
+__pycache__/
+/.local-m2/
+
 # Scratch build outputs
 /target/
 /.tools/

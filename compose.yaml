@@ -1,0 +1,64 @@
+# Linux reference topology. Loopback scope deliberately avoids exposing SIP or a control API.
+name: device-simulator-lab
+services:
+  credentials:
+    image: ${DS_IMAGE:-device-simulator:local}
+    build: .
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["umask 077; if [ ! -s /run/lab/key ]; then tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48 >/run/lab/key; fi; chown 10001:10001 /run/lab/key /run/simulator"]
+    user: "0:0"
+    volumes:
+      - lab-secret:/run/lab
+      - run-state:/run/simulator
+  peer:
+    image: ${DS_IMAGE:-device-simulator:local}
+    build: .
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["io.github.lunasaw.devicesimulator.peer.SipLabPeer", "${DS_SIP_PORT:-15060}", "${DS_EVIDENCE_PORT:-18081}", "34020000002000000001", "/run/lab/key", "15"]
+    volumes:
+      - lab-secret:/run/lab:ro
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+    mem_limit: 768m
+  simulator:
+    image: ${DS_IMAGE:-device-simulator:local}
+    build: .
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      DS_GB_LAB_PORT: "${DS_SIP_PORT:-15060}"
+      DS_HTTP_PORT: "${DS_HTTP_PORT:-18090}"
+      DEVICE_SIMULATOR_SIP_PASSWORD_FILE: /run/lab/key
+    volumes:
+      - lab-secret:/run/lab:ro
+      - run-state:/run/simulator
+    depends_on:
+      credentials:
+        condition: service_completed_successfully
+      peer:
+        condition: service_started
+    mem_limit: 640m
+  jmeter:
+    profiles: [jmeter]
+    build:
+      context: .
+      dockerfile: Dockerfile.jmeter
+    image: device-simulator-jmeter:local
+    environment:
+      HEAP: "-Xms64m -Xmx256m"
+    network_mode: host
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["-n","-t","/opt/scenario/status.jmx","-Jthreads=4","-Jseconds=10","-JconsolePort=${DS_HTTP_PORT:-18090}","-l","/results/status.jtl","-j","/results/jmeter.log","-e","-o","/results/html"]
+    volumes:
+      - jmeter-results:/results
+    mem_limit: 512m
+
+volumes:
+  jmeter-results: {}
+  lab-secret: {}
+  run-state: {}
