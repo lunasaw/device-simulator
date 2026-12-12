@@ -28,7 +28,26 @@
     <plugins>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.4</version></plugin>
-      <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.9.0</version></plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.4.2</version>
+        <configuration>
+          <archive><manifest>
+            <mainClass>io.github.lunasaw.devicesimulator.gb.SingleGbMain</mainClass>
+            <addClasspath>true</addClasspath><classpathPrefix>lib/</classpathPrefix>
+          </manifest></archive>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.9.0</version>
+        <executions><execution>
+          <id>copy-runtime-dependencies</id><phase>package</phase><goals><goal>copy-dependencies</goal></goals>
+          <configuration><includeScope>runtime</includeScope><outputDirectory>${project.build.directory}/lib</outputDirectory></configuration>
+        </execution></executions>
+      </plugin>
     </plugins>
   </build>
   <profiles>
@@ -60,6 +79,18 @@
           </plugin>
         </plugins>
       </build>
+    </profile>
+    <profile>
+      <id>live-smoke</id>
+      <build><plugins><plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <version>3.5.4</version>
+        <configuration><systemPropertyVariables>
+          <simulator.jar>${project.build.directory}/${project.build.finalName}.jar</simulator.jar>
+        </systemPropertyVariables></configuration>
+        <executions><execution><goals><goal>integration-test</goal><goal>verify</goal></goals></execution></executions>
+      </plugin></plugins></build>
     </profile>
   </profiles>
 </project>

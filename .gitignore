@@ -27,3 +27,7 @@ replay_pid*
 state/
 __pycache__/
 /.local-m2/
+
+# Scratch build outputs
+/target/
+/.tools/
