@@ -92,8 +92,14 @@ public final class ConsoleServer implements AutoCloseable {
         if(nativeRuns==null){ reply(request,404,Map.of("error","NATIVE_RUNNER_UNAVAILABLE"));return; }
         if(method.equals("GET") && path.equals("/api/native/config")) { reply(request,200,nativeRuns.taskConfig());return; }
         if(method.equals("GET") && path.equals("/api/native/status")) { reply(request,200,nativeRuns.snapshot());return; }
+        String reportId=null;
+        if(method.equals("GET") && path.startsWith("/api/native/reports/")) {
+            String[] parts=path.substring("/api/native/reports/".length()).split("/",2);
+            reportId=parts[0];
+            path="/api/native/report"+(parts.length==2?"/"+parts[1]:"");
+        }
         if(method.equals("GET") && path.equals("/api/native/report")) {
-            var bytes=nativeRuns.report();
+            var bytes=nativeRuns.report(reportId);
             if(bytes==null){ reply(request,404,Map.of("error","REPORT_UNAVAILABLE"));return; }
             request.getResponseHeaders().set("Content-Security-Policy","sandbox allow-downloads; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'");
             send(request,200,"text/html; charset=utf-8",bytes);
@@ -101,7 +107,7 @@ public final class ConsoleServer implements AutoCloseable {
         }
         if(method.equals("GET") && path.startsWith("/api/native/report/")) {
             String name=path.substring("/api/native/report/".length());
-            var bytes=nativeRuns.reportCsv(name);
+            var bytes=nativeRuns.reportCsv(reportId,name);
             if(bytes==null){ reply(request,404,Map.of("error","REPORT_UNAVAILABLE"));return; }
             request.getResponseHeaders().set("Content-Disposition","attachment; filename="+name);
             send(request,200,"text/csv; charset=utf-8",bytes);

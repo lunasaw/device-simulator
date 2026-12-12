@@ -183,12 +183,19 @@ class NativeRunsTest {
             await(n,"COMPLETE");
             var report=call(server,"GET","/api/native/report");
             assertEquals(200,report.statusCode());
-            assertTrue(report.body().contains("/api/native/report/heartbeat-rounds.csv"));
+            String first="/api/native/reports/"+n.snapshot().runId();
+            assertTrue(report.body().contains(first+"/heartbeat-rounds.csv"));
             var csv=call(server,"GET","/api/native/report/heartbeat-rounds.csv");
             assertEquals(200,csv.statusCode());
             assertEquals("attachment; filename=heartbeat-rounds.csv",csv.headers().firstValue("content-disposition").orElseThrow());
             assertEquals(404,call(server,"GET","/api/native/report/sdk.log").statusCode());
             assertEquals(404,call(server,"GET","/api/native/report/%2e%2e%2flauncher.log").statusCode());
+            assertEquals(202,call(server,"POST","/api/native/start?profile=tcp-smoke").statusCode());
+            await(n,"COMPLETE");
+            assertEquals(report.body(),call(server,"GET",first).body());
+            assertEquals(csv.body(),call(server,"GET",first+"/heartbeat-rounds.csv").body());
+            assertEquals(404,call(server,"GET",first+"/sdk.log").statusCode());
+            assertEquals(404,call(server,"GET",first+"-unknown").statusCode());
         }
     }
 

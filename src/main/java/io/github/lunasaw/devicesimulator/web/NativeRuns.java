@@ -32,14 +32,15 @@ final class NativeRuns implements AutoCloseable {
     private String state = "IDLE", profile = "", runId = "", message = "", signal = "UNVERIFIED",
         pointplay = "UNVERIFIED", cleanup = "UNVERIFIED";
     private Progress progress = new Progress(0,0,0,0,0,null);
-    private Path job, report;
+    private Path job, report, previousReport;
+    private String previousReportId="";
     private long started, stopped;
     private volatile Process process;
 
     record Progress(int round,int totalRounds,int connections,long acks,long misses,Double p99Ms) {}
     record Verdicts(String signal,String pointplay,String cleanup,String memory,String udpCold) {}
     record Status(boolean configured,boolean active,String state,String profile,String phase,String runId,
-                  Progress progress,Verdicts verdicts,boolean reportReady,String message,long elapsedMs) {}
+                  Progress progress,Verdicts verdicts,boolean reportReady,String previousReportId,String message,long elapsedMs) {}
     record Target(String alias,String host,int port,String platformId,String transport,String username,
                   String usernameMode,boolean passwordConfigured) {}
     record Rules(String deviceIdTemplate,int heartbeatSeconds,int renewalSeconds,int registrationExpirySeconds,
@@ -147,7 +148,7 @@ final class NativeRuns implements AutoCloseable {
             default -> state.toLowerCase(java.util.Locale.ROOT);
         };
         return new Status(config!=null,active(),state,profile,phase,runId,progress,
-            new Verdicts(signal,pointplay,cleanup,"UNVERIFIED","UNVERIFIED"),report!=null,message,
+            new Verdicts(signal,pointplay,cleanup,"UNVERIFIED","UNVERIFIED"),report!=null,previousReportId,message,
             started==0?0:TimeUnit.NANOSECONDS.toMillis((stopped==0?System.nanoTime():stopped)-started));
     }
 
@@ -165,7 +166,7 @@ final class NativeRuns implements AutoCloseable {
     synchronized boolean start(TaskInput task) {
         String selected=task.profile;
         int rounds=profile(selected).totalRounds();
-        if (closed || config==null || active() || !state.equals("IDLE")) return false;
+        if (closed || config==null || blocksLegacy()) return false;
         String id=UUID.randomUUID().toString();
         Path newJob=root.resolve("native-"+id);
         try {
@@ -180,6 +181,11 @@ final class NativeRuns implements AutoCloseable {
             if (Files.exists(fence)) { state="UNKNOWN"; message="RUN_FENCE_UNCERTAIN"; }
             else message="LOCAL_STATE_UNAVAILABLE";
             return false;
+        }
+        if (report!=null) {
+            previousReport=report;
+            previousReportId=runId;
+            report=null;
         }
         job=newJob; started=System.nanoTime(); stopped=0;
         runId=id;
@@ -213,14 +219,22 @@ final class NativeRuns implements AutoCloseable {
         return true;
     }
 
-    synchronized byte[] report() throws IOException {
+    private Path reportFor(String id) {
+        if (id==null || runId.equals(id)) return report;
+        return previousReportId.equals(id) ? previousReport : null;
+    }
+
+    synchronized byte[] report(String id) throws IOException {
+        Path report=reportFor(id);
         if (report==null) return null;
         String html=new String(bounded(report,2_000_000),StandardCharsets.UTF_8);
-        for(String name:REPORT_CSV) html=html.replace("href=\""+name+"\"","href=\"/api/native/report/"+name+"\" download");
+        String base="/api/native/reports/"+(id==null ? runId : id)+"/";
+        for(String name:REPORT_CSV) html=html.replace("href=\""+name+"\"","href=\""+base+name+"\" download");
         return html.getBytes(StandardCharsets.UTF_8);
     }
 
-    synchronized byte[] reportCsv(String name) throws IOException {
+    synchronized byte[] reportCsv(String id,String name) throws IOException {
+        Path report=reportFor(id);
         return report==null || !REPORT_CSV.contains(name) ? null : bounded(report.resolveSibling(name),12_000_000);
     }
 
