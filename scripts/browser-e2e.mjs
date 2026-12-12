@@ -82,7 +82,9 @@ async function main() {
 
     phase = 'render';
     assert.ok((await page.goto(base + '/'))?.ok(), 'candidate HTML cannot load');
-    await page.getByRole('heading', { name: '设备压测控制台' }).waitFor();
+    assert.equal(await page.title(), '设备压测控制台');
+    await page.getByRole('tab', { name: '模拟器基线' }).click();
+    await page.getByRole('heading', { name: '配置设备规模' }).waitFor();
     await exact('connectivity', '状态已同步');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '390px view overflows');
 

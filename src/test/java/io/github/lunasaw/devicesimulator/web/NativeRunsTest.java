@@ -196,6 +196,16 @@ class NativeRunsTest {
             assertEquals(csv.body(),call(server,"GET",first+"/heartbeat-rounds.csv").body());
             assertEquals(404,call(server,"GET",first+"/sdk.log").statusCode());
             assertEquals(404,call(server,"GET",first+"-unknown").statusCode());
+
+            String previous="/api/native/reports/"+n.snapshot().runId();
+            Files.writeString(directory.resolve("report.py"),"raise SystemExit(1)\n");
+            assertEquals(202,call(server,"POST","/api/native/start?profile=tcp-smoke").statusCode());
+            await(n,"FAILED");
+            assertEquals("SIGNAL_VERIFIED_REPORT_UNAVAILABLE",n.snapshot().message());
+            assertFalse(n.snapshot().reportReady());
+            assertEquals("PASS",n.snapshot().verdicts().cleanup());
+            assertEquals(404,call(server,"GET","/api/native/report").statusCode());
+            assertEquals(200,call(server,"GET",previous).statusCode());
         }
     }
 

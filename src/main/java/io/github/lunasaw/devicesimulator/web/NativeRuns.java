@@ -290,7 +290,7 @@ final class NativeRuns implements AutoCloseable {
                     && dialogs!=null && dialogs.path("failed").asInt(-1)==0
                     && dialogs.path("distinct_dialogs").asInt()==(selected==TEN_K?1200:selected==SINGLE?3:6)
                     && dialogs.path("latency_p99_under_1s").asBoolean()) {
-                outcome="COMPLETE"; msg="SIGNAL_AND_POINTPLAY_VERIFIED_MEMORY_UNVERIFIED";
+                outcome="FAILED"; msg="SIGNAL_VERIFIED_REPORT_UNAVAILABLE";
                 endingSignal=endingPlay="PASS";
                 Path out=work.resolve("report");
                 var create=new ProcessBuilder("/usr/bin/python3","-I",config.runner.resolveSibling("report.py").toString(),
@@ -299,8 +299,14 @@ final class NativeRuns implements AutoCloseable {
                 create.redirectErrorStream(true).redirectOutput(work.resolve("report.log").toFile());
                 var generator=create.start();
                 if (!generator.waitFor(50,TimeUnit.SECONDS)) { generator.destroyForcibly(); }
-                else if (generator.exitValue()==0 && Files.isRegularFile(out.resolve("index.html"),LinkOption.NOFOLLOW_LINKS))
-                    readyReport=out.resolve("index.html");
+                else if (generator.exitValue()==0) {
+                    Path index=out.resolve("index.html");
+                    if (bounded(index,2_000_000).length>0) {
+                        readyReport=index;
+                        outcome="COMPLETE";
+                        msg="SIGNAL_AND_POINTPLAY_VERIFIED_MEMORY_UNVERIFIED";
+                    }
+                }
             } else {
                 outcome="FAILED";msg="SIGNAL_OR_POINTPLAY_VERIFICATION_FAILED";
                 endingSignal="UNVERIFIED";endingPlay="UNVERIFIED";
@@ -308,7 +314,7 @@ final class NativeRuns implements AutoCloseable {
                 if (dialogs!=null && dialogs.path("failed").asInt(0)>0) endingPlay="FAIL";
             }
         } catch (IOException | RuntimeException failure) {
-            if (verifiedClean && outcome.equals("COMPLETE")) msg="SIGNAL_VERIFIED_REPORT_UNAVAILABLE";
+            // Keep the failure state for the last stage reached.
         } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         finally {
             if(password!=null) java.util.Arrays.fill(password,(byte)0);
