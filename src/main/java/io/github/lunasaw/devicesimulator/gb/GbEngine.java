@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.gb;
 
 import io.github.lunasaw.devicesimulator.core.ProtocolEngine;
+import io.github.lunasaw.devicesimulator.gb.media.LabLiveDispatcher;
 import io.github.lunasaw.sip.common.entity.FromDevice;
 import io.github.lunasaw.sip.common.entity.ToDevice;
 import io.github.lunasaw.sip.common.transmit.request.SipRequestBuilderFactory;
@@ -17,6 +18,9 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
 import java.util.HashMap;
@@ -61,11 +65,15 @@ public final class GbEngine implements ProtocolEngine {
     private static final String DEFAULT_SERVER_ID = "34020000002000000001";
     private static final int EXPIRES = 240;
     private static final int TRANSACTION_MS = 2300;
+    private static final DateTimeFormatter POSITION_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss");
     private final DatagramSocket socket;
+    private final LabLiveDispatcher liveMedia;
     private final MessageFactory parser;
     private final XMLInputFactory xmlFactory;
     private final String localIp;
     private final String remoteIp;
+    private final InetAddress remoteAddress;
+    private final int commandPort;
     private final int port;
     private final String serverId;
     private final Function<String, String> passwords;
@@ -88,12 +96,32 @@ public final class GbEngine implements ProtocolEngine {
                 "true".equals(System.getenv("DEVICE_SIMULATOR_SIP_ALLOW_PRIVATE")));
     }
 
+    /** Media is disabled unless the embedding isolated lab explicitly supplies a fixed-fixture provider. */
+    public GbEngine(String host, int port, LabLiveDispatcher.Configuration liveMedia) {
+        this(host,port,configuredServerId(),configuredPasswords(),false,Objects.requireNonNull(liveMedia));
+    }
+
     GbEngine(String host, int port, String serverId, Function<String, String> passwords, boolean allowPrivate) {
-        if (port < 1 || port > 65535) throw new IllegalArgumentException("Invalid lab SIP port");
+        this(host,port,serverId,passwords,allowPrivate,null);
+    }
+
+    GbEngine(String host, int port, String serverId, Function<String, String> passwords, boolean allowPrivate,
+            LabLiveDispatcher.Configuration mediaConfig) {
+        this(host,port,serverId,passwords,allowPrivate,mediaConfig,port);
+    }
+
+    GbEngine(String host, int port, String serverId, Function<String, String> passwords, boolean allowPrivate,
+            LabLiveDispatcher.Configuration mediaConfig, int commandPort) {
+        if (port < 1 || port > 65535 || commandPort < 1 || commandPort > 65535)
+            throw new IllegalArgumentException("Invalid lab SIP port");
         if (!validId(serverId)) throw new IllegalArgumentException("Invalid lab SIP server ID");
         InetAddress target = labAddress(host, allowPrivate);
         this.port = port;
         this.remoteIp = target.getHostAddress();
+        this.remoteAddress = target;
+        this.commandPort = commandPort;
+        if (mediaConfig!=null && !"127.0.0.1".equals(remoteIp))
+            throw new IllegalArgumentException("Media requires the fixed IPv4 loopback lab peer");
         this.serverId = serverId;
         this.passwords = Objects.requireNonNull(passwords);
         try {
@@ -106,15 +134,32 @@ public final class GbEngine implements ProtocolEngine {
         xmlFactory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
         DatagramSocket opened = null;
         try {
-            opened = new DatagramSocket();
+            if (commandPort == port) {
+                opened = new DatagramSocket();
+                opened.connect(new InetSocketAddress(target, port));
+            } else {
+                // Bind the same routed local address as the connected path so Contact stays reachable.
+                // The peer IP remains fixed; only command MESSAGE may arrive on the explicit second port.
+                try (var route = new DatagramSocket()) {
+                    route.connect(new InetSocketAddress(target, port));
+                    opened = new DatagramSocket(null);
+                    opened.bind(new InetSocketAddress(route.getLocalAddress(), 0));
+                }
+            }
             opened.setReceiveBufferSize(1024 * 1024);
-            opened.connect(new InetSocketAddress(target, port));
             socket = opened;
         } catch (IOException e) {
             if (opened != null) opened.close();
             throw new IllegalStateException("Could not open SIP lab socket", e);
         }
         localIp = socket.getLocalAddress().getHostAddress();
+        try {
+            liveMedia=mediaConfig==null?null:new LabLiveDispatcher(serverId,port,socket.getLocalPort(),
+                    mediaConfig,this::mediaDeviceOnline,this::sendMediaResponse);
+        } catch (RuntimeException failure) {
+            socket.close();
+            throw failure;
+        }
         deadlines = new ScheduledThreadPoolExecutor(1, task -> {
             var thread = new Thread(task, "gb-lab-deadlines");
             thread.setDaemon(true);
@@ -177,15 +222,20 @@ public final class GbEngine implements ProtocolEngine {
             return no();
         }
         return device.exclusive(() -> {
-            if (device.online) return yes();
+            if (device.online && !device.mediaBlocked) return yes();
             return register(device, EXPIRES).thenApply(ok -> {
-                if (ok) device.online = true;
+                if (ok) {
+                    device.mediaBlocked=false;
+                    device.online = true;
+                }
                 return ok;
             });
         });
     }
 
-    @Override public CompletableFuture<Boolean> tick(String deviceId) {
+    @Override public CompletableFuture<Boolean> tick(String deviceId) { return tick(deviceId,true); }
+
+    CompletableFuture<Boolean> tick(String deviceId, boolean autoRenew) {
         var device = devices.get(deviceId);
         if (closed.get() || device == null) return no();
         return device.exclusive(() -> {
@@ -193,7 +243,7 @@ public final class GbEngine implements ProtocolEngine {
             var heartbeat = message(device, "<Notify><CmdType>Keepalive</CmdType><SN>" + device.sn()
                     + "</SN><DeviceID>" + device.id + "</DeviceID><Status>OK</Status></Notify>");
             return heartbeat.thenApply(ok -> {
-                if (Boolean.TRUE.equals(ok)) maybeRenew(device);
+                if (autoRenew && Boolean.TRUE.equals(ok)) maybeRenew(device);
                 return ok;
             });
         });
@@ -217,16 +267,77 @@ public final class GbEngine implements ProtocolEngine {
     }
 
     @Override public CompletableFuture<Boolean> stop(String deviceId) {
-        var device = devices.get(deviceId);
-        if (closed.get() || device == null) return no();
-        // A lost initial response may still mean the peer accepted the device.
-        return device.exclusive(() -> device.renewal.thenCompose(ignored -> register(device, 0)).thenApply(ok -> {
-            if (ok) {
-                device.online = false;
-                devices.remove(deviceId, device);
+        return manualUnregister(deviceId).thenApply(Outcome::accepted);
+    }
+
+    CompletableFuture<Outcome> manualRegister(String id) {
+        if (closed.get() || !validId(id)) return outcome("local_error");
+        var device = devices.computeIfAbsent(id, key -> new Device(key,localIp,socket.getLocalPort()));
+        return device.exclusiveOutcome(() -> registerOutcome(device, EXPIRES).thenApply(result -> {
+            if (result.accepted()) {
+                device.mediaBlocked=false;
+                device.online=true;
             }
-            return ok;
+            return result;
         }));
+    }
+
+    CompletableFuture<Outcome> manualUnregister(String id) {
+        var device = devices.get(id);
+        if (closed.get() || device == null) return outcome("not_registered");
+        // Even when REGISTER acknowledgement was lost, attempt Expires:0.
+        return device.exclusiveOutcome(() -> {
+            if (liveMedia != null) {
+                device.mediaBlocked=true;
+                liveMedia.withdraw(id);
+            }
+            return device.renewal.thenCompose(ignored -> registerOutcome(device,0)).thenApply(result -> {
+                if (result.accepted()) {
+                    device.online=false;
+                    devices.remove(id,device);
+                }
+                return result;
+            });
+        });
+    }
+
+    boolean registered(String id) { return mediaDeviceOnline(id); }
+
+    static String positionTime(Clock stationClock) {
+        return LocalDateTime.now(stationClock).format(POSITION_TIME);
+    }
+
+    CompletableFuture<Outcome> reportSyntheticPosition(String id, Clock stationClock) {
+        var device=devices.get(id);
+        if (device==null || !registered(id)) return outcome("not_registered");
+        return device.exclusiveOutcome(() -> {
+            if (!registered(id)) return outcome("not_registered");
+            try {
+                var notify=new io.github.lunasaw.gb28181.common.entity.notify.MobilePositionNotify(
+                        "MobilePosition",String.valueOf(device.sn()),id);
+                notify.setTime(positionTime(stationClock));
+                notify.setLongitude(-140.0);
+                notify.setLatitude(0.0);
+                var writer=new java.io.StringWriter();
+                jakarta.xml.bind.JAXBContext.newInstance(notify.getClass()).createMarshaller().marshal(notify,writer);
+                return messageOutcome(device,writer.toString());
+            } catch (Exception e) {
+                return outcome("local_error");
+            }
+        });
+    }
+
+    record Outcome(String result, Integer sipStatus) {
+        boolean accepted() { return "ack".equals(result); }
+    }
+
+    private static CompletableFuture<Outcome> outcome(String result) {
+        return CompletableFuture.completedFuture(new Outcome(result,null));
+    }
+
+    private static Outcome sipOutcome(Response reply, boolean ack) {
+        if (reply==null) return new Outcome("no_final_response",null);
+        return new Outcome(ack ? "ack" : ok(reply) ? "unconfirmed" : "rejected",reply.getStatusCode());
     }
 
     public long renewalsConfirmed() {
@@ -244,28 +355,31 @@ public final class GbEngine implements ProtocolEngine {
             long receiveErrors, long timeouts, long authenticationErrors, long renewals) { }
 
     private CompletableFuture<Boolean> register(Device device, int expiry) {
+        return registerOutcome(device,expiry).thenApply(Outcome::accepted);
+    }
+
+    private CompletableFuture<Outcome> registerOutcome(Device device,int expiry) {
         try {
-            var first = registrationRequest(device, expiry);
-            return transact(first).thenCompose(reply -> {
-                if (reply == null) return no();
-                if (reply.getStatusCode() == Response.UNAUTHORIZED || reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED) {
+            return transact(registrationRequest(device,expiry)).thenCompose(reply -> {
+                if (reply != null && (reply.getStatusCode() == Response.UNAUTHORIZED
+                        || reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED)) {
                     try {
-                        String password = passwords.apply(device.id);
-                        if (password == null || password.isEmpty()) { authenticationErrors.increment(); return no(); }
-                        Request authenticated = registrationRequest(device, expiry);
-                        var credentials = authorization(authenticated, reply, device.id, password);
-                        if (credentials == null) { authenticationErrors.increment(); return no(); }
-                        authenticated.addHeader(credentials);
-                        return transact(authenticated).thenApply(confirmed -> confirmedRegistration(device, confirmed, expiry));
-                    } catch (Exception e) {
-                        authenticationErrors.increment();
-                        return no();
-                    }
+                        String password=passwords.apply(device.id);
+                        Request authenticated=registrationRequest(device,expiry);
+                        var header=(password==null || password.isEmpty())?null:
+                                authorization(authenticated,reply,device.id,password);
+                        if (header!=null) {
+                            authenticated.addHeader(header);
+                            return transact(authenticated).thenApply(finalReply ->
+                                    sipOutcome(finalReply,confirmedRegistration(device,finalReply,expiry)));
+                        }
+                    } catch (Exception ignored) { /* No usable Digest challenge. */ }
+                    authenticationErrors.increment();
                 }
-                return CompletableFuture.completedFuture(confirmedRegistration(device, reply, expiry));
+                return CompletableFuture.completedFuture(sipOutcome(reply,confirmedRegistration(device,reply,expiry)));
             });
         } catch (Exception e) {
-            return no();
+            return outcome("local_error");
         }
     }
 
@@ -351,13 +465,17 @@ public final class GbEngine implements ProtocolEngine {
         return alternate;
     }
 
-    private CompletableFuture<Boolean> message(Device device, String xml) {
+    private CompletableFuture<Boolean> message(Device device,String xml) {
+        return messageOutcome(device,"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"+xml)
+                .thenApply(Outcome::accepted);
+    }
+
+    private CompletableFuture<Outcome> messageOutcome(Device device,String xml) {
         try {
-            String content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n" + xml;
-            var request = SipRequestBuilderFactory.createMessageRequest(device.from, to(), content, UUID.randomUUID() + "@" + localIp);
-            return transact(sequence(request, device)).thenApply(GbEngine::ok);
+            var request=SipRequestBuilderFactory.createMessageRequest(device.from,to(),xml,UUID.randomUUID()+"@"+localIp);
+            return transact(sequence(request,device)).thenApply(reply -> sipOutcome(reply,ok(reply)));
         } catch (Exception e) {
-            return no();
+            return outcome("local_error");
         }
     }
 
@@ -426,8 +544,12 @@ public final class GbEngine implements ProtocolEngine {
     }
 
     private void send(String wire) throws IOException {
+        sendTo(wire, new InetSocketAddress(remoteAddress, port));
+    }
+
+    private void sendTo(String wire, InetSocketAddress peer) throws IOException {
         byte[] bytes = wire.getBytes(StandardCharsets.UTF_8);
-        socket.send(new DatagramPacket(bytes, bytes.length));
+        socket.send(new DatagramPacket(bytes, bytes.length, peer));
     }
 
     private void receive() {
@@ -436,8 +558,11 @@ public final class GbEngine implements ProtocolEngine {
             try {
                 var packet = new DatagramPacket(buffer, buffer.length);
                 socket.receive(packet);
-                if (packet.getLength() == buffer.length) continue;
+                if (packet.getLength() == buffer.length || !remoteAddress.equals(packet.getAddress())) continue;
+                int sourcePort = packet.getPort();
+                if (sourcePort != port && sourcePort != commandPort) continue;
                 var wire = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8);
+                if (sourcePort != port && !wire.startsWith("MESSAGE ")) continue;
                 if (wire.startsWith("SIP/2.0 ")) {
                     var response = parser.createResponse(wire);
                     if (response.getStatusCode() >= 200) {
@@ -451,7 +576,10 @@ public final class GbEngine implements ProtocolEngine {
                         }
                     }
                 } else if (wire.startsWith("MESSAGE ")) {
-                    handleQuery(parser.createRequest(wire));
+                    handleQuery(parser.createRequest(wire), new InetSocketAddress(remoteAddress, sourcePort));
+                } else if (liveMedia!=null && (wire.startsWith("INVITE ") || wire.startsWith("ACK ")
+                        || wire.startsWith("CANCEL ") || wire.startsWith("BYE "))) {
+                    liveMedia.handle(parser.createRequest(wire));
                 }
             } catch (Exception ignored) {
                 if (closed.get()) break;
@@ -461,7 +589,18 @@ public final class GbEngine implements ProtocolEngine {
         }
     }
 
-    private void handleQuery(Request request) throws Exception {
+    private boolean mediaDeviceOnline(String deviceId) {
+        var device=devices.get(deviceId);
+        return !closed.get() && device!=null && device.online && !device.mediaBlocked && System.nanoTime()<device.expiresAt;
+    }
+
+    private void sendMediaResponse(Response response) {
+        if (closed.get()) return;
+        try { send(response.toString()); }
+        catch(IOException cause) { throw new java.io.UncheckedIOException(cause); }
+    }
+
+    private void handleQuery(Request request, InetSocketAddress sender) throws Exception {
         var contentType = (ContentTypeHeader) request.getHeader(ContentTypeHeader.NAME);
         var bytes = request.getRawContent();
         if (contentType == null || !"Application".equalsIgnoreCase(contentType.getContentType())
@@ -470,7 +609,7 @@ public final class GbEngine implements ProtocolEngine {
         if (!(request.getRequestURI() instanceof SipURI uri)) return;
         var device = devices.get(uri.getUser());
         if (device == null || !device.online) {
-            send(SipRequestUtils.createResponse(Response.NOT_FOUND, request).toString());
+            sendTo(SipRequestUtils.createResponse(Response.NOT_FOUND, request).toString(), sender);
             return;
         }
         var query = parseQuery(bytes);
@@ -487,10 +626,10 @@ public final class GbEngine implements ProtocolEngine {
             default -> null;
         };
         if (body == null) {
-            send(SipRequestUtils.createResponse(Response.NOT_IMPLEMENTED, request).toString());
+            sendTo(SipRequestUtils.createResponse(Response.NOT_IMPLEMENTED, request).toString(), sender);
             return;
         }
-        send(SipRequestUtils.createResponse(Response.OK, request).toString());
+        sendTo(SipRequestUtils.createResponse(Response.OK, request).toString(), sender);
         message(device, "<Response><CmdType>" + query.command + "</CmdType><SN>" + query.serial
                 + "</SN><DeviceID>" + device.id + "</DeviceID>" + body + "</Response>");
     }
@@ -539,6 +678,7 @@ public final class GbEngine implements ProtocolEngine {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        if(liveMedia!=null) liveMedia.close();
         socket.close();
         deadlines.shutdownNow();
         pending.forEach((key, future) -> finish(key, future, null));
@@ -570,7 +710,7 @@ public final class GbEngine implements ProtocolEngine {
         private final AtomicInteger sequence = new AtomicInteger();
         private final AtomicInteger serial = new AtomicInteger();
         private final AtomicBoolean busy = new AtomicBoolean();
-        private volatile boolean online;
+        private volatile boolean online,mediaBlocked;
         private volatile long renewAfter;
         private volatile long expiresAt;
         private volatile CompletableFuture<Boolean> renewal = CompletableFuture.completedFuture(false);
@@ -585,16 +725,25 @@ public final class GbEngine implements ProtocolEngine {
             return Integer.toString(serial.updateAndGet(previous -> previous == 999999 ? 1 : previous + 1));
         }
 
+        CompletableFuture<Outcome> exclusiveOutcome(java.util.function.Supplier<CompletableFuture<Outcome>> action) {
+            return exclusive(action,new Outcome("busy",null),new Outcome("local_error",null));
+        }
+
         CompletableFuture<Boolean> exclusive(java.util.function.Supplier<CompletableFuture<Boolean>> action) {
-            if (!busy.compareAndSet(false, true)) return no();
+            return exclusive(action,false,false);
+        }
+
+        private <T> CompletableFuture<T> exclusive(java.util.function.Supplier<CompletableFuture<T>> action,
+                T occupied,T failure) {
+            if (!busy.compareAndSet(false,true)) return CompletableFuture.completedFuture(occupied);
             try {
-                return action.get().handle((ok, error) -> {
+                return action.get().handle((value,error) -> {
                     busy.set(false);
-                    return error == null && Boolean.TRUE.equals(ok);
+                    return error == null ? value : failure;
                 });
             } catch (RuntimeException e) {
                 busy.set(false);
-                return no();
+                return CompletableFuture.completedFuture(failure);
             }
         }
     }

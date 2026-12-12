@@ -7,6 +7,7 @@ import io.github.lunasaw.gb28181.common.entity.notify.DeviceKeepLiveNotify;
 import io.github.lunasaw.gbproxy.server.transmit.event.ServerLifecycleEvent;
 import io.github.lunasaw.gbproxy.server.transmit.event.ServerNotifyEvent;
 import io.github.lunasaw.gbproxy.server.transmit.request.message.ServerMessageRequestProcessor;
+import io.github.lunasaw.gbproxy.server.transmit.request.message.notify.MobilePositionNotifyMessageHandler;
 import io.github.lunasaw.gbproxy.server.transmit.request.message.notify.KeepaliveNotifyMessageHandler;
 import io.github.lunasaw.gbproxy.server.transmit.request.register.DigestServerAuthenticationHelper;
 import io.github.lunasaw.gbproxy.server.transmit.request.register.ServerRegisterRequestProcessor;
@@ -175,6 +176,25 @@ public final class SipLabPeer {
             }
         };
         keepalive.afterPropertiesSet();
+        var position=new MobilePositionNotifyMessageHandler(keepaliveEvents,supplier) {
+            @Override public void handForEvt(RequestEvent event) {
+                SIPRequest request=(SIPRequest)event.getRequest();
+                String id=SipUtils.getUserIdFromFromHeader(request);
+                var remote=actualSource(request);
+                if (id==null || !sessions.matchesEndpoint(id,remote.getIp(),remote.getPort(),request.getTopmostViaHeader().getTransport())) {
+                    ResponseCmd.sendResponse(Response.NOT_FOUND,event);
+                    return;
+                }
+                var body=parseXml(io.github.lunasaw.gb28181.common.entity.notify.MobilePositionNotify.class);
+                if (body==null || !id.equals(body.getDeviceId())) {
+                    ResponseCmd.sendResponse(Response.BAD_REQUEST,event);
+                    return;
+                }
+                super.handForEvt(event);
+                ResponseCmd.sendResponse(Response.OK,event);
+            }
+        };
+        position.afterPropertiesSet();
         var message = new ServerMessageRequestProcessor();
         message.setServerDeviceSupplier(supplier);
 

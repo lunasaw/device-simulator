@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class ConsoleServer implements AutoCloseable {
     private final HttpServer server;
+    private final io.github.lunasaw.devicesimulator.gb.SingleGbWeb manual;
     private final Coordinator coordinator;
     private final NativeRuns nativeRuns;
     private final Object mutation = new Object();
@@ -34,9 +35,11 @@ public final class ConsoleServer implements AutoCloseable {
             if(resource==null) throw new IOException("index.html missing");
             page=resource.readAllBytes();
         }
-        server=HttpServer.create(new InetSocketAddress("127.0.0.1",port),32);
+        server=HttpServer.create(new InetSocketAddress("1".equals(System.getenv("DS_CONTAINER_HTTP"))?"0.0.0.0":"127.0.0.1",port),32);
         server.createContext("/",this::exchange);
         server.setExecutor(workers);
+        String bundle=System.getenv("DEVICE_SIMULATOR_SIP_CONFIG_FILE");
+        manual=bundle==null?null:io.github.lunasaw.devicesimulator.gb.SingleGbWeb.mount(server,bundle);
     }
     public void start() { server.start(); }
     public int port() { return server.getAddress().getPort(); }
@@ -172,5 +175,6 @@ public final class ConsoleServer implements AutoCloseable {
         request.sendResponseHeaders(code,bytes.length);
         try(var out=request.getResponseBody()){out.write(bytes);}
     }
-    @Override public void close() { server.stop(0); workers.shutdownNow(); }
+    @Override public void close() { if(manual!=null) manual.close();
+        server.stop(0); workers.shutdownNow(); }
 }

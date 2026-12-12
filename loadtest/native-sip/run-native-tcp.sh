@@ -7,6 +7,8 @@ mode=${1:-}
 out_parent=${SIP_EVIDENCE_ROOT:-"$PWD"}
 sdk_sha=3327ec381f01a7ad30d23e6866df399e0119f2ed52364bdb796ffb81be33cb2d
 case "$mode" in
+ single) port=25112; duration=70; dialogs=3; expected="sessions=0 register=2 challenge=3 online=2 offline=1 keepalive=3" ;;
+ pair) port=25112; duration=70; dialogs=6; expected="sessions=0 register=4 challenge=6 online=4 offline=2 keepalive=6" ;;
  smoke) port=25112; duration=70; dialogs=6; expected='sessions=0 register=143 challenge=271 online=143 offline=128 keepalive=384' ;;
  acceptance) port=25060; duration=750; dialogs=1200; expected='sessions=0 register=50000 challenge=60000 online=50000 offline=10000 keepalive=1200000'; minimum_fd=11000
   [[ ${LOCAL_SIP_COMBINED_APPROVED:-} == 1 ]] || { echo 'Set LOCAL_SIP_COMBINED_APPROVED=1 for the local load profile'; exit 2; }
@@ -14,7 +16,7 @@ case "$mode" in
   flock -w 60 9 || { echo 'Local lab lock busy'; exit 3; }
   fd="$(ulimit -n)"; [[ "$fd" == unlimited || "$fd" -ge "$minimum_fd" ]] || { echo "Open-file soft limit must be at least $minimum_fd per process"; exit 4; }
   ;;
- *) echo 'usage: run-native-tcp.sh smoke|acceptance'; exit 2 ;;
+ *) echo 'usage: run-native-tcp.sh single|pair|smoke|acceptance'; exit 2 ;;
 esac
 : "${JAVA_HOME:?Set JAVA_HOME to an existing Java 17 JDK}"
 : "${SIP_SDK_CLASSPATH:?Provide the exact prebuilt native SDK candidate dependency classpath}"
@@ -47,6 +49,11 @@ for path in "${entries[@]}"; do
 done
 [[ "$common" ]] || { echo 'Required native sip-common jar not found'; exit 4; }
 got="$(sha256sum "$common" | awk '{print $1}')"
+# The two short development samples also support this pinned released SDK.
+released_sha=ebfd347162049dbcc1e26cf3fe13a2feccae7f74eb4161dd86672e61e020cd91
+if [[ ( "$mode" == single || "$mode" == pair ) && "$got" == "$released_sha" ]]; then
+ sdk_sha=$released_sha
+fi
 [[ "$got" == "$sdk_sha" ]] || { printf 'Wrong Sip-Proxy candidate:\n expected %s\n got      %s\n' "$sdk_sha" "$got"; exit 4; }
 [[ -d "$out_parent" ]] || { echo 'SIP_EVIDENCE_ROOT must be an existing writable directory'; exit 4; }
 out_parent="$(cd "$out_parent" && pwd)"
@@ -57,7 +64,7 @@ printf 'Evidence: %s\n' "$d"
 printf '%s\n' "$version" >jdk-version.txt
 sha256sum "${entries[@]}" | awk '{n=$0;sub(/^.*\//,"",n);print $1,n}' >sdk-artifacts.sha256
 mkdir -p classes nio-overlay/sip
-unzip -p "$common" sip/config.properties >nio-overlay/sip/config.properties
+(cd nio-overlay && "$JAVA_HOME/bin/jar" xf "$common" sip/config.properties)
 printf '\ngov.nist.javax.sip.MESSAGE_PROCESSOR_FACTORY=gov.nist.javax.sip.stack.NioMessageProcessorFactory\n' >>nio-overlay/sip/config.properties
 "$JAVA_HOME/bin/javac" -cp "$SIP_SDK_CLASSPATH" -d classes "$src/CombinedPointplayServer.java"
 mkfifo control.fifo

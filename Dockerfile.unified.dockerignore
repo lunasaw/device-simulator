@@ -1,0 +1,11 @@
+**
+!target/
+!target/classes/
+!target/classes/**
+!target/dependency/
+!target/dependency/*.jar
+!loadtest/
+!loadtest/native-sip/
+!loadtest/native-sip/**
+!scripts/
+!scripts/unified-entrypoint.sh

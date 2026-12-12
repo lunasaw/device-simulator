@@ -1,7 +1,6 @@
 import array, collections, json, math, pathlib, re, sys
 d=pathlib.Path(sys.argv[1]); shape=sys.argv[2]
-assert shape in ('smoke','acceptance')
-n,rounds=(128,3) if shape=='smoke' else (10_000,120)
+n,rounds={'single':(1,3),'pair':(2,3),'smoke':(128,3),'acceptance':(10_000,120)}[shape]
 read=lambda p:[json.loads(x) for x in (d/p).read_text().splitlines()]
 summary={}
 wire=read('wire.jsonl')

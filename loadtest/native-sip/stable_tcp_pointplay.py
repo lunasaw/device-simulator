@@ -2,9 +2,9 @@
 import array, asyncio as A, collections, json, math, os, re, socket, sys, time
 from pathlib import Path
 from digest_wire import HOST,PLATFORM,digest,parse
-N,ROUNDS,PORT=(128,3,25112) if sys.argv[1:]==['smoke'] else (10000,120,25060) if sys.argv[1:]==['acceptance'] else (0,0,0)
+N,ROUNDS,PORT=(1,3,25112) if sys.argv[1:]==["single"] else (2,3,25112) if sys.argv[1:]==["pair"] else (128,3,25112) if sys.argv[1:]==['smoke'] else (10000,120,25060) if sys.argv[1:]==['acceptance'] else (0,0,0)
 assert N and HOST=='127.0.0.1' and PORT in (25112,25060)
-PLAYERS=2 if N==128 else 10
+PLAYERS=min(N,2) if N<=128 else 10
 play_fd=None
 play_out=None
 lifecycle_out=None

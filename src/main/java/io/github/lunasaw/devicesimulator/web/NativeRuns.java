@@ -46,12 +46,16 @@ final class NativeRuns implements AutoCloseable {
                  int registrationWaveSize,int maxConcurrentRegistrations) {}
     record Profile(String id,String label,int port,int totalRounds,int connections,int steadySeconds,boolean standardsOnly) {}
     record TaskConfig(boolean configured,Target upstream,Rules rules,List<Profile> profiles,boolean allowCredentialOverride) {}
+    private static final Profile SINGLE = new Profile("tcp-single","TCP Single",25112,3,1,15,true);
+    private static final Profile PAIR = new Profile("tcp-pair","TCP Pair",25112,3,2,15,true);
     private static final Profile SMOKE = new Profile("tcp-smoke","TCP Smoke",25112,3,128,15,true);
     private static final Profile TEN_K = new Profile("tcp-10k","TCP 10,000",25060,120,10000,600,true);
     private static final Rules RULES = new Rules("3402000000132{sequence:07d}",5,150,300,128,64);
 
     static Profile profile(String id) {
         return switch(id) {
+            case "tcp-single" -> SINGLE;
+            case "tcp-pair" -> PAIR;
             case "tcp-smoke" -> SMOKE;
             case "tcp-10k" -> TEN_K;
             default -> throw new IllegalArgumentException("INVALID_PROFILE");
@@ -64,7 +68,7 @@ final class NativeRuns implements AutoCloseable {
     }
 
     TaskConfig taskConfig() {
-        return new TaskConfig(config!=null,target(SMOKE),RULES,List.of(SMOKE,TEN_K),config!=null);
+        return new TaskConfig(config!=null,target(SMOKE),RULES,List.of(SMOKE,TEN_K,SINGLE,PAIR),config!=null);
     }
 
     static final class TaskInput implements AutoCloseable {
@@ -185,7 +189,7 @@ final class NativeRuns implements AutoCloseable {
         state="INITIALIZING";
         message="";
         byte[] password=task.password==null?null:task.password.clone();
-        worker.execute(() -> run(newJob,rounds,password));
+        worker.execute(() -> run(newJob,profile(selected),password));
         return true;
     }
 
@@ -220,13 +224,15 @@ final class NativeRuns implements AutoCloseable {
         return report==null || !REPORT_CSV.contains(name) ? null : bounded(report.resolveSibling(name),12_000_000);
     }
 
-    private void run(Path work,int total,byte[] password) {
+    private void run(Path work,Profile selected,byte[] password) {
+        int total=selected.totalRounds();
         boolean verifiedClean=false;
         String outcome="UNKNOWN", msg="NATIVE_TEARDOWN_UNVERIFIED";
         String endingSignal="UNVERIFIED", endingPlay="UNVERIFIED";
         Path readyReport=null;
         try {
-            String mode=total==3?"smoke":"acceptance";
+            String mode=selected.id().substring(4);
+            if ("10k".equals(mode)) mode="acceptance";
             var cmd=new ProcessBuilder("/bin/bash",config.runner.toString(),mode);
             var env=cmd.environment();
             env.keySet().removeIf(k -> k.startsWith("SIP_") || k.startsWith("LOCAL_SIP_")
@@ -268,7 +274,7 @@ final class NativeRuns implements AutoCloseable {
                     && independent.path("failures").isArray() && independent.path("failures").isEmpty()
                     && independent.path("rounds").asInt()==total && independent.path("total_gate_fail_rounds").asInt(-1)==0
                     && dialogs!=null && dialogs.path("failed").asInt(-1)==0
-                    && dialogs.path("distinct_dialogs").asInt()==(total==3?6:1200)
+                    && dialogs.path("distinct_dialogs").asInt()==(selected==TEN_K?1200:selected==SINGLE?3:6)
                     && dialogs.path("latency_p99_under_1s").asBoolean()) {
                 outcome="COMPLETE"; msg="SIGNAL_AND_POINTPLAY_VERIFIED_MEMORY_UNVERIFIED";
                 endingSignal=endingPlay="PASS";

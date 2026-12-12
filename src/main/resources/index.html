@@ -25,6 +25,7 @@ main{max-width:1600px;width:100%;min-width:0;margin:0 auto;padding:0 28px 26px}.
    <a data-section="performance" href="#performance"><span aria-hidden="true">◩</span>性能与资源</a>
    <a data-section="run-records" href="#run-records"><span aria-hidden="true">☰</span>运行记录</a>
    <a data-section="new-task" href="#new-task"><span aria-hidden="true">＋</span>新建任务</a>
+   <a id="manual-link" href="/manual/" hidden>单设备手动调试</a>
   </nav>
   <div class="aside-bottom"><strong>隔离验收环境</strong><br>本机 Sip-Proxy · 单实例<br>标准信令 · 不含媒体拉流</div>
 </aside>
@@ -174,6 +175,7 @@ main{max-width:1600px;width:100%;min-width:0;margin:0 auto;padding:0 28px 26px}.
       <section class="box task-scenario" aria-labelledby="task-scenario-title">
         <h2 id="task-scenario-title">选择场景</h2>
         <label for="native-profile">验收场景</label>
+        <button type="button" id="native-single" disabled>选择 1 台</button>
         <select id="native-profile" required disabled><option value="">等待服务端场景</option></select>
         <p id="native-profile-description" class="muted note">选择不会启动任务。只运行你明确提交的场景。</p>
         <p id="task-availability" class="muted note" role="status">正在检查运行器和配置…</p>
@@ -185,6 +187,7 @@ main{max-width:1600px;width:100%;min-width:0;margin:0 auto;padding:0 28px 26px}.
 </div>
 </main></div>
 <script>
+fetch("/manual/api/status",{cache:"no-store"}).then(r=>{if(r.ok)document.getElementById("manual-link").hidden=false;}).catch(()=>{});
 'use strict';
 const el=id=>document.getElementById(id);
 const labels={IDLE:'待初始化',INITIALIZING:'初始化中',READY:'就绪',RAMPING:'注册爬坡',STEADY:'稳态维持',DRAINING:'正在停止',DESTROYING:'销毁中',DESTROYED:'已销毁',FAILED:'失败'};
@@ -296,8 +299,8 @@ async function poll(){await refresh();setTimeout(poll,document.hidden?4000:900);
 const nativeStates={IDLE:'待启动',INITIALIZING:'初始化中',RAMPING:'注册爬坡',STEADY:'稳态运行',DRAINING:'注销中',COOLDOWN:'空载观察',COMPLETE:'已完成',FAILED:'本轮失败',CANCELLED:'已取消',UNKNOWN:'结果待复核'};
 const nativePhases={IDLE:'',INITIALIZING:'initial',RAMPING:'ramp',STEADY:'steady',DRAINING:'drain',COOLDOWN:'cooldown'};
 const nativeVerdicts={PASS:['通过','pass'],FAIL:['未通过','fail'],PENDING:['待最终核验','pending'],UNVERIFIED:['未核验','pending']};
-const nativePorts={'tcp-smoke':25112,'tcp-10k':25060};
-const nativeProfiles={'tcp-smoke':'TCP 冒烟 · 128 台','tcp-10k':'TCP 稳态 · 1 万连接'};
+const nativePorts={'tcp-single':25112,'tcp-pair':25112,'tcp-smoke':25112,'tcp-10k':25060};
+const nativeProfiles={'tcp-single':'TCP 单设备 · 1 台','tcp-pair':'TCP 小批量 · 2 台','tcp-smoke':'TCP 冒烟 · 128 台','tcp-10k':'TCP 稳态 · 1 万连接'};
 const nativeTerminal=['COMPLETE','FAILED','CANCELLED'];
 const tabNames=['baseline','native'];
 const svgNamespace='http://www.w3.org/2000/svg';
@@ -313,6 +316,7 @@ function nativeControls(){
   const nativeActive=s?.active===true;
   const crossBlocked=nativeActive||s?.state==='UNKNOWN';
   el('native-profile').disabled=!pick;
+  el('native-single').disabled=!(pick && taskConfig.profiles.some(p=>p.id==='tcp-single'));
   el('native-start').disabled=!(pick&&selectedProfile());
   el('task-password').disabled=!(pick&&taskConfig.allowCredentialOverride===true);
   if(taskOpen&&taskConfig){put('task-availability',pick?(selectedProfile()?'已核对服务端配置，可以提交。':'已核对服务端配置；请选择场景。'):!nativeConnected?'暂不能确认运行状态，提交已禁用。':!taskConfig.configured?'原生运行器未配置，不可启动。':'现在无法新建：已有任务，或等待停止及核验完成。');}
@@ -554,6 +558,7 @@ for(const name of tabNames){
     location.hash=next;el('tab-'+next).focus();
   });
 }
+el('native-single').addEventListener('click',()=>{el('native-profile').value='tcp-single';el('native-profile').dispatchEvent(new Event('change'));});
 el('native-profile').addEventListener('change',()=>{field('task-password','');problem('task-error','');renderTaskFields();nativeControls();});
 el('task-password').addEventListener('input',()=>problem('task-error',''));
 el('native-config').addEventListener('submit',e=>{e.preventDefault();void nativeAct('start');});
