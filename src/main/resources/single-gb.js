@@ -237,7 +237,63 @@ function controls() {
       (b.dataset.action === 'unregister' && state === 'unregistered');
   }
 }
+async function syncNative() {
+  const badge = byId('native-summary');
+  try {
+    const response = await fetch('/api/native/status', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4500),
+    });
+    if (response.status === 404) return;
+    if (!response.ok) throw new Error();
+    const task = await response.json();
+    if (!task.configured) return;
+    const states = {
+      IDLE: '待启动',
+      COMPLETE: '已完成',
+      FAILED: '失败',
+      CANCELLED: '已取消',
+      UNKNOWN: '待复核',
+      COOLDOWN: '空载观察',
+      DRAINING: '注销中',
+    };
+    const progress = task.progress;
+    put(
+      'native-summary',
+      '原生压测 · ' + (states[task.state] || '运行中 ' + progress.round + '/' + progress.totalRounds),
+    );
+    badge.hidden = false;
+  } catch {
+    put('native-summary', '原生压测 · 连接中断');
+  }
+  setTimeout(syncNative, document.hidden ? 10000 : 3000);
+}
+function deviceHint(state, media, demo) {
+  if (state === 'rejected') return '认证被拒绝，请检查上级配置后重新注册。';
+  if (state === 'unconfirmed') return '未收到有效确认，请核对上级状态和信令记录。';
+  if (state === 'reconnecting')
+    return demo
+      ? '正在自动重连，恢复注册后测试上级将重新点播。'
+      : '正在自动重连。恢复注册后，请在上级平台重新点播。';
+  if (media === 'disabled') return '当前配置仅支持信令。直播需要本机回环上级。';
+  if (media === 'playing')
+    return demo
+      ? '测试上级正在点播。切换到压测页面不会中断直播，注销可停止推流。'
+      : '正在持续发送合成视频。在上级平台停止点播后，可再次点播此通道。';
+  if (state === 'registered')
+    return demo
+      ? '已注册，等待本机测试上级自动点播。'
+      : '设备已上线，等待上级平台点播。设备将自动续期，掉线后自动重连。';
+  return demo
+    ? '点击「注册 / 续期」后，本机测试上级会自动点播。注销可停止直播和重连。'
+    : '点击「注册 / 续期」上线。成功后自动续期，掉线后自动重连，主动注销会停止直播和重连。';
+}
+let watchingNative = false;
 function render(data) {
+  if (data.mounted && !watchingNative) {
+    watchingNative = true;
+    syncNative();
+  }
   const { upstream, stream, media } = data;
   state = data.registration;
   byId('workspace').hidden = !data.mounted;
@@ -250,7 +306,7 @@ function render(data) {
   put('address', upstream.host + ':' + upstream.port);
   put('server', upstream.serverId);
   put('command', String(upstream.commandPort));
-  put('auth', upstream.authConfigured ? '已配置 · 不回显' : '未配置');
+  put('auth', data.demo ? '回环演示 · 免认证' : upstream.authConfigured ? '已配置 · 不回显' : '未配置');
   put('position', '经度 ' + data.longitude + '° · 纬度 ' + data.latitude + '°');
   put('online', state === 'registered' ? duration(data.onlineMs) : '—');
   put('reconnects', '自动重连 ' + data.reconnects + ' 次');
@@ -261,21 +317,12 @@ function render(data) {
   );
   put('rate', media === 'playing' ? stream.kbps + ' kbps' : '—');
   put(
-    'hint',
-    state === 'rejected'
-      ? '认证被拒绝，请检查上级配置后重新注册。'
-      : state === 'reconnecting'
-        ? '正在自动重连。恢复注册后，请在上级平台重新点播。'
-        : state === 'unconfirmed'
-          ? '未收到有效确认，请核对上级状态和信令记录。'
-          : media === 'disabled'
-            ? '当前配置仅支持信令。直播需要本机回环上级。'
-            : media === 'playing'
-              ? '正在持续发送合成视频。在上级平台停止点播后，可再次点播此通道。'
-              : state === 'registered'
-                ? '设备已上线，等待上级平台点播。设备将自动续期，掉线后自动重连。'
-                : '点击「注册 / 续期」上线。成功后自动续期，掉线后自动重连，主动注销会停止直播和重连。',
+    'preview-note',
+    data.demo
+      ? '发送端预览 · 本机测试上级收到 ' + data.demoPackets.toLocaleString('zh-CN') + ' 个 RTP 包'
+      : '预览发送端画面，平台接收情况请在上级确认。',
   );
+  put('hint', deviceHint(state, media, data.demo));
   preview(media, stream.elapsedMs);
   const history = JSON.stringify([data.events, data.heartbeats]);
   if (lastHistory !== history) {

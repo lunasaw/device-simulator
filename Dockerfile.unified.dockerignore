@@ -2,8 +2,8 @@
 !target/
 !target/classes/
 !target/classes/**
-!target/dependency/
-!target/dependency/*.jar
+!target/lib/
+!target/lib/*.jar
 !loadtest/
 !loadtest/native-sip/
 !loadtest/native-sip/**

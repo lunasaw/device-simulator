@@ -4,16 +4,44 @@
 
 The loopback console separates the simulator baseline from **Native TCP acceptance**. In that mode, open **New load test** to review the pinned SIP defaults and select a 1-, 2-, 128- or 10,000-device profile. The native mode is opt-in and addresses are not supplied by browser clients; see [host setup, evidence and verification](loadtest/native-sip/README.md) and the [implementation checklist](docs/superpowers/plans/2026-12-08-native-pressure-console.md).
 
-## Mac mini 开发小样
+## 一个容器运行单设备演示和原生压测
 
-在 arm64 Docker 上使用本机测试基础镜像 `sip-accept:1.8.10-arm64`（含 Java 17 JDK、Python 和合成上级 SDK），先运行：
+需要 JDK 17、Maven 3.9+、Python 3 和 Docker Compose。先释放本机 18090。首次构建运行以下命令。
 
 ```sh
-mvn -Dmaven.compiler.release=17 verify dependency:copy-dependencies -DincludeScope=runtime
-docker build -f Dockerfile.unified -t device-simulator:unified-dev .
+mvn -B -Dmaven.compiler.release=17 clean package
+docker compose -f compose.unified.yaml up -d --build --wait
 ```
 
-镜像默认通过 18090 提供网页。发布端口时只映射到宿主机回环，并使内外端口与 DS_HTTP_PORT 一致。在隔离网络内，网页提交任务后才会向容器自身的固定回环上级注册。任务页支持 1 台、2 台、128 台和 1 万台。前两种取三个 5 秒窗口，支持镜像内锁定的发布版 SDK。后两种沿用历史实测 SDK 校验，运行前通过 DS_NATIVE_SDK_CLASSPATH 指向只读挂载的原制品。任务生成的临时凭据和报告写入 DS_STATE_DIR。
+[控制台首页](http://127.0.0.1:18090/) 的两个入口共用一个容器和一个 HTTP 端口。浏览器刷新或切换页面不会注销设备或停止压测。
+
+- [单设备手动调试](http://127.0.0.1:18090/manual/) 选择「注册 / 续期」后，容器内的免认证测试上级会通过 UDP 发起点播。页面展示本机合成源预览和测试上级接收的 RTP 包数。点击「注销」停止，重新注册可再次点播。演示上级只接受配对的回环设备，不会联系外部平台。
+- [新建压测任务](http://127.0.0.1:18090/#new-task) 选择 1 台或 2 台，再提交。原生 TCP 任务启动独立 SDK 实例，验证注册、心跳、点播信令和注销。空载观察约 75 秒，核验完成后可打开报告。此任务不传输视频。与单设备演示并行时，两者共享容器 CPU 和内存，正式性能测量建议先注销演示设备。
+
+```sh
+docker compose -f compose.unified.yaml ps
+docker compose -f compose.unified.yaml logs --tail 50 console
+docker compose -f compose.unified.yaml stop
+docker compose -f compose.unified.yaml start
+```
+
+只发布宿主机回环端口。报告文件和未完成任务标记保存在 `console-state` 卷。重启后网页不会恢复历史图表，未确认清理的任务需要人工复核。请等任务完成后再重建容器，保留数据卷。原有 `compose.yaml` 是独立的 Linux 基线验证拓扑，请勿用它启动此控制台。
+
+- `compose.unified.yaml` 显式启用 `DS_SINGLE_DEMO=1`。接入已有上级时，挂载只读配置文件并设置 `DEVICE_SIMULATOR_SIP_CONFIG_FILE`，它优先于演示开关。媒体目的地址依旧限于容器自身回环。
+- 默认使用随包发布 SDK，入口脚本设置 `DS_NATIVE_RELEASE_ONLY=1`，页面和 API 均只接受 1 台、2 台。128 台、1 万台需要挂载[历史实测 SDK](loadtest/native-sip/README.md) 并显式配置 `DS_NATIVE_SDK_CLASSPATH`。原生测试口令在容器里随机生成，网页无需输入。
+- 默认构建基于 Maven JDK 17 镜像。离线构建可指定 `UNIFIED_RUNTIME` 为已备好的 Linux 镜像，包含 JAVA_HOME 指向的完整 JDK 17、/usr/bin/python3（3.11+）、Bash、FFmpeg（libx264 和 setts）、GNU coreutils、flock 和 unzip。
+
+### 统一控制台验收
+
+以下命令创建独立的临时实例，使用 Playwright 和支持 H.264 的 Chrome。脚本只对指定的回环演示实例提交 1 台任务，检查并行直播、自动点播、注销重播、任务核验和报告。环境变量 `NATIVE_PLAYWRIGHT_MODULE` 可指定本机 Playwright 模块入口。
+
+```sh
+export DS_HTTP_PORT=18092
+docker compose -p gb-unified-check -f compose.unified.yaml up -d --build --wait
+SIP_CHROMIUM_PATH=/path/to/chrome node scripts/browser-unified.mjs
+docker compose -p gb-unified-check -f compose.unified.yaml down
+unset DS_HTTP_PORT
+```
 
 ## 单台 GB28181 设备
 

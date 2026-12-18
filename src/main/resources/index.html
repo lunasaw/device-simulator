@@ -21,7 +21,7 @@
   <div class="aside-bottom"><strong>隔离验收环境</strong><br>本机 Sip-Proxy · 单实例<br>标准信令 · 不含媒体拉流</div>
 </aside>
 <main>
-<div class="topbar"><span>工作区 / <strong id="view-name">压测验收总览</strong></span><span class="pill top-pill">仅本机操作</span></div>
+<div class="topbar"><span>工作区 / <strong id="view-name">压测验收总览</strong></span><div class="console-links"><a id="manual-summary" class="pill top-pill" href="/manual/" hidden></a><span class="pill top-pill">仅本机操作</span></div></div>
 <header id="dashboard-header" class="headline"><div><p class="eyebrow">PERFORMANCE VALIDATION</p><h1>Sip-Proxy 压测验收</h1><p class="muted">单实例信令、点播事务和资源回收分别验收。</p></div>
 <div class="mode-tabs" id="mode-tabs" role="tablist" aria-label="压测方式">
   <button type="button" role="tab" id="tab-native" aria-selected="true" aria-controls="native-panel">原生 TCP 验收</button>
@@ -179,8 +179,24 @@
 </div>
 </main></div>
 <script>
-fetch("/manual/api/status",{cache:"no-store"}).then(r=>{if(r.ok)document.getElementById("manual-link").hidden=false;}).catch(()=>{});
 'use strict';
+async function syncManual(){
+  const badge=document.getElementById('manual-summary');
+  try {
+    const response=await fetch('/manual/api/status',{cache:'no-store',signal:AbortSignal.timeout(4500)});
+    if(response.status===404)return;
+    if(!response.ok)throw new Error();
+    const device=await response.json();
+    document.getElementById('manual-link').hidden=false;
+    const states={registered:'在线',unregistered:'未注册',reconnecting:'重连中',rejected:'认证失败',unconfirmed:'待确认'};
+    badge.textContent='单设备 · '+(device.media==='playing'?'正在推流':states[device.registration]||'未知');
+    badge.hidden=false;
+  } catch {
+    badge.textContent='单设备 · 连接中断';
+  }
+  setTimeout(syncManual,document.hidden?10000:3000);
+}
+syncManual();
 const el=id=>document.getElementById(id);
 const labels={IDLE:'待初始化',INITIALIZING:'初始化中',READY:'就绪',RAMPING:'注册爬坡',STEADY:'稳态维持',DRAINING:'正在停止',DESTROYING:'销毁中',DESTROYED:'已销毁',FAILED:'失败'};
 const steps={IDLE:'init',INITIALIZING:'init',READY:'ready',RAMPING:'ramp',STEADY:'steady',DRAINING:'destroy',DESTROYING:'destroy',DESTROYED:'destroy'};

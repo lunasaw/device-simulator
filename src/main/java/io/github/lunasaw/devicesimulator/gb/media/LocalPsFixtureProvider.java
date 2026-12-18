@@ -140,7 +140,7 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
             // Some PS packets omit timestamps. Each 10 fps frame lasts 9000 ticks at 90 kHz.
             var command=List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error",
                     "-f","mpeg","-i","pipe:0","-an","-c:v","copy",
-                    "-bsf:v","setts=pts=N*9000:dts=N*9000:duration=9000",
+                    "-bsf:v","setts=pts=N*9000:dts=N*9000",
                     "-movflags","+frag_keyframe+empty_moov+default_base_moof","-f","mp4","pipe:1");
             try {
                 preview=runFfmpeg(command,fixture.packs);
