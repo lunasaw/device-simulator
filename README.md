@@ -15,34 +15,75 @@ docker build -f Dockerfile.unified -t device-simulator:unified-dev .
 
 镜像默认通过 18090 提供网页。发布端口时只映射到宿主机回环，并使内外端口与 DS_HTTP_PORT 一致。在隔离网络内，网页提交任务后才会向容器自身的固定回环上级注册。任务页支持 1 台、2 台、128 台和 1 万台。前两种取三个 5 秒窗口，支持镜像内锁定的发布版 SDK。后两种沿用历史实测 SDK 校验，运行前通过 DS_NATIVE_SDK_CLASSPATH 指向只读挂载的原制品。任务生成的临时凭据和报告写入 DS_STATE_DIR。
 
-需要手动操作时，通过 DEVICE_SIMULATOR_SIP_CONFIG_FILE 指定受控的只读 SIP bundle。首页会显示单设备调试入口。手动注册、续期、位置上报及注销使用独立设备状态，注册端口和命令端口分别取自 bundle。原生 TCP 任务始终使用固定回环地址。
+## 单台 GB28181 设备
 
-## 单设备直播 JAR
+单设备模式提供一个通道和一路持续直播。设备用 FFmpeg 生成 20 秒 H.264 测试画面，在同一 SIP 会话中循环推送 PS/RTP，跨循环保持 RTP 序号、时间戳和 PS 时钟连续。模拟器只使用合成素材，不读取录像或摄像头。
 
-一台 GB28181 模拟设备、一个通道、一条本地直播。对接固定的 IPv4 loopback SIP 上级，支持 REGISTER（包括 Digest）、心跳、Catalog，以及 SIP Play → ACK → H.264 PS/RTP → BYE。合成画面每次最多播放 20 秒，不读取录像、摄像头或用户媒体。
+### 构建与启动
 
-### 构建与运行
+需要 Java 17+、Maven 3.9+ 和支持 lavfi、libx264 的 FFmpeg。构建后将 JAR 与同级的 `lib/` 目录一起分发。
 
-需要 Java 17+、Maven 3.9+，以及 PATH 中支持 lavfi 与 libx264 的 FFmpeg。构建：
+```sh
+mvn -B -Dmaven.compiler.release=17 clean package
+JAR=target/device-simulator-0.1.0-SNAPSHOT.jar
+```
 
-    mvn -B clean package
+在同一网络命名空间内准备隔离上级。本例中 SIP 上级监听 `127.0.0.1:15060`，RTP 接收端口为 13000，设备发送端口为 13001。以下三种启动方式任选其一。
 
-将 JAR 与同级的 lib/ 目录一起分发。让隔离测试上级监听 127.0.0.1，例如 SIP UDP 15060、RTP UDP 13000；另选未占用的设备 RTP 源端口 13001：
+1. **命令行自动注册**。进程启动后立即注册。
 
-    java -jar target/device-simulator-0.1.0-SNAPSHOT.jar 34020000001320000001 15060 13000 13001
+   ```sh
+   java -jar "$JAR" 34020000001320000001 15060 13000 13001
+   ```
 
-该例通道 ID 为 34020000001310000001。默认 SIP 上级 ID 为 34020000002000000001，可用 DEVICE_SIMULATOR_SIP_SERVER_ID 指定测试 ID；如果测试上级需要 Digest，设置 DEVICE_SIMULATOR_SIP_PASSWORD_FILE 指向仅当前用户可读的本地密码文件。SIP 源地址由测试上级从 REGISTER/Contact 获取，不占用固定 SIP 客户端端口。
+2. **独立调试页**。打开 [单设备调试](http://127.0.0.1:18181/)，点击「注册 / 续期」。
 
-SIP 上级从已注册设备查询 Catalog，再对通道点播并发送 ACK。支持单路 UDP SDP（s=Play、t=0 0、PT96 PS/90000、10 位 0 开头的直播 SSRC、recvonly）。预设接收地址及端口不可由 SDP 改写。BYE 停止发送并释放该路 RTP；Ctrl+C 或 SIGTERM 还会尝试 Expires:0 注销并释放本地 SIP/RTP。对端未应答时不宣称已注销。
+   ```sh
+   java -jar "$JAR" --web 18181 34020000001320000001 15060 13000 13001
+   ```
 
-### 可选：Voglander 单台隔离联调
+   前两种方式使用默认上级 ID `34020000002000000001`，可用 `DEVICE_SIMULATOR_SIP_SERVER_ID` 指定其他测试 ID。需要 Digest 时，用 `DEVICE_SIMULATOR_SIP_PASSWORD_FILE` 指向仅当前用户可读的测试密码文件。
 
-默认仍为固定接收端口，只接受首版的单一 PS offer。若隔离 Voglander 的 SIP 发送与注册端口已统一，可将 `DEVICE_SIMULATOR_VOGLANDER_COMPAT=true` 和 `DEVICE_SIMULATOR_RTP_RECEIVER_MAX` 一起设置。第三个位置参数此时是获准的 RTP 接收端口下界；上界包含在范围内。最多允许 64 个连续的非特权端口，且不能与 SIP 或模拟器本地 RTP 端口相交。仍只向已配置的 IPv4 loopback 对端发送，媒体只选择 PS，不访问 SDP 的 u=，不增加现场或跨主机支持。
+3. **统一控制台**。提供只读的 SIP 配置文件后，在[控制台首页](http://127.0.0.1:18090/)打开「单设备手动调试」，或直接访问 [/manual/](http://127.0.0.1:18090/manual/)。设备的注册、直播和位置上报独立于批量任务。
+
+   ```sh
+   export DEVICE_SIMULATOR_SIP_CONFIG_FILE=/path/to/lab.properties
+   export DEVICE_SIMULATOR_RTP_RECEIVER_MIN=13000
+   export DEVICE_SIMULATOR_RTP_SOURCE_PORT=13001
+   java -cp "$JAR" io.github.lunasaw.devicesimulator.web.Main
+   ```
+
+   配置文件使用 Java Properties 格式。以下示例中的密码要换成隔离上级的测试口令，文件保存在仓库外。省略 `commandPort` 时使用注册端口。独立调试页也可用相同配置启动，命令为 `java -jar "$JAR" --web-config 18181`。
+
+   ```properties
+   host=127.0.0.1
+   port=15060
+   commandPort=15061
+   serverId=34020000002000000001
+   deviceId=34020000001320000001
+   password=replace-with-lab-password
+   revision=1
+   ```
+
+### 点播和重连
+
+- 网页启动和刷新均不触发注册。首次点击注册成功后，页面显示通道 ID 和直播状态。上级从 REGISTER/Contact 取得设备地址，查询 Catalog，再向示例通道 `34020000001310000001` 发送 INVITE。收到匹配的 ACK 后开始推流，收到 BYE 释放端口，可以立即用新 Call-ID 再次点播。重复的旧 ACK 或 BYE 不会启动或停止新流。
+- 设备每 10 秒发送一次心跳，并按上级实际确认的有效期单独安排续期。心跳事务超时、续期失联或上级暂时不可用时，设备释放原直播并自动重新注册，重试间隔从 1 秒逐步增加到最多 30 秒。重新上线后由上级重新点播。认证挑战后仍收到 401、403 或 407 时停止重试，请检查凭据。
+- 点击「注销」会取消重连并停止推流。退出时等待在途信令结束，再尝试发送 `Expires: 0` 注销。未收到确认时，页面或日志会标明结果未确认。
+- 单设备网页可上报固定合成坐标。通过 `DEVICE_SIMULATOR_POSITION_ZONE` 指定上级站点的时区，例如 `Asia/Shanghai`。
+
+### Voglander 兼容配置
+
+只对字面地址 `127.0.0.1` 开启媒体。受控私网配置仅提供信令。Docker 中模拟器、上级和媒体接收端须共享同一回环网络。注册响应只接受注册端口，目录和直播命令还可来自配置的命令端口。直播命令的 Via 和 From 应匹配实际发送端口。
+
+默认使用固定 RTP 接收端口，支持单路 UDP SDP（`s=Play`、`t=0 0`、PT96 PS/90000、10 位 0 开头的直播 SSRC、recvonly）。若上级动态分配 RTP 端口，同时设置 `DEVICE_SIMULATOR_VOGLANDER_COMPAT=true` 和 `DEVICE_SIMULATOR_RTP_RECEIVER_MAX`。下界取命令行 RTP 接收端口或配置模式的 `DEVICE_SIMULATOR_RTP_RECEIVER_MIN`（默认 31000），上界包含在范围内，最多 64 个连续非特权端口。接收范围不可与 SIP 注册端口、命令端口或设备 RTP 发送端口（配置模式默认 32091）重叠。多格式请求只选 PS，SDP 无法改写目标地址。
 
 ### 验收
 
-    mvn -B -P live-smoke clean verify
+```sh
+mvn -B -Dmaven.compiler.release=17 -P live-smoke clean verify
+```
 
-验收测试通过实际 JAR 启动进程，用独立环回 SIP 对端验证 Digest、Catalog、ACK 前无媒体、ACK 后收到 PS/RTP 并通过 FFmpeg 解码、BYE 后 RTP 静默且端口可重绑。再打开新直播，验证 SIGTERM 主动注销并释放 SIP 和 RTP。需要 PATH 中的 FFmpeg 和 FFprobe；不接触现场，也不需要 Web 前端、ZLMediaKit 或 Docker。常规 mvn verify 只跑单测，不跑此集成验收。
+需要 PATH 中的 FFmpeg 和 FFprobe。打包测试使用独立本机对端，覆盖 Digest、目录、短租约续期、掉线重连、心跳期间 SIGTERM 注销、网页手动注册和分端口点播。持续收流跨过原 20 秒循环和 22 秒会话超时点，核对 RTP 顺序、解码帧和 PS 时间戳，再检查停播、立即重播、掉线时停止发送、重连后重新点播及主动注销。常规 `mvn verify` 仅执行单元测试。
 
 信令代码取自 PR #2；PS/RTP 对话与合成素材发送器沿用 3d6224fde5c5d35f2a9b869a7a587d0a700b3b15 中的测试基础并收敛为单路直播。原压测分支和回放实验不受影响。

@@ -27,18 +27,19 @@ import java.util.function.Predicate;
 public final class LabLiveDispatcher implements AutoCloseable {
     private static final String LOOPBACK="127.0.0.1";
     private static final int SESSION_LIMIT=1;
+    private static final Duration ONLINE_CHECK=Duration.ofSeconds(1);
     private static final int HISTORY_LIMIT=32;
     private static final long HISTORY_NS=TimeUnit.SECONDS.toNanos(32);
-    private final LabLiveNegotiation negotiation;
+    private final LabLiveNegotiation negotiation, commandNegotiation;
     private final Configuration config;
     private final String platform;
-    private final int peerSipPort,localSipPort;
+    private final int peerSipPort,commandPort,localSipPort;
     private final Predicate<String> isOnline;
     private final Consumer<Response> reply;
     private final Duration handshakeLimit;
     private final ScheduledThreadPoolExecutor deadlines;
     private final LinkedHashMap<DialogKey,Session> sessions=new LinkedHashMap<>();
-    private int reserving,active;
+    private int active;
     private boolean closed;
 
     /** Deployment-only injection. RTP ports are pinned before any SIP request is seen. */
@@ -67,7 +68,7 @@ public final class LabLiveDispatcher implements AutoCloseable {
     }
 
     public interface MediaLease {
-        /** Starts the pre-reserved fixture, exactly once after a matching SIP ACK. Must return promptly. */
+        /** Starts on ACK and returns promptly. The stage completes when sending ends or fails. */
         CompletionStage<Void> start();
         /** Idempotent nonblocking release. Any asynchronous local sender startup must be fenced against release. */
         void release();
@@ -75,13 +76,21 @@ public final class LabLiveDispatcher implements AutoCloseable {
 
     public LabLiveDispatcher(String platform,int peerSipPort,int localSipPort,Configuration config,
             Predicate<String> isOnline,Consumer<Response> reply) {
-        this(platform,peerSipPort,localSipPort,config,isOnline,reply,Duration.ofSeconds(3));
+        this(platform,peerSipPort,peerSipPort,localSipPort,config,isOnline,reply);
     }
 
-    LabLiveDispatcher(String platform,int peerSipPort,int localSipPort,Configuration config,
+    public LabLiveDispatcher(String platform,int peerSipPort,int commandPort,int localSipPort,Configuration config,
+            Predicate<String> isOnline,Consumer<Response> reply) {
+        this(platform,peerSipPort,commandPort,localSipPort,config,isOnline,reply,Duration.ofSeconds(3));
+    }
+
+    LabLiveDispatcher(String platform,int peerSipPort,int commandPort,int localSipPort,Configuration config,
             Predicate<String> isOnline,Consumer<Response> reply,Duration handshakeLimit) {
         this.config=Objects.requireNonNull(config);
         this.negotiation=new LabLiveNegotiation(platform,peerSipPort,localSipPort,config.receiver,config.localRtpPort);
+        this.commandPort=commandPort;
+        this.commandNegotiation=commandPort==peerSipPort?negotiation:
+                new LabLiveNegotiation(platform,commandPort,localSipPort,config.receiver,config.localRtpPort);
         this.platform=platform;
         this.peerSipPort=peerSipPort;
         this.localSipPort=localSipPort;
@@ -97,9 +106,11 @@ public final class LabLiveDispatcher implements AutoCloseable {
         deadlines.setRemoveOnCancelPolicy(true);
     }
 
-    public synchronized void handle(Request request) {
-        if(closed) return;
-        var inbound=read(request);
+    public void handle(Request request) { handle(request,peerSipPort); }
+
+    public synchronized void handle(Request request,int sourcePort) {
+        if(closed || (sourcePort!=peerSipPort && sourcePort!=commandPort)) return;
+        var inbound=read(request,sourcePort);
         if(inbound==null) return;
         evictExpired();
         var session=sessions.get(inbound.key);
@@ -118,19 +129,21 @@ public final class LabLiveDispatcher implements AutoCloseable {
             if(existing.matchesTransaction(in)) emit(existing.finalInvite!=null?existing.finalInvite:existing.trying);
             return;
         }
-        if(active>=SESSION_LIMIT || reserving>=SESSION_LIMIT || sessions.size()>=HISTORY_LIMIT) {
+        if(active>=SESSION_LIMIT) {
             emit(response(Response.SERVICE_UNAVAILABLE,request,null));
             return;
         }
         String localTag=UUID.randomUUID().toString();
         final LabLiveNegotiation.OfferAnswer offer;
-        try { offer=negotiation.negotiate(request,in.device,localTag); }
+        var parser=in.key.sourcePort==peerSipPort?negotiation:commandNegotiation;
+        try { offer=parser.negotiate(request,in.device,localTag); }
         catch(IllegalArgumentException e) { emit(response(Response.NOT_ACCEPTABLE_HERE,request,null)); return; }
 
         var session=new Session(in,request,offer,localTag,response(Response.TRYING,request,null));
+        // One active slot includes reservations. At admission all cached dialogs are finished.
+        if(sessions.size()>=HISTORY_LIMIT) sessions.remove(sessions.keySet().iterator().next());
         sessions.put(in.key,session);
         active++;
-        reserving++;
         emit(session.trying);
         arm(session,handshakeLimit);
         var spec=new FixtureSpec(localTag,in.channel,offer.destination(),config.localRtpPort,
@@ -142,7 +155,6 @@ public final class LabLiveDispatcher implements AutoCloseable {
     }
 
     private synchronized void reservationComplete(Session session,MediaLease lease) {
-        reserving--;
         if(closed || session.phase!=Phase.RESERVING) {
             release(lease);
             return;
@@ -176,16 +188,17 @@ public final class LabLiveDispatcher implements AutoCloseable {
         if(!isOnline.test(in.device)) { retire(session); return; }
         session.phase=Phase.ACTIVE;
         if(session.retransmission!=null) session.retransmission.cancel(false);
-        var duration=Duration.ofSeconds(session.offer.leaseSeconds()+2);
-        arm(session,duration);
+        arm(session,ONLINE_CHECK);
         try {
-            Objects.requireNonNull(session.lease.start()).whenComplete((unused,error)->{
-                if(error!=null) startFailed(session);
-            });
+            session.lease.start().whenComplete((unused,error)->mediaEnded(session));
         } catch(RuntimeException cause) { retire(session); }
     }
 
-    private synchronized void startFailed(Session session) {
+    public synchronized boolean playing() {
+        return sessions.values().stream().anyMatch(session->session.phase==Phase.ACTIVE);
+    }
+
+    private synchronized void mediaEnded(Session session) {
         if(session.phase==Phase.ACTIVE) retire(session);
     }
 
@@ -197,12 +210,17 @@ public final class LabLiveDispatcher implements AutoCloseable {
     }
 
     private void bye(Request request,Inbound in,Session session) {
-        if(session==null || !session.matchesDialog(in) || in.sequence<=session.initial.sequence) return;
-        if(session.phase==Phase.DONE) {
+        if(session==null) {
+            if(in.toTag!=null) emit(response(Response.CALL_OR_TRANSACTION_DOES_NOT_EXIST,request,null));
+            return;
+        }
+        if(!session.matchesDialog(in) || in.sequence<=session.initial.sequence) return;
+        if(session.byeResponse!=null) {
             if(in.sequence==session.byeSequence && in.branch.equals(session.byeBranch)) emit(session.byeResponse);
             return;
         }
-        if(session.phase!=Phase.ACTIVE && session.phase!=Phase.AWAITING_ACK) return;
+        // A valid BYE may arrive after the sender ended or the device went offline.
+        if(session.finalInvite==null || session.finalInvite.getStatusCode()!=Response.OK) return;
         session.byeSequence=in.sequence;
         session.byeBranch=in.branch;
         session.byeResponse=response(Response.OK,request,session.localTag);
@@ -226,6 +244,7 @@ public final class LabLiveDispatcher implements AutoCloseable {
     private synchronized void expire(Session session,long epoch) {
         if(session.epoch!=epoch || session.phase==Phase.DONE) return;
         if(session.phase==Phase.RESERVING) finalError(session,Response.REQUEST_TIMEOUT);
+        else if(session.phase==Phase.ACTIVE && isOnline.test(session.initial.device)) arm(session,ONLINE_CHECK);
         else retire(session);
     }
 
@@ -273,18 +292,18 @@ public final class LabLiveDispatcher implements AutoCloseable {
         return response;
     }
 
-    private Inbound read(Request request) {
+    private Inbound read(Request request,int sourcePort) {
         if(request==null || !(request.getHeader(CallIdHeader.NAME) instanceof CallIdHeader call)
                 || !(request.getHeader(CSeqHeader.NAME) instanceof CSeqHeader sequence)
                 || !request.getMethod().equals(sequence.getMethod()) || sequence.getSeqNumber()<1
                 || !(request.getHeader(FromHeader.NAME) instanceof FromHeader from)
                 || !(request.getHeader(ToHeader.NAME) instanceof ToHeader to)
                 || !(request.getHeader(ViaHeader.NAME) instanceof ViaHeader via)
-                || !"UDP".equals(via.getTransport()) || !LOOPBACK.equals(via.getHost()) || via.getPort()!=peerSipPort
+                || !"UDP".equals(via.getTransport()) || !LOOPBACK.equals(via.getHost()) || via.getPort()!=sourcePort
                 || via.getBranch()==null || !via.getBranch().matches("z9hG4bK[A-Za-z0-9._+%-]{1,96}")
                 || call.getCallId()==null || call.getCallId().length()>160
                 || from.getTag()==null || !from.getTag().matches("[A-Za-z0-9._+%-]{1,96}")
-                || !endpoint(from.getAddress().getURI(),platform,peerSipPort)
+                || !endpoint(from.getAddress().getURI(),platform,sourcePort)
                 || !(request.getRequestURI() instanceof SipURI target) || target.getUser()==null
                 || !target.getUser().matches("[0-9]{10}131[0-9]{7}") || !endpoint(target,target.getUser(),localSipPort)
                 || !endpoint(to.getAddress().getURI(),target.getUser(),localSipPort)
@@ -292,7 +311,7 @@ public final class LabLiveDispatcher implements AutoCloseable {
                     && request.getRawContent().length!=0)) return null;
         String channel=target.getUser();
         String device=channel.substring(0,10)+"132"+channel.substring(13);
-        return new Inbound(new DialogKey(call.getCallId(),from.getTag()),device,channel,
+        return new Inbound(new DialogKey(call.getCallId(),from.getTag(),sourcePort),device,channel,
                 to.getTag(),via.getBranch(),sequence.getSeqNumber());
     }
 
@@ -310,7 +329,7 @@ public final class LabLiveDispatcher implements AutoCloseable {
     }
 
     private enum Phase { RESERVING, AWAITING_ACK, ACTIVE, DONE }
-    private record DialogKey(String callId,String fromTag) {}
+    private record DialogKey(String callId,String fromTag,int sourcePort) {}
     private record Inbound(DialogKey key,String device,String channel,String toTag,String branch,long sequence) {}
 
     private static final class Session {

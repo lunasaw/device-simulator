@@ -1,34 +1,64 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GB28181 · 单设备调试</title>
 <style>
-:root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif}
-body{margin:0;padding:3rem 1.25rem}
-main{max-width:33rem;margin:auto}
-h1{font-size:2rem;line-height:1.15;margin-bottom:0}
-small{color:GrayText} section{border:1px solid GrayText;border-radius:.8rem;margin:1.2rem 0;padding:1rem}
-dl{display:grid;grid-template-columns:auto 1fr;gap:.4rem .8rem;margin:.2rem 0}
-dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-button{font:inherit;padding:.5rem .75rem;margin:0 .3rem .4rem 0}
-output{display:block;min-height:1.6em;margin-top:.6rem}
+:root{color-scheme:light dark;font:16px/1.6 system-ui,"PingFang SC",sans-serif;color:#152434;background:#f2f5f7;
+  --panel:#fff;--line:#dce5eb;--muted:#516676;--accent:#08766f;--ok:#16634d;--wait:#925306}
+@media(prefers-color-scheme:dark){
+  :root{color:#edf5fa;background:#10202b;--panel:#162e3e;--line:#365262;--muted:#b4c9d5;--ok:#77e6cb;--wait:#ffcd86}
+}
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(1rem,6vh,4rem) 1rem}
+main{max-width:38rem;margin:auto}
+header,.actions{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem}
+header{justify-content:space-between;margin-bottom:1rem}
+h1{font-size:1.6rem;line-height:1.3;margin:0}
+small,p,dt,output{color:var(--muted)}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1.25rem}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.7rem 1.4rem;margin:0}
+dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;font-weight:550}
+[data-status=registered],[data-status=playing]{color:var(--ok)}
+[data-status=reconnecting],[data-status=rejected],[data-status=unconfirmed]{color:var(--wait)}
+.actions{margin-top:1.15rem;padding-top:1.15rem;border-top:1px solid var(--line)}
+button{font:inherit;font-size:.94rem;border:1px solid var(--line);border-radius:8px;background:var(--panel);
+  color:inherit;padding:.55rem .85rem;cursor:pointer}
+button[data-action=register]{background:var(--accent);color:white;border-color:var(--accent)}
+button:disabled{opacity:.52;cursor:default}
+button:enabled:hover{border-color:var(--ok)}
+button:enabled:active{filter:brightness(.86)}
+button:focus-visible{outline:2px solid #2379c1;outline-offset:3px}
+output,p{font-size:.9rem}
+output{display:block;min-height:1.6em;margin-top:.8rem}
+p{margin:.9rem .15rem 0}
+@media(max-width:30rem){section{padding:1rem}dl{gap:.6rem .8rem}button{flex:1 1 auto}dd{font-size:.93rem}}
+@media(max-width:23rem){dl{grid-template-columns:1fr;gap:.1rem}dd+dt{margin-top:.5rem}}
 </style>
+</head>
+<body>
 <main>
-<h1>单设备调试</h1>
-<p><small>GB28181 · 受控上级 · 手动操作</small></p>
-<section aria-label="设备状态"><dl>
+<header><h1>单设备调试</h1><small>GB28181 · UDP</small></header>
+<section aria-label="设备状态与操作">
+<dl>
 <dt>设备 ID</dt><dd id="device">读取中</dd>
-<dt>注册状态</dt><dd id="state">读取中</dd>
+<dt>通道 ID</dt><dd id="channel">读取中</dd>
+<dt>注册状态</dt><dd id="state" aria-live="polite">读取中</dd>
+<dt>直播状态</dt><dd id="media" aria-live="polite">读取中</dd>
 <dt>合成位置</dt><dd id="position">读取中</dd>
-</dl></section>
-<section aria-label="设备操作">
+</dl>
+<div class="actions">
 <button type="button" data-action="register" disabled>注册 / 续期</button>
 <button type="button" data-action="unregister" disabled>注销</button>
 <button type="button" data-action="position" disabled>上报合成位置</button>
+</div>
 <output id="receipt" aria-live="polite">尚未发送操作。</output>
 </section>
-<p><small>位置是固定合成坐标，不采集真实位置。SIP 应答不代表上级已保存数据。</small></p>
+<p id="hint"></p>
+<p>注册成功后自动续期，掉线后自动重连。主动注销会停止直播和重连。</p>
+<p>位置使用固定合成坐标。SIP 应答仅确认上级收到请求。</p>
 </main>
 <script src="single-gb.js" defer></script>
+</body>
 </html>

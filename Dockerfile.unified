@@ -1,5 +1,9 @@
 # Mac Docker development image. Build target/classes and target/dependency with Maven first.
 FROM sip-accept:1.8.10-arm64
+USER root
+RUN if ! command -v ffmpeg >/dev/null; then \
+      apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*; \
+    fi
 WORKDIR /app
 COPY target/classes /app/classes
 COPY target/dependency /app/lib

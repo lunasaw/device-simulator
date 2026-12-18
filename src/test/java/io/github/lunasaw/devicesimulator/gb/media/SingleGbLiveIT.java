@@ -17,7 +17,12 @@ import java.io.ByteArrayOutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -153,34 +158,7 @@ final class SingleGbLiveIT {
                 assertThrows(SocketTimeoutException.class,()->receive(rtp,1500),"RTP must wait for ACK");
                 send(peer,deviceSocket,control(invite,"ACK",seq,tag).toString());
 
-                rtp.setSoTimeout(800);
-                var capture=new ByteArrayOutputStream();
-                var pending=new ByteArrayOutputStream();
-                long firstTime=-1,lastTime=-1;
-                int packets=0,previous=-1;
-                long timeLimit=System.nanoTime()+Duration.ofSeconds(3).toNanos();
-                while(System.nanoTime()<timeLimit) {
-                    var datagram=receive(rtp,1500);
-                    assertEquals(loopback,datagram.getAddress());
-                    assertEquals(senderPort,datagram.getPort());
-                    var data=ByteBuffer.wrap(datagram.getData(),0,datagram.getLength());
-                    assertEquals(0x80,data.get()&0xff);
-                    assertEquals(96,data.get()&0x7f);
-                    int current=Short.toUnsignedInt(data.getShort());
-                    if(previous>=0) assertEquals((previous+1)&0xffff,current);
-                    previous=current;
-                    long timestamp=Integer.toUnsignedLong(data.getInt());
-                    assertEquals(compat?COMPAT_SSRC:SSRC,Integer.toUnsignedLong(data.getInt()));
-                    if(firstTime<0) firstTime=timestamp;
-                    if(lastTime>=0 && timestamp!=lastTime) {
-                        pending.writeTo(capture); pending.reset();
-                        if(((timestamp-firstTime)&0xffff_ffffL)>=135_000) break;
-                    }
-                    lastTime=timestamp;
-                    pending.write(datagram.getData(),12,datagram.getLength()-12);
-                    packets++;
-                }
-                assertTrue(packets>15);
+                var capture=captureRtp(rtp,senderPort,compat?COMPAT_SSRC:SSRC,1500);
                 send(peer,deviceSocket,control(invite,"BYE",seq+1,tag).toString());
                 var bye=parser.createResponse(wire(receive(peer,16384)));
                 assertEquals(200,bye.getStatusCode());
@@ -188,32 +166,13 @@ final class SingleGbLiveIT {
                 try(var released=new DatagramSocket(senderPort,loopback)) {
                     assertEquals(senderPort,released.getLocalPort(),"BYE must release the actual UDP sender socket");
                 }
-                rtp.setSoTimeout(30);
-                try { for(int i=0;i<64;i++) receive(rtp,1500); }
-                catch(SocketTimeoutException expected) { /* Drain datagrams already queued before BYE. */ }
+                drain(rtp);
                 // A delayed duplicate of the already completed dialog cannot restart media.
                 send(peer,deviceSocket,control(invite,"ACK",seq,tag).toString());
                 rtp.setSoTimeout(550);
                 assertThrows(SocketTimeoutException.class,()->receive(rtp,1500),"RTP must stay quiet after BYE");
 
-                byte[] ps=capture.toByteArray();
-                assertArrayEquals(new byte[]{0,0,1,(byte)0xba},java.util.Arrays.copyOf(ps,4));
-                int psm=-1;
-                for(int i=0;i+20<=Math.min(ps.length,2048);i++) {
-                    if(ps[i]==0 && ps[i+1]==0 && ps[i+2]==1 && ps[i+3]==(byte)0xbc) { psm=i; break; }
-                }
-                assertTrue(psm>=0,"initial PS pack must carry its program stream map");
-                assertEquals(0x1b,ps[psm+12]&0xff,"PS map must identify AVC, not MPEG-TS");
-                String probe=tool(ps,"ffprobe","-v","error","-f","mpeg","-show_entries",
-                        "stream=codec_name,width,height","-of","csv=p=0","pipe:0");
-                assertTrue(probe.contains("h264,160,90"),probe);
-                String frameMd5=tool(ps,"ffmpeg","-v","error","-f","mpeg","-i","pipe:0",
-                        "-map","0:v:0","-threads","1","-f","framemd5","pipe:1");
-                var frames=frameMd5.lines().filter(line->!line.startsWith("#")&&!line.isBlank()).toList();
-                assertTrue(frames.size()>=8,frameMd5);
-                assertTrue(frames.stream().map(x->x.substring(x.lastIndexOf(',')+1).trim()).distinct().count()>3);
-                System.out.printf("GB live localhost: RTP=%d PS=%d decoded=%d H.264 160x90; BYE released socket%n",
-                        packets,ps.length,frames.size());
+                verifyDecoded(capture,8);
 
                 var second=compat?createInvite(platform,peer.getLocalPort(),devicePort,
                         compatOffer.replace("a=streamprofile:0\r\n","").replace("m=video "+rtp.getLocalPort()+" RTP/AVP 96 97",
@@ -246,6 +205,264 @@ final class SingleGbLiveIT {
                 if(simulator.isAlive()) { simulator.destroyForcibly(); simulator.waitFor(5,TimeUnit.SECONDS); }
             }
         }
+    }
+
+    @Test void mountedConsoleSustainsLiveAndReplaysUntilUnregistered(@org.junit.jupiter.api.io.TempDir Path scratch) throws Exception {
+        var loopback=InetAddress.getByName(LOOPBACK);
+        try (var registrar=new DatagramSocket(0,loopback); var command=new DatagramSocket(0,loopback);
+             var rtp=new DatagramSocket(0,loopback)) {
+            int webPort,senderPort;
+            try (var web=new ServerSocket(0,1,loopback); var spare=new DatagramSocket(0,loopback)) {
+                webPort=web.getLocalPort();
+                senderPort=spare.getLocalPort();
+            }
+            var password=UUID.randomUUID().toString();
+            var bundle=Files.writeString(scratch.resolve("device.properties"),"""
+                    host=127.0.0.1
+                    port=%d
+                    commandPort=%d
+                    serverId=34020000002000000001
+                    deviceId=%s
+                    password=%s
+                    revision=1
+                    """.formatted(registrar.getLocalPort(),command.getLocalPort(),DEVICE,password));
+            var builder=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
+                    "-cp",System.getProperty("simulator.jar"),"io.github.lunasaw.devicesimulator.web.Main");
+            var env=builder.environment();
+            env.keySet().removeIf(k->k.startsWith("DS_") || k.startsWith("DEVICE_SIMULATOR_"));
+            env.put("DS_STATE_DIR",scratch.toString());
+            env.put("DS_HTTP_PORT",Integer.toString(webPort));
+            env.put("DEVICE_SIMULATOR_SIP_CONFIG_FILE",bundle.toString());
+            env.put("DEVICE_SIMULATOR_RTP_RECEIVER_MIN",Integer.toString(rtp.getLocalPort()));
+            env.put("DEVICE_SIMULATOR_RTP_SOURCE_PORT",Integer.toString(senderPort));
+            var log=scratch.resolve("console.log");
+            var console=builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            try {
+                var client=HttpClient.newHttpClient();
+                var origin="http://127.0.0.1:"+webPort;
+                awaitManualPage(client,origin,console,log);
+                registrar.setSoTimeout(300);
+                assertThrows(SocketTimeoutException.class,()->receive(registrar,16384),"Opening the page must not register");
+                registrar.setSoTimeout(3500);
+                var pending=manualAction(client,origin,"register");
+                var registration=receive(registrar,16384);
+                var reg=register(registrar,registration,password,240);
+                assertAcknowledged(pending);
+                var platform=((javax.sip.address.SipURI)reg.getRequestURI()).getUser();
+                var target=registration.getSocketAddress();
+                var parser=SipFactory.getInstance().createMessageFactory();
+                command.setSoTimeout(3500);
+                rtp.setReceiveBufferSize(512*1024);
+                var stopFirst=play(command,registration,rtp,platform);
+
+                // Exercise both the old 20 s fixture end and the old 22 s dialog timer.
+                long start=System.nanoTime();
+                var heartbeats=confirmTwoHeartbeats(registrar);
+                var capture=captureRtp(rtp,senderPort,SSRC,23_000);
+                assertTrue(System.nanoTime()-start>Duration.ofSeconds(22).toNanos());
+                heartbeats.get(3,TimeUnit.SECONDS);
+                assertStatus(client,origin,"registered","playing");
+                send(command,target,stopFirst.toString());
+                var bye=parser.createResponse(wire(receive(command,16384)));
+                assertEquals(200,bye.getStatusCode());
+                assertEquals("BYE",((CSeqHeader)bye.getHeader(CSeqHeader.NAME)).getMethod());
+                try (var released=new DatagramSocket(senderPort,loopback)) {
+                    assertEquals(senderPort,released.getLocalPort());
+                }
+                assertStatus(client,origin,"registered","ready");
+                drain(rtp);
+
+                // Immediately reuse the same ports with a new Call-ID.
+                var stopSecond=play(command,registration,rtp,platform);
+                rtp.setSoTimeout(1500);
+                assertEquals(senderPort,receive(rtp,1500).getPort());
+                assertStatus(client,origin,"registered","playing");
+                // A registrar outage must free this stream, then accept a fresh dialog after reconnect.
+                registrar.setSoTimeout(3500);
+                var renewal=manualAction(client,origin,"register");
+                var renewalRequest=parser.createRequest(wire(receive(registrar,16384)));
+                assertEquals(Request.REGISTER,renewalRequest.getMethod());
+                send(registrar,target,SipRequestUtils.createResponse(503,renewalRequest).toString());
+                assertTrue(renewal.get(4,TimeUnit.SECONDS).body().contains("\"sipStatus\":503"));
+                assertStatus(client,origin,"reconnecting","offline");
+                drain(rtp);
+                rtp.setSoTimeout(350);
+                assertThrows(SocketTimeoutException.class,()->receive(rtp,1500),"RTP while reconnecting");
+                var retry=receive(registrar,16384);
+                assertEquals(target,retry.getSocketAddress());
+                register(registrar,retry,password,240);
+                // Confirm that the device has processed the successful REGISTER before the next INVITE.
+                var status=URI.create(origin+"/manual/api/status");
+                for(int i=0;i<50;i++) {
+                    var value=client.send(HttpRequest.newBuilder(status).GET().build(),HttpResponse.BodyHandlers.ofString());
+                    if(value.body().contains("\"media\":\"ready\"")) break;
+                    Thread.sleep(20);
+                }
+                assertStatus(client,origin,"registered","ready");
+                play(command,registration,rtp,platform);
+                send(command,target,stopSecond.toString());
+                assertEquals(200,parser.createResponse(wire(receive(command,16384))).getStatusCode());
+                rtp.setSoTimeout(1500);
+                assertEquals(senderPort,receive(rtp,1500).getPort());
+                assertStatus(client,origin,"registered","playing");
+                var unregister=manualAction(client,origin,"unregister");
+                register(registrar,receive(registrar,16384),password,0);
+                assertAcknowledged(unregister);
+                assertStatus(client,origin,"unregistered","offline");
+                try (var released=new DatagramSocket(senderPort,loopback)) {
+                    assertEquals(senderPort,released.getLocalPort());
+                }
+                drain(rtp);
+                rtp.setSoTimeout(550);
+                assertThrows(SocketTimeoutException.class,()->receive(rtp,1500),"RTP after unregister");
+                verifyDecoded(capture,220);
+                verifyPresentationTimes(capture.ps());
+                registrar.setSoTimeout(1500);
+                assertThrows(SocketTimeoutException.class,()->receive(registrar,16384),"Reconnected after explicit unregister");
+            } finally {
+                console.destroy();
+                if(!console.waitFor(8,TimeUnit.SECONDS)) console.destroyForcibly().waitFor(5,TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private static Request play(DatagramSocket command,DatagramPacket registration,DatagramSocket rtp,String platform)
+            throws Exception {
+        var parser=SipFactory.getInstance().createMessageFactory();
+        var request=invite(platform,command.getLocalPort(),registration.getPort(),rtp.getLocalPort());
+        send(command,registration.getSocketAddress(),request.toString());
+        assertEquals(100,parser.createResponse(wire(receive(command,16384))).getStatusCode());
+        var answer=parser.createResponse(wire(receive(command,16384)));
+        assertEquals(200,answer.getStatusCode());
+        String tag=((ToHeader)answer.getHeader(ToHeader.NAME)).getTag();
+        long seq=((CSeqHeader)request.getHeader(CSeqHeader.NAME)).getSeqNumber();
+        rtp.setSoTimeout(120);
+        assertThrows(SocketTimeoutException.class,()->receive(rtp,1500),"RTP before ACK");
+        send(command,registration.getSocketAddress(),control(request,"ACK",seq,tag).toString());
+        return control(request,"BYE",seq+1,tag);
+    }
+
+    private static void awaitManualPage(HttpClient client,String origin,Process console,Path log) throws Exception {
+        var request=HttpRequest.newBuilder(URI.create(origin+"/manual/")).timeout(Duration.ofSeconds(4)).build();
+        for(int i=0;i<80 && console.isAlive();i++) {
+            try {
+                var page=client.send(request,HttpResponse.BodyHandlers.ofString());
+                assertEquals(200,page.statusCode());
+                assertTrue(page.body().contains("data-action=\"register\""));
+                return;
+            } catch(java.net.ConnectException starting) { Thread.sleep(100); }
+        }
+        fail("Unified console failed to start: "+Files.readString(log));
+    }
+
+    private static CompletableFuture<HttpResponse<String>> manualAction(HttpClient client,String origin,String operation) {
+        var request=HttpRequest.newBuilder(URI.create(origin+"/manual/api/"+operation)).timeout(Duration.ofSeconds(8))
+                .header("Origin",origin).header("X-Simulator-Action","1").POST(HttpRequest.BodyPublishers.noBody()).build();
+        return client.sendAsync(request,HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void assertAcknowledged(CompletableFuture<HttpResponse<String>> pending) throws Exception {
+        var reply=pending.get(5,TimeUnit.SECONDS);
+        assertEquals(200,reply.statusCode(),reply.body());
+        assertTrue(reply.body().contains("\"result\":\"ack\"") && reply.body().contains("\"sipStatus\":200"),reply.body());
+    }
+
+    private static void assertStatus(HttpClient client,String origin,String registration,String media) throws Exception {
+        var request=HttpRequest.newBuilder(URI.create(origin+"/manual/api/status")).timeout(Duration.ofSeconds(4)).build();
+        var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+        assertEquals(200,response.statusCode());
+        var status=new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body());
+        assertEquals(registration,status.path("registration").asText(),response.body());
+        assertEquals(media,status.path("media").asText(),response.body());
+    }
+
+    private static CompletableFuture<Void> confirmTwoHeartbeats(DatagramSocket registrar) {
+        return CompletableFuture.runAsync(()->{
+            try {
+                var parser=SipFactory.getInstance().createMessageFactory();
+                registrar.setSoTimeout(14000);
+                for(int i=0;i<2;i++) {
+                    var input=receive(registrar,16384);
+                    var request=parser.createRequest(wire(input));
+                    assertEquals(Request.MESSAGE,request.getMethod());
+                    assertTrue(wire(input).contains("<CmdType>Keepalive</CmdType>"));
+                    send(registrar,input.getSocketAddress(),SipRequestUtils.createResponse(200,request).toString());
+                }
+            } catch(Exception failure) { throw new java.util.concurrent.CompletionException(failure); }
+        });
+    }
+
+    private static void drain(DatagramSocket rtp) throws Exception {
+        rtp.setSoTimeout(30);
+        try { for(int i=0;i<64;i++) receive(rtp,1500); }
+        catch(SocketTimeoutException expected) { /* Drain datagrams queued before stopping. */ }
+    }
+
+    private static void verifyPresentationTimes(byte[] ps) throws Exception {
+        String pts=tool(ps,"ffprobe","-v","error","-f","mpeg","-select_streams","v:0",
+                "-show_entries","frame=pts","-of","csv=p=0","pipe:0");
+        // Some frames lack an explicit PES timestamp. Compare all available 90 kHz samples across the loop.
+        var times=pts.lines().map(line->line.split(",",2)[0]).filter(v->v.matches("[0-9]+"))
+                .mapToLong(Long::parseLong).toArray();
+        assertTrue(times.length>1,"No H.264 timestamps");
+        for(int i=1;i<times.length;i++) assertTrue(times[i]>times[i-1],"PS presentation clock jumped backwards");
+        assertTrue(times[times.length-1]-times[0]>22L*90_000,"PS presentation clock stopped at the loop");
+    }
+
+    private record Capture(byte[] ps,int packets) {}
+
+    private static Capture captureRtp(DatagramSocket rtp,int senderPort,long ssrc,int durationMillis) throws Exception {
+        rtp.setSoTimeout(1500);
+        var capture=new ByteArrayOutputStream();
+        var pending=new ByteArrayOutputStream();
+        long firstTime=-1,lastTime=-1;
+        int packets=0,previous=-1;
+        long timeLimit=System.nanoTime()+Duration.ofMillis(durationMillis+3000).toNanos();
+        while(System.nanoTime()<timeLimit) {
+            var datagram=receive(rtp,1500);
+            assertEquals(rtp.getLocalAddress(),datagram.getAddress());
+            assertEquals(senderPort,datagram.getPort());
+            var data=ByteBuffer.wrap(datagram.getData(),0,datagram.getLength());
+            assertEquals(0x80,data.get()&0xff);
+            assertEquals(96,data.get()&0x7f);
+            int current=Short.toUnsignedInt(data.getShort());
+            if(previous>=0) assertEquals((previous+1)&0xffff,current);
+            previous=current;
+            long timestamp=Integer.toUnsignedLong(data.getInt());
+            assertEquals(ssrc,Integer.toUnsignedLong(data.getInt()));
+            if(firstTime<0) firstTime=timestamp;
+            if(lastTime>=0 && timestamp!=lastTime) {
+                assertTrue(((timestamp-lastTime)&0xffff_ffffL)<=90_000, "RTP clock jumped");
+                pending.writeTo(capture); pending.reset();
+                if(((timestamp-firstTime)&0xffff_ffffL)>=durationMillis*90L) return new Capture(capture.toByteArray(),packets);
+            }
+            lastTime=timestamp;
+            pending.write(datagram.getData(),12,datagram.getLength()-12);
+            packets++;
+        }
+        return fail("RTP did not span "+durationMillis+" ms");
+    }
+
+    private static void verifyDecoded(Capture capture,int minimumFrames) throws Exception {
+        assertTrue(capture.packets()>15);
+        byte[] ps=capture.ps();
+        assertArrayEquals(new byte[]{0,0,1,(byte)0xba},java.util.Arrays.copyOf(ps,4));
+        int psm=-1;
+        for(int i=0;i+20<=Math.min(ps.length,2048);i++) {
+            if(ps[i]==0 && ps[i+1]==0 && ps[i+2]==1 && ps[i+3]==(byte)0xbc) { psm=i; break; }
+        }
+        assertTrue(psm>=0,"initial PS pack must carry its program stream map");
+        assertEquals(0x1b,ps[psm+12]&0xff,"PS map must identify AVC, not MPEG-TS");
+        String probe=tool(ps,"ffprobe","-v","error","-f","mpeg","-count_frames","-show_entries",
+                "stream=codec_name,width,height,nb_read_frames","-of","csv=p=0","pipe:0");
+        assertTrue(probe.contains("h264,160,90"),probe);
+        String frameMd5=tool(ps,"ffmpeg","-v","error","-f","mpeg","-i","pipe:0",
+                "-map","0:v:0","-threads","1","-f","framemd5","pipe:1");
+        var frames=frameMd5.lines().filter(line->!line.startsWith("#")&&!line.isBlank()).toList();
+        assertTrue(frames.size()>=minimumFrames,frameMd5);
+        assertTrue(frames.stream().map(x->x.substring(x.lastIndexOf(',')+1).trim()).distinct().count()>3);
+        System.out.printf("GB live localhost: RTP=%d PS=%d decoded=%d H.264 160x90; BYE released socket%n",
+                capture.packets(),ps.length,frames.size());
     }
 
     private static Request register(DatagramSocket peer,DatagramPacket packet,String password,int expires) throws Exception {
