@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HexFormat;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class LocalPsFixtureProviderTest {
     private static final HexFormat HEX=HexFormat.of();
@@ -19,6 +20,17 @@ class LocalPsFixtureProviderTest {
         assertArrayEquals(next,LocalPsFixtureProvider.shiftedPack(source,20*90_000L));
         assertArrayEquals(cached,source);
         assertArrayEquals(next,LocalPsFixtureProvider.shiftedPack(source,(1L<<33)+20*90_000L));
+    }
+
+    @Test void meterCountsSentBytesAcrossLoopsAndForgetsOldBitrate() {
+        long start=-1_000_000L;
+        var meter=new LocalPsFixtureProvider.StreamMeter(start);
+        meter.sent(start,1_000);
+        meter.sent(start+500_000_000L,2_000);
+        assertEquals(new LocalPsFixtureProvider.StreamStats(1000,3_000,24),meter.snapshot(start+1_000_000_000L));
+        assertEquals(new LocalPsFixtureProvider.StreamStats(2000,3_000,0),meter.snapshot(start+2_000_000_000L));
+        meter.sent(start+20_000_000_000L,4_000);
+        assertEquals(new LocalPsFixtureProvider.StreamStats(21000,7_000,32),meter.snapshot(start+21_000_000_000L));
     }
 
     @Test void lastTickOfEach33BitClockWrapsToZero() {

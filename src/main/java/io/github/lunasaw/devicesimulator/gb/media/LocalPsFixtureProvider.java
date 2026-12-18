@@ -1,16 +1,17 @@
 package io.github.lunasaw.devicesimulator.gb.media;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
@@ -91,29 +92,106 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
         sender.shutdownNow();
     }
 
+    public record StreamStats(long elapsedMs,long bytesSent,int kbps) {}
+    private static final StreamStats IDLE=new StreamStats(0,0,0);
+
+    public StreamStats stats() {
+        var lease=current.get();
+        return lease==null ? IDLE : lease.stats();
+    }
+
+    // Accessed under the lease lock. Measure the trailing second of successful
+    // sends, including RTP headers, independent of polling and the PS loop clock.
+    static final class StreamMeter {
+        private record Sample(long time,int bytes) {}
+        private final ArrayDeque<Sample> recent=new ArrayDeque<>();
+        private final long startedNs;
+        private long totalBytes;
+        private int recentBytes;
+
+        StreamMeter(long startedNs) { this.startedNs=startedNs; }
+
+        void sent(long now,int bytes) {
+            expire(now);
+            totalBytes+=bytes;
+            recentBytes+=bytes;
+            recent.addLast(new Sample(now,bytes));
+        }
+
+        private void expire(long now) {
+            while(!recent.isEmpty() && now-recent.getFirst().time()>1_000_000_000L)
+                recentBytes-=recent.removeFirst().bytes();
+        }
+
+        StreamStats snapshot(long now) {
+            expire(now);
+            return new StreamStats(TimeUnit.NANOSECONDS.toMillis(now-startedNs),totalBytes,recentBytes*8/1000);
+        }
+    }
+
+    private byte[] preview;
+
+    /** The same fixed PS video, lazily remuxed once outside the sender and SIP locks.
+     * Empty when inactive or FFmpeg cannot provide MP4. */
+    public synchronized byte[] previewMp4() {
+        var lease=current.get();
+        if(lease==null || !lease.streaming()) return new byte[0];
+        if(preview==null) {
+            // Some PS packets omit timestamps. Each 10 fps frame lasts 9000 ticks at 90 kHz.
+            var command=List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error",
+                    "-f","mpeg","-i","pipe:0","-an","-c:v","copy",
+                    "-bsf:v","setts=pts=N*9000:dts=N*9000:duration=9000",
+                    "-movflags","+frag_keyframe+empty_moov+default_base_moof","-f","mp4","pipe:1");
+            try {
+                preview=runFfmpeg(command,fixture.packs);
+            } catch(InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new byte[0];
+            } catch(IOException e) {
+                preview=new byte[0];
+            }
+        }
+        return current.get()==lease ? preview.clone() : new byte[0];
+    }
+
     private static byte[] encodeFixture() throws IOException,InterruptedException {
-        int limit=MAX_FIXTURE_BYTES;
         var command=List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error",
                 "-filter_threads","1","-f","lavfi","-i","testsrc2=size=160x90:rate=10:duration="+FIXTURE_SECONDS,
                 "-an","-threads","1","-c:v","libx264","-preset","ultrafast","-tune","zerolatency",
                 "-pix_fmt","yuv420p","-g","10","-bf","0","-f","vob","pipe:1");
+        byte[] bytes=runFfmpeg(command,List.of());
+        if(bytes.length<2*VOB_PACK_BYTES || bytes.length%VOB_PACK_BYTES!=0)
+            throw new IOException("Unexpected fixed FFmpeg PS pack size");
+        return bytes;
+    }
+
+    private static byte[] runFfmpeg(List<String> command,List<Pack> input) throws IOException,InterruptedException {
         var process=new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        // Drain both pipes concurrently so the process timeout also bounds blocked I/O.
+        var pipes=Executors.newFixedThreadPool(2);
         try {
-            var reader=CompletableFuture.supplyAsync(()->{
-                try(var stream=process.getInputStream()) { return stream.readNBytes(limit+1); }
-                catch(IOException failure) { throw new UncheckedIOException(failure); }
+            var writer=pipes.submit(()->{
+                try(var stream=process.getOutputStream()) {
+                    for(var pack:input) stream.write(pack.bytes());
+                }
+                return null;
+            });
+            var reader=pipes.submit(()->{
+                try(var stream=process.getInputStream()) { return stream.readNBytes(MAX_FIXTURE_BYTES+1); }
             });
             if(!process.waitFor(15,TimeUnit.SECONDS) || process.exitValue()!=0)
-                throw new IOException("Fixed FFmpeg H.264/PS fixture generation failed");
-            byte[] bytes;
-            try { bytes=reader.get(2,TimeUnit.SECONDS); }
-            catch(java.util.concurrent.ExecutionException|java.util.concurrent.TimeoutException failure) {
-                throw new IOException("Could not read fixed PS fixture",failure);
-            }
-            if(bytes.length<2*VOB_PACK_BYTES || bytes.length>limit || bytes.length%VOB_PACK_BYTES!=0)
-                throw new IOException("Unexpected fixed FFmpeg PS pack size");
+                throw new IOException("Fixed FFmpeg fixture generation failed");
+            writer.get(2,TimeUnit.SECONDS);
+            byte[] bytes=reader.get(2,TimeUnit.SECONDS);
+            if(bytes.length==0 || bytes.length>MAX_FIXTURE_BYTES)
+                throw new IOException("Unexpected FFmpeg output size");
             return bytes;
-        } finally { if(process.isAlive()) process.destroyForcibly(); }
+        } catch(java.util.concurrent.ExecutionException|java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Could not process FFmpeg fixture",failure);
+        } finally {
+            if(process.isAlive()) process.destroyForcibly();
+            pipes.shutdownNow();
+        }
     }
 
     private static List<Pack> parsePacks(byte[] bytes,int seconds) throws IOException {
@@ -212,21 +290,30 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
         private final DatagramSocket socket;
         private final int ssrc,payloadType, initialTimestamp=ThreadLocalRandom.current().nextInt();
         private int sequence=ThreadLocalRandom.current().nextInt(65536);
-        private boolean started,released;
+        private boolean released;
         private final CompletableFuture<Void> ended=new CompletableFuture<>();
         private long startNs,loopOffset;
+        private StreamMeter meter;
         private ScheduledFuture<?> task;
 
         Lease(DatagramSocket socket,int ssrc,int payloadType) { this.socket=socket; this.ssrc=ssrc; this.payloadType=payloadType; }
 
         @Override public synchronized CompletableFuture<Void> start() {
             if(released || closed.get()) return CompletableFuture.failedFuture(new IllegalStateException("Media lease is closed"));
-            if(!started) {
-                started=true;
+            if(meter==null) {
                 startNs=System.nanoTime();
+                meter=new StreamMeter(startNs);
                 schedule(0);
             }
             return ended;
+        }
+
+        private synchronized boolean streaming() {
+            return meter!=null && !released;
+        }
+
+        private synchronized StreamStats stats() {
+            return streaming() ? meter.snapshot(System.nanoTime()) : IDLE;
         }
 
         private void schedule(int index) {
@@ -249,6 +336,7 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
                 packet.put((byte)0x80).put((byte)payloadType).putShort((short)sequence++)
                         .putInt(timestamp).putInt(ssrc).put(bytes,at,len);
                 socket.send(new DatagramPacket(packet.array(),packet.capacity()));
+                meter.sent(System.nanoTime(),packet.capacity());
             }
             if(++index==fixture.packs.size()) {
                 index=0;
