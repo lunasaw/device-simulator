@@ -195,6 +195,16 @@ final class SingleGbWebIT {
                 var root = origin+"/manual";
                 var parser = SipFactory.getInstance().createMessageFactory();
                 peer.setSoTimeout(3500);
+                var page = get(client,root+"/");
+                assertTrue(page.body().contains("信令记录") && page.body().contains("直播预览"));
+                assertEquals(200,get(client,root+"/console.css").statusCode());
+                assertEquals(404,get(client,root+"/api/preview.mp4").statusCode());
+                var json = new com.fasterxml.jackson.databind.ObjectMapper();
+                var idle = get(client,root+"/api/status").body();
+                assertFalse(idle.contains("fixture"));
+                var config = json.readTree(idle).path("upstream");
+                assertEquals(peer.getLocalPort(),config.path("port").asInt());
+                assertTrue(config.path("authConfigured").asBoolean());
                 var register = client.sendAsync(action(root,"register",origin),HttpResponse.BodyHandlers.ofString());
                 var initial = receive(peer);
                 var request = parser.createRequest(wire(initial));
@@ -212,6 +222,10 @@ final class SingleGbWebIT {
                 var retry = receive(peer);
                 assertEquals(initial.getSocketAddress(),retry.getSocketAddress());
                 assertTrue(get(client,root+"/api/status").body().contains("reconnecting"));
+                var snapshot = json.readTree(get(client,root+"/api/status").body());
+                assertEquals(1,snapshot.path("reconnects").asInt());
+                assertEquals(0,snapshot.path("onlineMs").asLong(-1));
+                assertTrue(snapshot.path("events").toString().contains("503"));
                 var reconnect = parser.createRequest(wire(retry));
                 assertEquals(Request.REGISTER,reconnect.getMethod());
                 assertTrue(reconnect.getExpires().getExpires()>0);

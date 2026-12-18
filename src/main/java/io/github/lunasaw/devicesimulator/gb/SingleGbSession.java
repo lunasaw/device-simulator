@@ -18,6 +18,9 @@ final class SingleGbSession implements AutoCloseable {
     private final GbEngine engine;
     private final LocalPsFixtureProvider fixture;
     final String device;
+    final SingleGbMonitor monitor = new SingleGbMonitor();
+    final GbEngine.Upstream upstream;
+    private volatile long onlineSince, reconnects;
     private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, task -> {
         var thread = new Thread(task, "gb-single-maintenance");
         thread.setDaemon(true);
@@ -59,6 +62,7 @@ final class SingleGbSession implements AutoCloseable {
     private SingleGbSession(String device, GbEngine engine, LocalPsFixtureProvider fixture) {
         this.device = device;
         this.engine = engine;
+        upstream = engine.observe(device,monitor);
         this.fixture = fixture;
         timer.setRemoveOnCancelPolicy(true);
     }
@@ -75,16 +79,33 @@ final class SingleGbSession implements AutoCloseable {
         return engine.playing() ? "playing" : "ready";
     }
 
+    long onlineMs() {
+        long since = onlineSince;
+        return since != 0 && engine.registered(device) ? SingleGbMonitor.elapsed(since) : 0;
+    }
+
+    long reconnects() { return reconnects; }
+
+    LocalPsFixtureProvider.StreamStats stream() {
+        return fixture != null && engine.playing() ? fixture.stats() : new LocalPsFixtureProvider.StreamStats(0,0,0);
+    }
+
+    byte[] preview() {
+        return "playing".equals(media()) ? fixture.previewMp4() : new byte[0];
+    }
+
     synchronized GbEngine.Outcome register(boolean automatic) {
         if (closed) return new GbEngine.Outcome("local_error", null);
         boolean wasOnline = engine.registered(device);
+        if (automatic && !wasOnline && "reconnecting".equals(registration())) reconnects++;
         boolean retry = automatic || wasOnline || "reconnecting".equals(registration());
         cancelTimer();
         if (!wasOnline) state = retry ? "reconnecting" : "unconfirmed";
         var result = engine.manualRegister(device).join();
         if (result.accepted()) {
             if (!wasOnline) {
-                heartbeatAt = System.nanoTime() + HEARTBEAT_NS;
+                onlineSince = System.nanoTime();
+                heartbeatAt = onlineSince + HEARTBEAT_NS;
                 System.out.println("Registered " + device);
             }
             state = "registered";

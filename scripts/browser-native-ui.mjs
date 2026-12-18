@@ -8,6 +8,7 @@ import { join } from 'node:path';
 const { chromium } = await import(process.env.NATIVE_PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.NATIVE_PLAYWRIGHT_MODULE).href : 'playwright');
 const html = await readFile(new URL('../src/main/resources/index.html', import.meta.url));
+const css = await readFile(new URL('../src/main/resources/console.css', import.meta.url));
 const log=[];
 const reportDir=process.env.NATIVE_UI_VERIFIED_REPORT;
 const reportFixtures={
@@ -32,6 +33,9 @@ const js=(res,n,data)=>{res.writeHead(n,{'Content-Type':'application/json','Cach
 const server=createServer(async(req,res)=>{
   const u=new URL(req.url,'http://127.0.0.1');
   const path=u.pathname;
+  if(req.method==='GET'&&path==='/console.css'){
+    res.writeHead(200,{'Content-Type':'text/css; charset=utf-8'});res.end(css);return;
+  }
   if(req.method==='GET'&&path==='/'){
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(html);return;
   }
@@ -78,6 +82,7 @@ try{
   await page.goto(base);
   assert.equal(await page.getByRole('tab',{name:'原生 TCP 验收'}).getAttribute('aria-selected'),'true');
   await page.getByRole('tab',{name:'模拟器基线'}).click();
+  await byId('baseline-panel').waitFor();
   await exact('state-label','待初始化');
   assert.equal(await page.getByRole('tab',{name:'模拟器基线'}).getAttribute('aria-selected'),'true');
   assert.deepEqual(log,[]);

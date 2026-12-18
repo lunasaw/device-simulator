@@ -262,6 +262,20 @@ final class SingleGbLiveIT {
                 assertTrue(System.nanoTime()-start>Duration.ofSeconds(22).toNanos());
                 heartbeats.get(3,TimeUnit.SECONDS);
                 assertStatus(client,origin,"registered","playing");
+                var snapshot = new com.fasterxml.jackson.databind.ObjectMapper().readTree(client.send(
+                        HttpRequest.newBuilder(URI.create(origin+"/manual/api/status")).build(),
+                        HttpResponse.BodyHandlers.ofString()).body());
+                assertTrue(snapshot.path("onlineMs").asLong()>=22000);
+                assertTrue(snapshot.path("stream").path("elapsedMs").asLong()>=22000);
+                assertTrue(snapshot.path("stream").path("bytesSent").asLong()>0);
+                assertEquals(2,snapshot.path("heartbeats").size());
+                for(String method : new String[]{"REGISTER","INVITE","ACK","Keepalive"})
+                    assertTrue(snapshot.path("events").toString().contains(method), method);
+                var preview = HttpRequest.newBuilder(URI.create(origin+"/manual/api/preview.mp4")).build();
+                var movie = client.send(preview,HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200,movie.statusCode());
+                assertEquals("video/mp4",movie.headers().firstValue("Content-Type").orElseThrow());
+                assertEquals("ftyp",new String(movie.body(),4,4,StandardCharsets.US_ASCII));
                 send(command,target,stopFirst.toString());
                 var bye=parser.createResponse(wire(receive(command,16384)));
                 assertEquals(200,bye.getStatusCode());
@@ -272,6 +286,7 @@ final class SingleGbLiveIT {
                 assertStatus(client,origin,"registered","ready");
                 drain(rtp);
 
+                assertEquals(404,client.send(preview,HttpResponse.BodyHandlers.discarding()).statusCode());
                 // Immediately reuse the same ports with a new Call-ID.
                 var stopSecond=play(command,registration,rtp,platform);
                 rtp.setSoTimeout(1500);

@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.gb;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -19,7 +20,9 @@ public final class SingleGbWeb implements AutoCloseable {
     private final boolean mounted;
     private final java.util.concurrent.ExecutorService handlers=Executors.newFixedThreadPool(3);
     private final Semaphore operation=new Semaphore(1);
-    private final byte[] html=resource("/single-gb.html"), script=resource("/single-gb.js");
+    private final ObjectMapper mapper=new ObjectMapper();
+    private final byte[] html=resource("/single-gb.html"), script=resource("/single-gb.js"),
+            css=resource("/console.css");
     private volatile boolean closing;
 
     SingleGbWeb(SingleGbSession session,int port,Clock stationClock) throws IOException {
@@ -72,7 +75,13 @@ public final class SingleGbWeb implements AutoCloseable {
                 switch (path) {
                     case "/" -> send(x,200,"text/html; charset=utf-8",html);
                     case "/single-gb.js" -> send(x,200,"text/javascript; charset=utf-8",script);
-                    case "/api/status" -> json(x,200,status());
+                    case "/console.css" -> send(x,200,"text/css; charset=utf-8",css);
+                    case "/api/status" -> send(x,200,"application/json; charset=utf-8",status());
+                    case "/api/preview.mp4" -> {
+                        var bytes=session.preview();
+                        if (bytes.length==0) json(x,404,"{\"result\":\"preview_unavailable\"}");
+                        else send(x,200,"video/mp4",bytes);
+                    }
                     default -> json(x,404,"{\"result\":\"not_found\"}");
                 }
                 return;
@@ -114,11 +123,23 @@ public final class SingleGbWeb implements AutoCloseable {
         }
     }
 
-    private String status() {
+    private byte[] status() throws IOException {
         String device=session.device;
-        String channel=device.substring(0,10)+"131"+device.substring(13);
-        return "{\"device\":\""+device+"\",\"channel\":\""+channel+"\",\"registration\":\""+session.registration()
-                +"\",\"media\":\""+session.media()+"\",\"longitude\":-140.0,\"latitude\":0.0}";
+        var data=mapper.createObjectNode();
+        data.put("mounted",mounted);
+        data.put("device",device);
+        data.put("channel",device.substring(0,10)+"131"+device.substring(13));
+        data.put("registration",session.registration());
+        data.put("media",session.media());
+        data.put("longitude",-140.0);
+        data.put("latitude",0.0);
+        data.put("onlineMs",session.onlineMs());
+        data.put("reconnects",session.reconnects());
+        data.putPOJO("upstream",session.upstream);
+        data.putPOJO("stream",session.stream());
+        data.putPOJO("heartbeats",session.monitor.heartbeats());
+        data.putPOJO("events",session.monitor.events());
+        return mapper.writeValueAsBytes(data);
     }
 
     private static byte[] resource(String name) throws IOException {
@@ -137,7 +158,8 @@ public final class SingleGbWeb implements AutoCloseable {
         h.set("Content-Type",type);
         h.set("Cache-Control","no-store");
         h.set("X-Content-Type-Options","nosniff");
-        h.set("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+        h.set("Cross-Origin-Resource-Policy","same-origin");
+        h.set("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
         x.sendResponseHeaders(status,bytes.length);
         x.getResponseBody().write(bytes);
     }
