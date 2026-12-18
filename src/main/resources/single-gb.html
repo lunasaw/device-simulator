@@ -1,34 +1,141 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GB28181 · 单设备调试</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>单设备调试 · 设备压测台</title>
+<link rel="stylesheet" href="console.css">
 <style>
-:root{color-scheme:light dark;font:16px/1.65 system-ui,sans-serif}
-body{margin:0;padding:3rem 1.25rem}
-main{max-width:33rem;margin:auto}
-h1{font-size:2rem;line-height:1.15;margin-bottom:0}
-small{color:GrayText} section{border:1px solid GrayText;border-radius:.8rem;margin:1.2rem 0;padding:1rem}
-dl{display:grid;grid-template-columns:auto 1fr;gap:.4rem .8rem;margin:.2rem 0}
-dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-button{font:inherit;padding:.5rem .75rem;margin:0 .3rem .4rem 0}
-output{display:block;min-height:1.6em;margin-top:.6rem}
+html{scroll-padding:1rem}
+.headline{align-items:center}
+.headline .actions{margin:0}
+button:enabled:hover{border-color:var(--teal)}
+button:active:enabled{filter:brightness(.9)}
+#receipt:not(:empty){display:block;margin-bottom:.8rem;color:var(--teal)}
+#receipt[data-status=error]{color:#993b36}
+.identity{display:grid;grid-template-columns:1fr 1fr auto;align-items:center;gap:.8rem}
+.identity .mono{font-size:clamp(.94rem,1.35vw,1.28rem);letter-spacing:.02em;font-weight:650}
+#hint{border-top:1px solid #365861;padding-top:.65rem;margin-top:.75rem;color:#c1e2e1;font-size:.89rem}
+#state{padding:.36rem .75rem;font-size:.9rem}
+#state[data-status=registered],#media[data-status=playing]{background:#d0f7e7;color:#106249}
+#state[data-status=reconnecting],#state[data-status=unconfirmed]{background:#ffe6bc;color:#834602}
+#state[data-status=rejected],#state[data-status=error],#sync[data-status=error]{background:#fae9e8;color:#993b36}
+.details{display:grid;gap:.9rem;grid-template-columns:1.1fr 1fr;margin:.9rem 0}
+.details section.box{margin:0}
+.live,.side{display:flex;flex-direction:column;gap:.85rem;min-width:0}
+.preview{background:radial-gradient(ellipse at center,#163b48,#0b202d);color:#c1d9e0;min-height:210px;position:relative;flex:1;display:grid;place-items:center;overflow:hidden;border-radius:8px}
+video{position:absolute;width:100%;height:100%;object-fit:contain;background:#06131b}
+#placeholder{text-align:center;padding:1rem;font-size:.88rem}
+#placeholder svg{display:block;margin:0 auto .65rem;color:#8ccbbb}
+#toggle{font-size:.84rem;padding:.25rem .62rem}
+.live-foot,.config-foot,.log-controls{display:flex;align-items:center;gap:.6rem;justify-content:space-between;flex-wrap:wrap}
+.config-grid{margin:.75rem 0;display:grid;grid-template-columns:1.25fr 1fr;gap:.65rem 1rem}
+.config-grid dt{font-size:.84rem;color:var(--muted)}
+.config-grid dd{margin:0;font-weight:600;font-size:.93rem;overflow-wrap:anywhere}
+.config-foot{border-top:1px solid var(--line);padding-top:.65rem;font-size:.85rem}
+.config-foot button{padding:.28rem .6rem}
+#chart{height:98px;position:relative;background:repeating-linear-gradient(to bottom,transparent 0 31px,#e3eaed 31px 32px)}
+#chart svg{position:absolute;inset:0;height:100%;width:100%;margin:0;overflow:visible}
+#chartEmpty{text-align:center;padding-top:36px}
+.chart-axis{display:flex;justify-content:space-between;margin-top:.45rem}
+.log-controls select{margin:0;width:auto;font-size:.85rem;padding:.28rem}
+#emptyLog{text-align:center;padding:1.7rem}
+#events td:nth-child(2){font-family:var(--mono);font-weight:650;color:#17685f}
+#events tr[data-error] td:last-child{color:#a13021;font-weight:650}
+#events tr:nth-child(even){background:#f8fafb}
+#more{margin-top:.6rem;font-size:.85rem}
+@media(max-width:1060px){.details{grid-template-columns:1fr}.preview{aspect-ratio:16/9;min-height:auto;flex:auto}.identity{grid-template-columns:1fr auto}.identity div:nth-child(2){grid-row:2}#state{grid-row:1/3;grid-column:2}}
+@media(max-width:600px){.identity{gap:.5rem}.identity .mono{font-size:.95rem}#state{padding:.22rem .45rem;font-size:.8rem;white-space:normal}
+.native-stats>div{padding:.65rem}.config-grid{grid-template-columns:1fr 1fr}.config-grid>div:nth-child(3){grid-column:1/-1}
+.native-records th,.native-records td{font-size:.77rem;padding:.45rem .12rem}.native-records th:nth-child(3),#events td:nth-child(3){display:none}
+.log-controls{width:100%}.headline .actions button{min-height:40px}.live-foot{font-size:.88rem}}
+@media(max-width:365px){.identity{display:flex;flex-wrap:wrap}.native-records td{overflow-wrap:anywhere}.config-grid{grid-template-columns:1fr}}
 </style>
-<main>
-<h1>单设备调试</h1>
-<p><small>GB28181 · 受控上级 · 手动操作</small></p>
-<section aria-label="设备状态"><dl>
-<dt>设备 ID</dt><dd id="device">读取中</dd>
-<dt>注册状态</dt><dd id="state">读取中</dd>
-<dt>合成位置</dt><dd id="position">读取中</dd>
-</dl></section>
-<section aria-label="设备操作">
-<button type="button" data-action="register" disabled>注册 / 续期</button>
-<button type="button" data-action="unregister" disabled>注销</button>
-<button type="button" data-action="position" disabled>上报合成位置</button>
-<output id="receipt" aria-live="polite">尚未发送操作。</output>
-</section>
-<p><small>位置是固定合成坐标，不采集真实位置。SIP 应答不代表上级已保存数据。</small></p>
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar" aria-label="工作区导航">
+  <div class="brand"><span class="brand-mark"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h4l3-6 4 12 3-6h6"/></svg></span><div>设备压测台<small>device-simulator</small></div></div>
+  <nav id="workspace" aria-label="快捷导航" hidden><p>WORKSPACE</p>
+    <a href="/#native"><span aria-hidden="true">▣</span>验收总览</a>
+    <a href="/#performance"><span aria-hidden="true">◩</span>性能与资源</a>
+    <a href="/#run-records"><span aria-hidden="true">☰</span>运行记录</a>
+    <a href="/#new-task"><span aria-hidden="true">＋</span>新建任务</a>
+    <a href="#overview" aria-current="page"><span aria-hidden="true">◉</span>单设备手动调试</a>
+  </nav>
+  <nav aria-label="单设备导航"><p>GB28181</p>
+    <a href="#overview" id="standalone" hidden aria-current="page">设备概览</a>
+    <a href="#live">直播预览</a><a href="#config">注册配置</a><a href="#monitor">心跳趋势</a><a href="#signals">信令记录</a>
+  </nav>
+  <div class="aside-bottom"><strong>隔离验收环境</strong><br>单设备 · 单通道<br>GB28181 · SIP / UDP</div>
+</aside>
+<main id="overview">
+  <div class="topbar"><span>工作区 / <strong>单设备手动调试</strong></span><div class="console-links"><a class="pill top-pill" href="/#native" id="native-summary" hidden></a><span id="sync" class="pill top-pill">正在连接</span></div></div>
+  <header class="headline">
+    <div><p class="eyebrow">DEVICE MONITOR</p><h1>单设备调试</h1></div>
+    <div class="actions">
+      <button class="primary" data-action="register" disabled>注册 / 续期</button>
+      <button class="danger" data-action="unregister" disabled>注销</button>
+    </div>
+  </header>
+  <output id="receipt" aria-live="polite"></output>
+  <section class="native-hero" aria-label="设备概览">
+    <div class="identity">
+      <div><p class="hero-kicker">设备 ID · GB28181</p><span class="mono" id="device">—</span></div>
+      <div><p class="hero-kicker">通道 ID · 01</p><span class="mono" id="channel">—</span></div>
+      <strong id="state" class="pill" role="status">读取中</strong>
+    </div>
+    <p id="hint">正在读取设备状态…</p>
+  </section>
+  <dl class="metrics native-stats">
+    <div><dt>连续在线</dt><dd id="online">—</dd><small id="reconnects">自动重连 —</small></div>
+    <div><dt>最近心跳往返</dt><dd id="latency">—</dd><small id="lastBeat">每 10 秒一次</small></div>
+    <div><dt>本次推流时长</dt><dd id="elapsed">—</dd><small id="bytes">RTP 已发 —</small></div>
+    <div><dt>实时发送码率</dt><dd id="rate">—</dd><small>最近 1 秒 · 含 RTP 头</small></div>
+  </dl>
+  <div class="details">
+    <section class="box live" id="live">
+      <div class="status"><h2>直播预览</h2><span id="media" class="pill" role="status">读取中</span></div>
+      <div class="preview">
+        <video id="video" muted loop playsinline hidden aria-label="本地推流源预览"></video>
+        <div id="placeholder">
+          <svg width="52" height="44" viewBox="0 0 52 44" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="7" width="32" height="30" rx="6"/><path d="M34 17 49 10v24L34 27Z" stroke-linejoin="round"/><circle cx="11" cy="16" r="2"/></svg>
+          <span id="emptyVideo">正在读取设备状态…</span>
+        </div>
+      </div>
+      <div class="live-foot"><div><strong>本机合成源 · H.264 / PS</strong><small id="preview-note">预览发送端画面，平台接收情况请在上级确认。</small></div><button id="toggle" hidden>暂停预览</button></div>
+    </section>
+    <div class="side">
+      <section class="box" id="config">
+        <div class="status"><h2>注册配置</h2><span class="pill">只读 · UDP</span></div>
+        <dl class="config-grid">
+          <div><dt>上级地址与注册端口</dt><dd id="address" class="mono">—</dd></div>
+          <div><dt>命令端口</dt><dd id="command" class="mono">—</dd></div>
+          <div><dt>上级平台 ID</dt><dd class="mono" id="server">—</dd></div>
+          <div><dt>Digest 凭据</dt><dd id="auth">—</dd></div>
+        </dl>
+        <div class="config-foot"><span id="position" class="muted">—</span><button data-action="position" disabled>上报合成位置</button></div>
+      </section>
+      <section class="box native-trend" id="monitor">
+        <div class="status"><h2>心跳趋势 · ms</h2><small id="summary">最近 30 次</small></div>
+        <div id="chart"><small id="chartEmpty">尚无心跳记录</small><svg id="trend" role="img" aria-label="心跳往返时间" viewBox="0 0 420 98" preserveAspectRatio="none"></svg></div>
+        <div class="chart-axis"><small id="firstTime">每 10 秒一次</small><small id="peak">最近 30 次</small></div>
+      </section>
+    </div>
+  </div>
+  <section id="signals" class="box native-records">
+    <div class="status"><h2>信令记录</h2>
+      <div class="log-controls"><small>本次进程 · 最近 100 条</small>
+        <select id="filter" aria-label="筛选信令"><option value="all">全部信令</option><option value="register">注册与注销</option><option value="media">直播点播</option><option value="heartbeat">心跳</option><option value="error">仅异常</option></select>
+      </div>
+    </div>
+    <table><thead><tr><th>时间</th><th>方法</th><th>方向</th><th>事件</th><th>结果</th></tr></thead><tbody id="events"></tbody></table>
+    <p id="emptyLog" class="muted">暂时没有信令记录</p>
+    <button id="more" hidden>展开更多</button>
+  </section>
 </main>
 <script src="single-gb.js" defer></script>
+</div>
+</body>
 </html>

@@ -4,6 +4,7 @@ import javax.sip.SipFactory;
 import javax.sip.message.Request;
 import io.github.lunasaw.sip.common.utils.SipRequestUtils;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +15,8 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SingleGbWebIT {
+    @TempDir Path scratch;
+
     @Test void webEmitsOnlyExplicitActionsAndReportsFinalSipOutcome() throws Exception {
         var loop = InetAddress.getByName("127.0.0.1");
         try (var peer = new DatagramSocket(0, loop); var receiver = new DatagramSocket(0, loop)) {
@@ -24,7 +27,8 @@ final class SingleGbWebIT {
             var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                     "-jar",System.getProperty("simulator.jar"),"--web",Integer.toString(webPort),
                     "34020000001320000001",Integer.toString(peer.getLocalPort()),
-                    Integer.toString(receiver.getLocalPort()),Integer.toString(sourcePort)).inheritIO();
+                    Integer.toString(receiver.getLocalPort()),Integer.toString(sourcePort))
+                    .redirectErrorStream(true).redirectOutput(scratch.resolve("web.log").toFile());
             builder.environment().keySet().removeIf(k -> k.startsWith("DEVICE_SIMULATOR_"));
             builder.environment().put("DEVICE_SIMULATOR_POSITION_ZONE", "Asia/Shanghai");
             var process = builder.start();
@@ -115,7 +119,8 @@ final class SingleGbWebIT {
             settings.setProperty("revision","1");
             try(var out=java.nio.file.Files.newOutputStream(bundle)){settings.store(out,null);}
             var builder=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
-                "-jar",System.getProperty("simulator.jar"),"--web-config",Integer.toString(webPort)).inheritIO();
+                "-jar",System.getProperty("simulator.jar"),"--web-config",Integer.toString(webPort))
+                    .redirectErrorStream(true).redirectOutput(scratch.resolve("web.log").toFile());
             builder.environment().keySet().removeIf(k -> k.startsWith("DEVICE_SIMULATOR_"));
             builder.environment().put("DEVICE_SIMULATOR_SIP_CONFIG_FILE",bundle.toString());
             builder.environment().put("DEVICE_SIMULATOR_RTP_RECEIVER_MIN",Integer.toString(rtp.getLocalPort()));
@@ -168,6 +173,95 @@ final class SingleGbWebIT {
             +xml.getBytes(StandardCharsets.UTF_8).length+"\r\n\r\n"+xml;
         byte[] bytes=w.getBytes(StandardCharsets.UTF_8);
         peer.send(new DatagramPacket(bytes,bytes.length,destination));
+    }
+
+    @Test void webRenewsAndRecoversOnlyUntilExplicitLogout() throws Exception {
+        var loop = InetAddress.getByName("127.0.0.1");
+        try (var peer = new DatagramSocket(0, loop)) {
+            var bundle = scratch.resolve("sip.properties");
+            java.nio.file.Files.writeString(bundle, """
+                    host=127.0.0.1
+                    port=%d
+                    serverId=34020000002000000001
+                    deviceId=34020000001320000001
+                    password=fixture
+                    revision=1
+                    """.formatted(peer.getLocalPort()));
+            var server = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress(loop,0),8);
+            try (var web = SingleGbWeb.mount(server,bundle.toString())) {
+                server.start();
+                var client = HttpClient.newHttpClient();
+                var origin = "http://127.0.0.1:"+server.getAddress().getPort();
+                var root = origin+"/manual";
+                var parser = SipFactory.getInstance().createMessageFactory();
+                peer.setSoTimeout(3500);
+                var page = get(client,root+"/");
+                assertTrue(page.body().contains("信令记录") && page.body().contains("直播预览"));
+                assertEquals(200,get(client,root+"/console.css").statusCode());
+                assertEquals(404,get(client,root+"/api/preview.mp4").statusCode());
+                var json = new com.fasterxml.jackson.databind.ObjectMapper();
+                var idle = get(client,root+"/api/status").body();
+                assertFalse(idle.contains("fixture"));
+                var config = json.readTree(idle).path("upstream");
+                assertEquals(peer.getLocalPort(),config.path("port").asInt());
+                assertTrue(config.path("authConfigured").asBoolean());
+                var register = client.sendAsync(action(root,"register",origin),HttpResponse.BodyHandlers.ofString());
+                var initial = receive(peer);
+                var request = parser.createRequest(wire(initial));
+                var ok = SipRequestUtils.createResponse(200,request);
+                ok.setHeader(SipFactory.getInstance().createHeaderFactory().createExpiresHeader(3));
+                var bytes = ok.toString().getBytes(StandardCharsets.UTF_8);
+                peer.send(new DatagramPacket(bytes,bytes.length,initial.getSocketAddress()));
+                assertAck(register.get(4,TimeUnit.SECONDS));
+
+                var renew = receive(peer);
+                var renewal = parser.createRequest(wire(renew));
+                assertEquals(Request.REGISTER,renewal.getMethod());
+                assertTrue(renewal.getExpires().getExpires()>0);
+                reply(peer,renew,renewal,503);
+                var retry = receive(peer);
+                assertEquals(initial.getSocketAddress(),retry.getSocketAddress());
+                assertTrue(get(client,root+"/api/status").body().contains("reconnecting"));
+                var snapshot = json.readTree(get(client,root+"/api/status").body());
+                assertEquals(1,snapshot.path("reconnects").asInt());
+                assertEquals(0,snapshot.path("onlineMs").asLong(-1));
+                assertTrue(snapshot.path("events").toString().contains("503"));
+                var reconnect = parser.createRequest(wire(retry));
+                assertEquals(Request.REGISTER,reconnect.getMethod());
+                assertTrue(reconnect.getExpires().getExpires()>0);
+                reply(peer,retry,reconnect,200);
+                for(int i=0;i<40 && !get(client,root+"/api/status").body().contains("\"registration\":\"registered\"");i++)
+                    Thread.sleep(25);
+                assertTrue(get(client,root+"/api/status").body().contains("\"registration\":\"registered\""));
+
+                // A final authentication rejection must not trigger a loop with obsolete credentials.
+                var rejected = client.sendAsync(action(root,"register",origin),HttpResponse.BodyHandlers.ofString());
+                var denied = receive(peer);
+                reply(peer,denied,parser.createRequest(wire(denied)),403);
+                assertTrue(rejected.get(4,TimeUnit.SECONDS).body().contains("\"sipStatus\":403"));
+                assertTrue(get(client,root+"/api/status").body().contains("\"registration\":\"rejected\""));
+                peer.setSoTimeout(1250);
+                assertThrows(SocketTimeoutException.class,()->receive(peer));
+                // Explicit logout during backoff cancels the pending registration attempt.
+                var restart = client.sendAsync(action(root,"register",origin),HttpResponse.BodyHandlers.ofString());
+                var again = receive(peer);
+                reply(peer,again,parser.createRequest(wire(again)),200);
+                assertAck(restart.get(4,TimeUnit.SECONDS));
+                var unavailable = client.sendAsync(action(root,"register",origin),HttpResponse.BodyHandlers.ofString());
+                var lost = receive(peer);
+                reply(peer,lost,parser.createRequest(wire(lost)),503);
+                assertTrue(unavailable.get(4,TimeUnit.SECONDS).body().contains("\"sipStatus\":503"));
+                assertTrue(get(client,root+"/api/status").body().contains("reconnecting"));
+                var logout = client.sendAsync(action(root,"unregister",origin),HttpResponse.BodyHandlers.ofString());
+                var removal = receive(peer);
+                var stop = parser.createRequest(wire(removal));
+                assertEquals(0,stop.getExpires().getExpires());
+                reply(peer,removal,stop,200);
+                assertAck(logout.get(4,TimeUnit.SECONDS));
+                peer.setSoTimeout(1250);
+                assertThrows(SocketTimeoutException.class,()->receive(peer));
+            } finally { server.stop(0); }
+        }
     }
 
     static HttpResponse<String> get(HttpClient client,String url) throws Exception {

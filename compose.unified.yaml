@@ -1,0 +1,40 @@
+name: device-simulator-unified
+services:
+  console:
+    image: ${DS_UNIFIED_IMAGE:-device-simulator:unified}
+    build:
+      context: .
+      dockerfile: Dockerfile.unified
+      args:
+        UNIFIED_RUNTIME: ${UNIFIED_RUNTIME:-maven:3.9.11-eclipse-temurin-17}
+    init: true
+    ports:
+      - "127.0.0.1:${DS_HTTP_PORT:-18090}:${DS_HTTP_PORT:-18090}"
+    environment:
+      DS_HTTP_PORT: ${DS_HTTP_PORT:-18090}
+      DS_SINGLE_DEMO: "1"
+    volumes:
+      - console-state:/var/lib/device-simulator
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 140s
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/python3
+        - -c
+        - |
+          import json, os, urllib.request
+          base = "http://127.0.0.1:" + os.environ["DS_HTTP_PORT"]
+          def get(path):
+              with urllib.request.urlopen(base + path, timeout=3) as r:
+                  return json.load(r)
+          assert get("/api/native/status")["configured"]
+          assert get("/manual/api/status")["device"]
+      start_period: 20s
+      interval: 15s
+      timeout: 8s
+      retries: 3
+volumes:
+  console-state: {}

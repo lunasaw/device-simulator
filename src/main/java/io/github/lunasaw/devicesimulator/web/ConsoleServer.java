@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.lunasaw.devicesimulator.core.Coordinator;
+import io.github.lunasaw.devicesimulator.gb.SingleGbWeb;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -17,14 +18,14 @@ import java.util.concurrent.TimeUnit;
 
 public final class ConsoleServer implements AutoCloseable {
     private final HttpServer server;
-    private final io.github.lunasaw.devicesimulator.gb.SingleGbWeb manual;
+    private final SingleGbWeb manual;
     private final Coordinator coordinator;
     private final NativeRuns nativeRuns;
     private final Object mutation = new Object();
     private final ObjectMapper json = new ObjectMapper();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2,4,30,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.CallerRunsPolicy());
-    private final byte[] page;
+    private final byte[] page, css;
 
     public ConsoleServer(int port, Coordinator c) throws IOException {
         this(port,c,null);
@@ -35,11 +36,16 @@ public final class ConsoleServer implements AutoCloseable {
             if(resource==null) throw new IOException("index.html missing");
             page=resource.readAllBytes();
         }
+        try(var resource=ConsoleServer.class.getResourceAsStream("/console.css")) {
+            css=resource.readAllBytes();
+        }
         server=HttpServer.create(new InetSocketAddress("1".equals(System.getenv("DS_CONTAINER_HTTP"))?"0.0.0.0":"127.0.0.1",port),32);
         server.createContext("/",this::exchange);
         server.setExecutor(workers);
         String bundle=System.getenv("DEVICE_SIMULATOR_SIP_CONFIG_FILE");
-        manual=bundle==null?null:io.github.lunasaw.devicesimulator.gb.SingleGbWeb.mount(server,bundle);
+        if (bundle!=null) manual=SingleGbWeb.mount(server,bundle);
+        else if ("1".equals(System.getenv("DS_SINGLE_DEMO"))) manual=SingleGbWeb.mountDemo(server);
+        else manual=null;
     }
     public void start() { server.start(); }
     public int port() { return server.getAddress().getPort(); }
@@ -56,8 +62,12 @@ public final class ConsoleServer implements AutoCloseable {
             }
             String path=request.getRequestURI().getPath(), method=request.getRequestMethod();
             if(path.equals("/") && method.equals("GET")) {
-                request.getResponseHeaders().set("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'");
+                request.getResponseHeaders().set("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'");
                 send(request,200,"text/html; charset=utf-8",page);
+                return;
+            }
+            if(path.equals("/console.css") && method.equals("GET")) {
+                send(request,200,"text/css; charset=utf-8",css);
                 return;
             }
             if(path.equals("/api/status") && method.equals("GET")) { reply(request,200,coordinator.snapshot()); return; }

@@ -9,6 +9,9 @@ RUN mvn -B verify dependency:copy-dependencies -DincludeScope=runtime -DoutputDi
  && mkdir -p /app/classes && cp -R target/classes/. /app/classes/
 
 FROM eclipse-temurin:17-jre
+# The optional single-device console prepares a loopback H.264/PS source at startup.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app /app
 USER 10001:10001
 WORKDIR /run/simulator

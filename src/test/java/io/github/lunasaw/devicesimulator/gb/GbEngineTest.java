@@ -117,6 +117,34 @@ class GbEngineTest {
         }
     }
 
+    @Test void expiredLeaseCannotReportOnlineOrSkipARealRegistration() throws Exception {
+        try (var peer = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
+             var engine = new GbEngine("127.0.0.1", peer.getLocalPort())) {
+            peer.setSoTimeout(3000);
+            var first = engine.start(ID);
+            var registration = read(peer);
+            registration.answer(peer, "200 OK", true, "Expires: 1\r\n");
+            assertTrue(first.get(3, TimeUnit.SECONDS));
+            Thread.sleep(1100);
+            assertFalse(engine.registered(ID));
+            for (String command : java.util.List.of("DeviceStatus", "Catalog")) {
+                var message = io.github.lunasaw.sip.common.transmit.request.SipRequestBuilderFactory.createMessageRequest(
+                        io.github.lunasaw.sip.common.entity.FromDevice.getInstance("34020000002000000001", "127.0.0.1", peer.getLocalPort()),
+                        io.github.lunasaw.sip.common.entity.ToDevice.getInstance(ID, "127.0.0.1", registration.peerPacket.getPort()),
+                        "<Query><CmdType>"+command+"</CmdType><SN>4</SN><DeviceID>"+ID+"</DeviceID></Query>",
+                        command+"@localhost");
+                var bytes = message.toString().getBytes(StandardCharsets.UTF_8);
+                peer.send(new DatagramPacket(bytes, bytes.length, registration.peerPacket.getSocketAddress()));
+                assertTrue(read(peer).wire.startsWith("SIP/2.0 404 "), command);
+            }
+            var retry = engine.start(ID);
+            var fresh = read(peer);
+            assertTrue(fresh.wire.startsWith("REGISTER "));
+            fresh.answer(peer, "200 OK", true);
+            assertTrue(retry.get(3, TimeUnit.SECONDS));
+        }
+    }
+
     @Test void spreadsSequentialDeviceRenewalsAcrossTheWholeSafeLeaseWindow() {
         var buckets = new java.util.TreeSet<Long>();
         for (int i = 1; i <= 20000; i++) {

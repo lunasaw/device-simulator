@@ -65,6 +65,25 @@ class NativeRunsTest {
         }
     }
 
+    @Test void releaseSdkOnlyPublishesSmallProfilesAndBlocksUnsupportedRunsBeforeCreatingFence() throws Exception {
+        var fence=directory.resolve("active-run.fence");
+        var cfg=new NativeRuns.Config(script("exit 1\n"),directory,"local fixture",directory,true);
+        try(var c=new Coordinator(20,null,null,fence);
+            var n=new NativeRuns(directory,fence,cfg);
+            var server=new ConsoleServer(0,c,n)) {
+            server.start();
+            var config=call(server,"GET","/api/native/config");
+            var profiles=new com.fasterxml.jackson.databind.ObjectMapper().readTree(config.body()).path("profiles");
+            assertEquals(java.util.List.of("tcp-single","tcp-pair"),profiles.findValuesAsText("id"));
+            for(String id:java.util.List.of("tcp-smoke","tcp-10k")) {
+                assertEquals(409,call(server,"POST","/api/native/start?profile="+id).statusCode());
+                assertEquals(409,jsonStart(server,"{\"profile\":\""+id+"\"}").statusCode());
+            }
+            assertFalse(Files.exists(fence));
+            assertEquals("IDLE",n.snapshot().state());
+        }
+    }
+
     @Test void syntheticCredentialIsPipedToRunnerAndNeverReturned() throws Exception {
         var fence=directory.resolve("active-run.fence");
         var keyfile=directory.resolve("original");
@@ -87,7 +106,7 @@ class NativeRunsTest {
             exit 10
             """);
         try(var c=new Coordinator(20,null,null,fence);
-            var n=new NativeRuns(directory,fence,new NativeRuns.Config(check,directory,"local fixture",keyfile));
+            var n=new NativeRuns(directory,fence,new NativeRuns.Config(check,directory,"local fixture",keyfile,false));
             var server=new ConsoleServer(0,c,n)) {
             server.start();
             var cfg=call(server,"GET","/api/native/config").body();
@@ -234,7 +253,7 @@ class NativeRunsTest {
         Files.writeString(file,code);
         return file;
     }
-    private NativeRuns.Config config(Path script) { return new NativeRuns.Config(script,directory,"local fixture",directory); }
+    private NativeRuns.Config config(Path script) { return new NativeRuns.Config(script,directory,"local fixture",directory,false); }
     private static void await(NativeRuns runs,String expected) throws Exception {
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
         while(System.nanoTime()<end && !runs.snapshot().state().equals(expected)) Thread.sleep(25);

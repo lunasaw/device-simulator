@@ -1,16 +1,17 @@
 package io.github.lunasaw.devicesimulator.gb.media;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * loopback port pair before issuing the lease. Nothing is transmitted until ACK.
  */
 public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeaseProvider,AutoCloseable {
+    /** Duration of one loop of the cached source. Playback lasts until the dialog ends. */
     public static final int FIXTURE_SECONDS=20;
     private static final int MAX_FIXTURE_BYTES=3*1024*1024;
     private static final int VOB_PACK_BYTES=2048;
@@ -90,29 +92,106 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
         sender.shutdownNow();
     }
 
+    public record StreamStats(long elapsedMs,long bytesSent,int kbps) {}
+    private static final StreamStats IDLE=new StreamStats(0,0,0);
+
+    public StreamStats stats() {
+        var lease=current.get();
+        return lease==null ? IDLE : lease.stats();
+    }
+
+    // Accessed under the lease lock. Measure the trailing second of successful
+    // sends, including RTP headers, independent of polling and the PS loop clock.
+    static final class StreamMeter {
+        private record Sample(long time,int bytes) {}
+        private final ArrayDeque<Sample> recent=new ArrayDeque<>();
+        private final long startedNs;
+        private long totalBytes;
+        private int recentBytes;
+
+        StreamMeter(long startedNs) { this.startedNs=startedNs; }
+
+        void sent(long now,int bytes) {
+            expire(now);
+            totalBytes+=bytes;
+            recentBytes+=bytes;
+            recent.addLast(new Sample(now,bytes));
+        }
+
+        private void expire(long now) {
+            while(!recent.isEmpty() && now-recent.getFirst().time()>1_000_000_000L)
+                recentBytes-=recent.removeFirst().bytes();
+        }
+
+        StreamStats snapshot(long now) {
+            expire(now);
+            return new StreamStats(TimeUnit.NANOSECONDS.toMillis(now-startedNs),totalBytes,recentBytes*8/1000);
+        }
+    }
+
+    private byte[] preview;
+
+    /** The same fixed PS video, lazily remuxed once outside the sender and SIP locks.
+     * Empty when inactive or FFmpeg cannot provide MP4. */
+    public synchronized byte[] previewMp4() {
+        var lease=current.get();
+        if(lease==null || !lease.streaming()) return new byte[0];
+        if(preview==null) {
+            // Some PS packets omit timestamps. Each 10 fps frame lasts 9000 ticks at 90 kHz.
+            var command=List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error",
+                    "-f","mpeg","-i","pipe:0","-an","-c:v","copy",
+                    "-bsf:v","setts=pts=N*9000:dts=N*9000",
+                    "-movflags","+frag_keyframe+empty_moov+default_base_moof","-f","mp4","pipe:1");
+            try {
+                preview=runFfmpeg(command,fixture.packs);
+            } catch(InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new byte[0];
+            } catch(IOException e) {
+                preview=new byte[0];
+            }
+        }
+        return current.get()==lease ? preview.clone() : new byte[0];
+    }
+
     private static byte[] encodeFixture() throws IOException,InterruptedException {
-        int limit=MAX_FIXTURE_BYTES;
         var command=List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error",
                 "-filter_threads","1","-f","lavfi","-i","testsrc2=size=160x90:rate=10:duration="+FIXTURE_SECONDS,
                 "-an","-threads","1","-c:v","libx264","-preset","ultrafast","-tune","zerolatency",
                 "-pix_fmt","yuv420p","-g","10","-bf","0","-f","vob","pipe:1");
+        byte[] bytes=runFfmpeg(command,List.of());
+        if(bytes.length<2*VOB_PACK_BYTES || bytes.length%VOB_PACK_BYTES!=0)
+            throw new IOException("Unexpected fixed FFmpeg PS pack size");
+        return bytes;
+    }
+
+    private static byte[] runFfmpeg(List<String> command,List<Pack> input) throws IOException,InterruptedException {
         var process=new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        // Drain both pipes concurrently so the process timeout also bounds blocked I/O.
+        var pipes=Executors.newFixedThreadPool(2);
         try {
-            var reader=CompletableFuture.supplyAsync(()->{
-                try(var stream=process.getInputStream()) { return stream.readNBytes(limit+1); }
-                catch(IOException failure) { throw new UncheckedIOException(failure); }
+            var writer=pipes.submit(()->{
+                try(var stream=process.getOutputStream()) {
+                    for(var pack:input) stream.write(pack.bytes());
+                }
+                return null;
+            });
+            var reader=pipes.submit(()->{
+                try(var stream=process.getInputStream()) { return stream.readNBytes(MAX_FIXTURE_BYTES+1); }
             });
             if(!process.waitFor(15,TimeUnit.SECONDS) || process.exitValue()!=0)
-                throw new IOException("Fixed FFmpeg H.264/PS fixture generation failed");
-            byte[] bytes;
-            try { bytes=reader.get(2,TimeUnit.SECONDS); }
-            catch(java.util.concurrent.ExecutionException|java.util.concurrent.TimeoutException failure) {
-                throw new IOException("Could not read fixed PS fixture",failure);
-            }
-            if(bytes.length<2*VOB_PACK_BYTES || bytes.length>limit || bytes.length%VOB_PACK_BYTES!=0)
-                throw new IOException("Unexpected fixed FFmpeg PS pack size");
+                throw new IOException("Fixed FFmpeg fixture generation failed");
+            writer.get(2,TimeUnit.SECONDS);
+            byte[] bytes=reader.get(2,TimeUnit.SECONDS);
+            if(bytes.length==0 || bytes.length>MAX_FIXTURE_BYTES)
+                throw new IOException("Unexpected FFmpeg output size");
             return bytes;
-        } finally { if(process.isAlive()) process.destroyForcibly(); }
+        } catch(java.util.concurrent.ExecutionException|java.util.concurrent.TimeoutException failure) {
+            throw new IOException("Could not process FFmpeg fixture",failure);
+        } finally {
+            if(process.isAlive()) process.destroyForcibly();
+            pipes.shutdownNow();
+        }
     }
 
     private static List<Pack> parsePacks(byte[] bytes,int seconds) throws IOException {
@@ -124,7 +203,7 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
             long scr=scrBase(bytes,offset);
             if(origin<0) origin=scr;
             long ticks=scr-origin;
-            if(ticks<previous || ticks>90_000L*(seconds+1)) throw new IOException("Fixed PS SCR is out of range");
+            if(ticks<previous || ticks>=90_000L*seconds) throw new IOException("Fixed PS SCR is out of range");
             previous=ticks;
             byte[] pack=Arrays.copyOfRange(bytes,offset,offset+VOB_PACK_BYTES);
             if(offset==0) pack=withMap(pack);
@@ -169,57 +248,118 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
                 | ((c&3)<<13)|(d<<5)|(e>>>3);
     }
 
+    // Rebase the 33-bit MPEG clocks on every loop. Walk length-delimited packets so
+    // payload bytes resembling a PES header are never altered. The cached source is immutable.
+    static byte[] shiftedPack(byte[] original,long offset) {
+        if(offset==0) return original;
+        byte[] pack=original.clone();
+        long scr=scrBase(pack,0)+offset;
+        pack[4]=(byte)((pack[4]&0xc4)|((scr>>>27)&0x38)|((scr>>>28)&3));
+        pack[5]=(byte)(scr>>>20);
+        pack[6]=(byte)((pack[6]&4)|((scr>>>12)&0xf8)|((scr>>>13)&3));
+        pack[7]=(byte)(scr>>>5);
+        pack[8]=(byte)((pack[8]&7)|(scr<<3));
+        for(int at=14+(pack[13]&7);at+6<=pack.length;) {
+            int end=at+6+(u8(pack[at+4])<<8)+u8(pack[at+5]);
+            if(end>pack.length || !prefix(pack,at,u8(pack[at+3])))
+                throw new IllegalArgumentException("Invalid synthetic PS packet");
+            if((pack[at+3]&0xf0)==0xe0) {
+                int flags=pack[at+7]&0xc0;
+                if((flags&0x80)!=0) shiftPesClock(pack,at+9,offset);
+                if(flags==0xc0) shiftPesClock(pack,at+14,offset);
+            }
+            at=end;
+        }
+        return pack;
+    }
+
+    private static void shiftPesClock(byte[] p,int at,long offset) {
+        long value=((long)(p[at]&14)<<29) | (u8(p[at+1])<<22) | ((p[at+2]&0xfe)<<14)
+                | (u8(p[at+3])<<7) | (u8(p[at+4])>>>1);
+        value+=offset;
+        p[at]=(byte)((p[at]&0xf1)|((value>>>29)&14));
+        p[at+1]=(byte)(value>>>22);
+        p[at+2]=(byte)(((value>>>14)&0xfe)|1);
+        p[at+3]=(byte)(value>>>7);
+        p[at+4]=(byte)((value<<1)|1);
+    }
+
     private record Pack(long clockTicks,byte[] bytes) { }
 
     private final class Lease implements LabLiveDispatcher.MediaLease {
         private final DatagramSocket socket;
         private final int ssrc,payloadType, initialTimestamp=ThreadLocalRandom.current().nextInt();
         private int sequence=ThreadLocalRandom.current().nextInt(65536);
-        private boolean started,released;
-        private long startNs;
+        private boolean released;
+        private final CompletableFuture<Void> ended=new CompletableFuture<>();
+        private long startNs,loopOffset;
+        private StreamMeter meter;
         private ScheduledFuture<?> task;
 
         Lease(DatagramSocket socket,int ssrc,int payloadType) { this.socket=socket; this.ssrc=ssrc; this.payloadType=payloadType; }
 
         @Override public synchronized CompletableFuture<Void> start() {
             if(released || closed.get()) return CompletableFuture.failedFuture(new IllegalStateException("Media lease is closed"));
-            if(!started) {
-                started=true;
+            if(meter==null) {
                 startNs=System.nanoTime();
-                try { schedule(0); }
-                catch(RuntimeException failure) { release(); return CompletableFuture.failedFuture(failure); }
+                meter=new StreamMeter(startNs);
+                schedule(0);
             }
-            return CompletableFuture.completedFuture(null);
+            return ended;
+        }
+
+        private synchronized boolean streaming() {
+            return meter!=null && !released;
+        }
+
+        private synchronized StreamStats stats() {
+            return streaming() ? meter.snapshot(System.nanoTime()) : IDLE;
         }
 
         private void schedule(int index) {
             long due=startNs+fixture.packs.get(index).clockTicks()*1_000_000_000L/90_000L;
-            task=sender.schedule(()->emit(index),Math.max(0,due-System.nanoTime()),TimeUnit.NANOSECONDS);
+            task=sender.schedule(()->{
+                try { emit(index); }
+                catch(IOException | RuntimeException failure) { finish(failure); }
+            },Math.max(0,due-System.nanoTime()),TimeUnit.NANOSECONDS);
         }
 
-        private synchronized void emit(int index) {
+        private synchronized void emit(int index) throws IOException {
             if(released) return;
             var pack=fixture.packs.get(index);
-            int timestamp=initialTimestamp+(int)pack.clockTicks();
-            try {
-                // RFC 2250 §2: MPEG-PS payload is a byte stream; marker is for discontinuity, not pack boundaries.
-                for(int at=0;at<pack.bytes().length;at+=RTP_PAYLOAD_BYTES) {
-                    int len=Math.min(RTP_PAYLOAD_BYTES,pack.bytes().length-at);
-                    var packet=ByteBuffer.allocate(RTP_HEADER_BYTES+len);
-                    packet.put((byte)0x80).put((byte)payloadType).putShort((short)sequence++)
-                            .putInt(timestamp).putInt(ssrc).put(pack.bytes(),at,len);
-                    socket.send(new DatagramPacket(packet.array(),packet.capacity()));
-                }
-                if(index+1<fixture.packs.size()) schedule(index+1); else release();
-            } catch(IOException|RuntimeException failure) { release(); }
+            int timestamp=initialTimestamp+(int)(loopOffset+pack.clockTicks());
+            byte[] bytes=shiftedPack(pack.bytes(),loopOffset);
+            // RFC 2250 §2: MPEG-PS payload is a byte stream; marker is for discontinuity, not pack boundaries.
+            for(int at=0;at<bytes.length;at+=RTP_PAYLOAD_BYTES) {
+                int len=Math.min(RTP_PAYLOAD_BYTES,bytes.length-at);
+                var packet=ByteBuffer.allocate(RTP_HEADER_BYTES+len);
+                packet.put((byte)0x80).put((byte)payloadType).putShort((short)sequence++)
+                        .putInt(timestamp).putInt(ssrc).put(bytes,at,len);
+                socket.send(new DatagramPacket(packet.array(),packet.capacity()));
+                meter.sent(System.nanoTime(),packet.capacity());
+            }
+            if(++index==fixture.packs.size()) {
+                index=0;
+                loopOffset+=90_000L*fixture.seconds;
+                startNs+=TimeUnit.SECONDS.toNanos(fixture.seconds);
+            }
+            schedule(index);
         }
 
-        @Override public synchronized void release() {
-            if(released) return;
-            released=true;
-            if(task!=null) task.cancel(false);
-            socket.close();
-            current.compareAndSet(this,null);
+        @Override public void release() { finish(null); }
+
+        private void finish(Throwable failure) {
+            synchronized(this) {
+                if(released) return;
+                released=true;
+                if(task!=null) task.cancel(false);
+                socket.close();
+                current.compareAndSet(this,null);
+            }
+            // A SIP BYE holds the dispatcher lock while releasing a lease. Never call
+            // its completion handler while holding this lease's lock in the sender.
+            if(failure==null) ended.complete(null);
+            else ended.completeExceptionally(failure);
         }
     }
 }

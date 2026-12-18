@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.gb;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -10,45 +11,54 @@ import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.TimeUnit;
 
 public final class SingleGbWeb implements AutoCloseable {
-    private final GbEngine engine;
-    private final String device;
+    private final SingleGbSession session;
     private final Clock stationClock;
     private final HttpServer server;
     private final String authority;
     private final boolean mounted;
+    private final SingleGbDemoPeer demo;
     private final java.util.concurrent.ExecutorService handlers=Executors.newFixedThreadPool(3);
-    private final java.util.concurrent.ScheduledExecutorService heartbeat=Executors.newSingleThreadScheduledExecutor();
     private final Semaphore operation=new Semaphore(1);
-    private final byte[] html=resource("/single-gb.html"), script=resource("/single-gb.js");
-    private volatile String notice="unregistered";
+    private final ObjectMapper mapper=new ObjectMapper();
+    private final byte[] html=resource("/single-gb.html"), script=resource("/single-gb.js"),
+            css=resource("/console.css");
     private volatile boolean closing;
 
-    SingleGbWeb(GbEngine engine,String device,int port,Clock stationClock) throws IOException {
-        this(engine,device,stationClock,HttpServer.create(new InetSocketAddress("127.0.0.1",port),8),false);
+    SingleGbWeb(SingleGbSession session,int port,Clock stationClock) throws IOException {
+        this(session,stationClock,HttpServer.create(new InetSocketAddress("127.0.0.1",port),8),false,null);
     }
 
     public static SingleGbWeb mount(HttpServer server,String configPath) throws IOException {
-        var config=ManagedSipBundle.read(java.nio.file.Path.of(configPath));
-        var clock=Clock.system(SingleGbMain.positionZone(System.getenv("DEVICE_SIMULATOR_POSITION_ZONE")));
-        var engine=new GbEngine(config.host(),config.port(),config.serverId(),
-            device -> config.deviceId().equals(device) ? config.password() : null,true,null,config.commandPort());
+        return mount(server,ManagedSipBundle.read(java.nio.file.Path.of(configPath)),null);
+    }
+
+    public static SingleGbWeb mountDemo(HttpServer server) throws IOException {
+        var demo=new SingleGbDemoPeer();
         try {
-            var web=new SingleGbWeb(engine,config.deviceId(),clock,server,true);
-            web.beginHeartbeat();
-            return web;
+            return mount(server,null,demo);
         } catch (IOException | RuntimeException e) {
-            engine.close();
+            demo.close();
             throw e;
         }
     }
 
-    private SingleGbWeb(GbEngine engine,String device,Clock stationClock,HttpServer server,boolean mounted) throws IOException {
+    private static SingleGbWeb mount(HttpServer server,ManagedSipBundle config,SingleGbDemoPeer demo) throws IOException {
+        var clock=Clock.system(SingleGbMain.positionZone(System.getenv("DEVICE_SIMULATOR_POSITION_ZONE")));
+        var session=demo==null ? SingleGbSession.open(SingleGbMain.Options.managed(config), config) : demo.openSession();
+        try {
+            return new SingleGbWeb(session,clock,server,true,demo);
+        } catch (IOException | RuntimeException e) {
+            session.close();
+            throw e;
+        }
+    }
+
+    private SingleGbWeb(SingleGbSession session,Clock stationClock,HttpServer server,boolean mounted,SingleGbDemoPeer demo) throws IOException {
+        this.demo=demo;
         this.mounted=mounted;
-        this.engine=engine;
-        this.device=device;
+        this.session=session;
         this.stationClock=Objects.requireNonNull(stationClock);
         this.authority="127.0.0.1:"+server.getAddress().getPort();
         this.server=server;
@@ -58,20 +68,8 @@ public final class SingleGbWeb implements AutoCloseable {
 
     void run() throws InterruptedException {
         server.start();
-        beginHeartbeat();
         System.out.println("Single GB simulator: http://"+authority+"/");
         new CountDownLatch(1).await();
-    }
-
-    private void beginHeartbeat() {
-        // Keep an accepted lease alive without registering or renewing it automatically.
-        heartbeat.scheduleWithFixedDelay(() -> {
-            if (closing || !operation.tryAcquire()) return;
-            try {
-                if (engine.registered(device)) engine.tick(device,false).get(3,TimeUnit.SECONDS);
-            } catch (Exception ignored) { /* A Keepalive is not a successful REGISTER. */ }
-            finally { operation.release(); }
-        },10,10,TimeUnit.SECONDS);
     }
 
     private void handle(HttpExchange x) throws IOException {
@@ -92,7 +90,13 @@ public final class SingleGbWeb implements AutoCloseable {
                 switch (path) {
                     case "/" -> send(x,200,"text/html; charset=utf-8",html);
                     case "/single-gb.js" -> send(x,200,"text/javascript; charset=utf-8",script);
-                    case "/api/status" -> json(x,200,status());
+                    case "/console.css" -> send(x,200,"text/css; charset=utf-8",css);
+                    case "/api/status" -> send(x,200,"application/json; charset=utf-8",status());
+                    case "/api/preview.mp4" -> {
+                        var bytes=session.preview();
+                        if (bytes.length==0) json(x,404,"{\"result\":\"preview_unavailable\"}");
+                        else send(x,200,"video/mp4",bytes);
+                    }
                     default -> json(x,404,"{\"result\":\"not_found\"}");
                 }
                 return;
@@ -118,21 +122,9 @@ public final class SingleGbWeb implements AutoCloseable {
             try {
                 GbEngine.Outcome result;
                 switch (path) {
-                    case "/api/register" -> {
-                        notice="unconfirmed";
-                        result=engine.manualRegister(device).get(6,TimeUnit.SECONDS);
-                        if (result.accepted()) notice="registered";
-                    }
-                    case "/api/unregister" -> {
-                        if ("unregistered".equals(notice)) {
-                            json(x,409,"{\"result\":\"not_registered\"}");
-                            return;
-                        }
-                        notice="unconfirmed";
-                        result=engine.manualUnregister(device).get(6,TimeUnit.SECONDS);
-                        if (result.accepted()) notice="unregistered";
-                    }
-                    case "/api/position" -> result=engine.reportSyntheticPosition(device,stationClock).get(6,TimeUnit.SECONDS);
+                    case "/api/register" -> result=session.register(false);
+                    case "/api/unregister" -> result=session.unregister();
+                    case "/api/position" -> result=session.position(stationClock);
                     default -> {
                         json(x,404,"{\"result\":\"not_found\"}");
                         return;
@@ -140,18 +132,31 @@ public final class SingleGbWeb implements AutoCloseable {
                 }
                 json(x,"not_registered".equals(result.result())?409:200,
                         "{\"result\":\""+result.result()+"\",\"sipStatus\":"+result.sipStatus()+"}");
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                json(x,503,"{\"result\":\"no_confirmation\"}");
             } catch (Exception e) {
                 json(x,503,"{\"result\":\"no_confirmation\"}");
             } finally { operation.release(); }
         }
     }
 
-    private String status() {
-        String state=engine.registered(device)?"registered":"registered".equals(notice)?"expired":notice;
-        return "{\"device\":\""+device+"\",\"registration\":\""+state+"\",\"longitude\":-140.0,\"latitude\":0.0}";
+    private byte[] status() throws IOException {
+        String device=session.device;
+        var data=mapper.createObjectNode();
+        data.put("mounted",mounted);
+        data.put("demo",demo!=null);
+        if (demo!=null) data.put("demoPackets",demo.packets());
+        data.put("device",device);
+        data.put("channel",device.substring(0,10)+"131"+device.substring(13));
+        data.put("registration",session.registration());
+        data.put("media",session.media());
+        data.put("longitude",-140.0);
+        data.put("latitude",0.0);
+        data.put("onlineMs",session.onlineMs());
+        data.put("reconnects",session.reconnects());
+        data.putPOJO("upstream",session.upstream);
+        data.putPOJO("stream",session.stream());
+        data.putPOJO("heartbeats",session.monitor.heartbeats());
+        data.putPOJO("events",session.monitor.events());
+        return mapper.writeValueAsBytes(data);
     }
 
     private static byte[] resource(String name) throws IOException {
@@ -170,7 +175,8 @@ public final class SingleGbWeb implements AutoCloseable {
         h.set("Content-Type",type);
         h.set("Cache-Control","no-store");
         h.set("X-Content-Type-Options","nosniff");
-        h.set("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+        h.set("Cross-Origin-Resource-Policy","same-origin");
+        h.set("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
         x.sendResponseHeaders(status,bytes.length);
         x.getResponseBody().write(bytes);
     }
@@ -178,17 +184,10 @@ public final class SingleGbWeb implements AutoCloseable {
     @Override public synchronized void close() {
         if (closing) return;
         closing=true;
-        heartbeat.shutdown();
-        boolean acquired=false;
-        try {
-            acquired=operation.tryAcquire(7,TimeUnit.SECONDS);
-            if (acquired && !"unregistered".equals(notice)) engine.manualUnregister(device).get(6,TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception ignored) { /* Do not claim the peer confirmed cleanup. */ }
+        try { session.close(); }
         finally {
-            if (acquired) operation.release();
-            if (mounted) engine.close(); else server.stop(0);
+            if (demo!=null) demo.close();
+            if (!mounted) server.stop(0);
             handlers.shutdownNow();
         }
     }
