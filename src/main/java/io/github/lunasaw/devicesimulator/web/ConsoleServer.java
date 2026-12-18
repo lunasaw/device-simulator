@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.lunasaw.devicesimulator.core.Coordinator;
+import io.github.lunasaw.devicesimulator.gb.SingleGbWeb;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -17,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class ConsoleServer implements AutoCloseable {
     private final HttpServer server;
-    private final io.github.lunasaw.devicesimulator.gb.SingleGbWeb manual;
+    private final SingleGbWeb manual;
     private final Coordinator coordinator;
     private final NativeRuns nativeRuns;
     private final Object mutation = new Object();
@@ -42,7 +43,9 @@ public final class ConsoleServer implements AutoCloseable {
         server.createContext("/",this::exchange);
         server.setExecutor(workers);
         String bundle=System.getenv("DEVICE_SIMULATOR_SIP_CONFIG_FILE");
-        manual=bundle==null?null:io.github.lunasaw.devicesimulator.gb.SingleGbWeb.mount(server,bundle);
+        if (bundle!=null) manual=SingleGbWeb.mount(server,bundle);
+        else if ("1".equals(System.getenv("DS_SINGLE_DEMO"))) manual=SingleGbWeb.mountDemo(server);
+        else manual=null;
     }
     public void start() { server.start(); }
     public int port() { return server.getAddress().getPort(); }

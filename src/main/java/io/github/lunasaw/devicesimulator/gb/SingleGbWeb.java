@@ -18,6 +18,7 @@ public final class SingleGbWeb implements AutoCloseable {
     private final HttpServer server;
     private final String authority;
     private final boolean mounted;
+    private final SingleGbDemoPeer demo;
     private final java.util.concurrent.ExecutorService handlers=Executors.newFixedThreadPool(3);
     private final Semaphore operation=new Semaphore(1);
     private final ObjectMapper mapper=new ObjectMapper();
@@ -26,22 +27,36 @@ public final class SingleGbWeb implements AutoCloseable {
     private volatile boolean closing;
 
     SingleGbWeb(SingleGbSession session,int port,Clock stationClock) throws IOException {
-        this(session,stationClock,HttpServer.create(new InetSocketAddress("127.0.0.1",port),8),false);
+        this(session,stationClock,HttpServer.create(new InetSocketAddress("127.0.0.1",port),8),false,null);
     }
 
     public static SingleGbWeb mount(HttpServer server,String configPath) throws IOException {
-        var config=ManagedSipBundle.read(java.nio.file.Path.of(configPath));
-        var clock=Clock.system(SingleGbMain.positionZone(System.getenv("DEVICE_SIMULATOR_POSITION_ZONE")));
-        var session=SingleGbSession.open(SingleGbMain.Options.managed(config), config);
+        return mount(server,ManagedSipBundle.read(java.nio.file.Path.of(configPath)),null);
+    }
+
+    public static SingleGbWeb mountDemo(HttpServer server) throws IOException {
+        var demo=new SingleGbDemoPeer();
         try {
-            return new SingleGbWeb(session,clock,server,true);
+            return mount(server,null,demo);
+        } catch (IOException | RuntimeException e) {
+            demo.close();
+            throw e;
+        }
+    }
+
+    private static SingleGbWeb mount(HttpServer server,ManagedSipBundle config,SingleGbDemoPeer demo) throws IOException {
+        var clock=Clock.system(SingleGbMain.positionZone(System.getenv("DEVICE_SIMULATOR_POSITION_ZONE")));
+        var session=demo==null ? SingleGbSession.open(SingleGbMain.Options.managed(config), config) : demo.openSession();
+        try {
+            return new SingleGbWeb(session,clock,server,true,demo);
         } catch (IOException | RuntimeException e) {
             session.close();
             throw e;
         }
     }
 
-    private SingleGbWeb(SingleGbSession session,Clock stationClock,HttpServer server,boolean mounted) throws IOException {
+    private SingleGbWeb(SingleGbSession session,Clock stationClock,HttpServer server,boolean mounted,SingleGbDemoPeer demo) throws IOException {
+        this.demo=demo;
         this.mounted=mounted;
         this.session=session;
         this.stationClock=Objects.requireNonNull(stationClock);
@@ -127,6 +142,8 @@ public final class SingleGbWeb implements AutoCloseable {
         String device=session.device;
         var data=mapper.createObjectNode();
         data.put("mounted",mounted);
+        data.put("demo",demo!=null);
+        if (demo!=null) data.put("demoPackets",demo.packets());
         data.put("device",device);
         data.put("channel",device.substring(0,10)+"131"+device.substring(13));
         data.put("registration",session.registration());
@@ -169,6 +186,7 @@ public final class SingleGbWeb implements AutoCloseable {
         closing=true;
         try { session.close(); }
         finally {
+            if (demo!=null) demo.close();
             if (!mounted) server.stop(0);
             handlers.shutdownNow();
         }

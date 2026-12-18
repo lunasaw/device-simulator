@@ -207,6 +207,61 @@ final class SingleGbLiveIT {
         }
     }
 
+    @Test void demoConsoleWaitsForOperatorAndReplaysOnRegistration(@org.junit.jupiter.api.io.TempDir Path scratch)
+            throws Exception {
+        int port;
+        try(var web=new ServerSocket(0,1,InetAddress.getByName(LOOPBACK))) { port=web.getLocalPort(); }
+        var builder=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
+                "-cp",System.getProperty("simulator.jar"),"io.github.lunasaw.devicesimulator.web.Main");
+        var env=builder.environment();
+        env.keySet().removeIf(k->k.startsWith("DS_") || k.startsWith("DEVICE_SIMULATOR_"));
+        env.put("DS_STATE_DIR",scratch.toString());
+        env.put("DS_HTTP_PORT",Integer.toString(port));
+        env.put("DS_SINGLE_DEMO","1");
+        var log=scratch.resolve("demo.log");
+        var console=builder.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        var client=HttpClient.newHttpClient();
+        var origin="http://127.0.0.1:"+port;
+        var get=HttpRequest.newBuilder(URI.create(origin+"/manual/api/status")).timeout(Duration.ofSeconds(3)).build();
+        var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+        try {
+            awaitManualPage(client,origin,console,log);
+            assertStatus(client,origin,"unregistered","offline");
+            for(int attempt=0;attempt<2;attempt++) {
+                assertAcknowledged(manualAction(client,origin,"register"));
+                long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                var status=mapper.readTree(client.send(get,HttpResponse.BodyHandlers.ofString()).body());
+                while(System.nanoTime()<end && status.path("demoPackets").asLong()<5) {
+                    Thread.sleep(50);
+                    status=mapper.readTree(client.send(get,HttpResponse.BodyHandlers.ofString()).body());
+                }
+                assertTrue(status.path("demo").asBoolean());
+                assertFalse(status.path("upstream").path("authConfigured").asBoolean());
+                assertTrue(status.path("demoPackets").asLong()>=5,status.toString());
+                assertStatus(client,origin,"registered","playing");
+                assertAcknowledged(manualAction(client,origin,"position"));
+                if(attempt==0) {
+                    assertAcknowledged(manualAction(client,origin,"register"));
+                    long heartbeatDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(14);
+                    while(System.nanoTime()<heartbeatDeadline && status.path("heartbeats").isEmpty()) {
+                        Thread.sleep(150);
+                        status=mapper.readTree(client.send(get,HttpResponse.BodyHandlers.ofString()).body());
+                    }
+                    assertTrue(status.path("heartbeats").path(0).path("ok").asBoolean(),status.toString());
+                    assertTrue(status.path("stream").path("elapsedMs").asLong()>8500);
+                    assertAcknowledged(manualAction(client,origin,"unregister"));
+                    assertStatus(client,origin,"unregistered","offline");
+                    assertEquals(0,mapper.readTree(client.send(get,HttpResponse.BodyHandlers.ofString()).body())
+                            .path("demoPackets").asLong(-1));
+                }
+            }
+        } finally {
+            console.destroy();
+            if(!console.waitFor(8,TimeUnit.SECONDS)) console.destroyForcibly().waitFor(5,TimeUnit.SECONDS);
+        }
+        assertTrue(Files.readString(log).contains("Unregistered "+DEVICE),Files.readString(log));
+    }
+
     @Test void mountedConsoleSustainsLiveAndReplaysUntilUnregistered(@org.junit.jupiter.api.io.TempDir Path scratch) throws Exception {
         var loopback=InetAddress.getByName(LOOPBACK);
         try (var registrar=new DatagramSocket(0,loopback); var command=new DatagramSocket(0,loopback);
@@ -232,6 +287,7 @@ final class SingleGbLiveIT {
             env.keySet().removeIf(k->k.startsWith("DS_") || k.startsWith("DEVICE_SIMULATOR_"));
             env.put("DS_STATE_DIR",scratch.toString());
             env.put("DS_HTTP_PORT",Integer.toString(webPort));
+            env.put("DS_SINGLE_DEMO","1"); // The explicit managed peer must win over the bundled demo.
             env.put("DEVICE_SIMULATOR_SIP_CONFIG_FILE",bundle.toString());
             env.put("DEVICE_SIMULATOR_RTP_RECEIVER_MIN",Integer.toString(rtp.getLocalPort()));
             env.put("DEVICE_SIMULATOR_RTP_SOURCE_PORT",Integer.toString(senderPort));

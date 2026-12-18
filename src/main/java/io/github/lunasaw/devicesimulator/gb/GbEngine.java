@@ -317,6 +317,8 @@ public final class GbEngine implements ProtocolEngine {
         return device == null ? 0 : device.renewAfter - System.nanoTime();
     }
 
+    int sipPort() { return socket.getLocalPort(); }
+
     boolean playing() { return liveMedia != null && liveMedia.playing(); }
 
     static String positionTime(Clock stationClock) {

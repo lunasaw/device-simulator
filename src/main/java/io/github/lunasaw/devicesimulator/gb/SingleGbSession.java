@@ -73,6 +73,8 @@ final class SingleGbSession implements AutoCloseable {
         return "registered".equals(current) ? "reconnecting" : current;
     }
 
+    int sipPort() { return engine.sipPort(); }
+
     String media() {
         if (fixture == null) return "disabled";
         if (!engine.registered(device)) return "offline";
