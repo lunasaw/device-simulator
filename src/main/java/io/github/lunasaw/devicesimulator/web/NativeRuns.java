@@ -68,8 +68,13 @@ final class NativeRuns implements AutoCloseable {
             "TCP",null,"per-device-id",config!=null);
     }
 
+    private List<Profile> availableProfiles() {
+        return config!=null && config.releaseOnly() ? List.of(SINGLE,PAIR) : List.of(SMOKE,TEN_K,SINGLE,PAIR);
+    }
+
     TaskConfig taskConfig() {
-        return new TaskConfig(config!=null,target(SMOKE),RULES,List.of(SMOKE,TEN_K,SINGLE,PAIR),config!=null);
+        var profiles=availableProfiles();
+        return new TaskConfig(config!=null,target(profiles.get(0)),RULES,profiles,config!=null);
     }
 
     static final class TaskInput implements AutoCloseable {
@@ -115,7 +120,7 @@ final class NativeRuns implements AutoCloseable {
         }
     }
 
-    record Config(Path runner,Path jdk,String sdk,Path token) {
+    record Config(Path runner,Path jdk,String sdk,Path token,boolean releaseOnly) {
         static Config fromEnvironment(Map<String,String> env) {
             if (!"1".equals(env.get("DS_NATIVE_ENABLED")) || !System.getProperty("os.name").equals("Linux")) return null;
             try {
@@ -127,7 +132,8 @@ final class NativeRuns implements AutoCloseable {
                      || !Files.isRegularFile(runner.resolveSibling("report.py"))
                      || !Files.isExecutable(jdk.resolve("bin/java")) || !Files.isRegularFile(token)
                      || sdk==null || sdk.isBlank()) return null;
-                return new Config(runner.toRealPath(),jdk.toRealPath(),sdk,token.toRealPath());
+                return new Config(runner.toRealPath(),jdk.toRealPath(),sdk,token.toRealPath(),
+                    "1".equals(env.get("DS_NATIVE_RELEASE_ONLY")));
             } catch (IOException | RuntimeException invalid) { return null; }
         }
     }
@@ -165,8 +171,8 @@ final class NativeRuns implements AutoCloseable {
 
     synchronized boolean start(TaskInput task) {
         String selected=task.profile;
-        int rounds=profile(selected).totalRounds();
-        if (closed || config==null || blocksLegacy()) return false;
+        var requested=profile(selected);
+        if (closed || config==null || blocksLegacy() || !availableProfiles().contains(requested)) return false;
         String id=UUID.randomUUID().toString();
         Path newJob=root.resolve("native-"+id);
         try {
@@ -190,12 +196,12 @@ final class NativeRuns implements AutoCloseable {
         job=newJob; started=System.nanoTime(); stopped=0;
         runId=id;
         profile=selected;
-        progress=new Progress(0,rounds,0,0,0,null);
+        progress=new Progress(0,requested.totalRounds(),0,0,0,null);
         signal=pointplay=cleanup="PENDING";
         state="INITIALIZING";
         message="";
         byte[] password=task.password==null?null:task.password.clone();
-        worker.execute(() -> run(newJob,profile(selected),password));
+        worker.execute(() -> run(newJob,requested,password));
         return true;
     }
 
