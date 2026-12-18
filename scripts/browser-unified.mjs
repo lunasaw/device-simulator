@@ -80,7 +80,7 @@ try {
   await click('[data-action=register]');
   await playing();
   await logout();
-  await click('a[href="/#native"]');
+  await click('#native-summary');
   await page.waitForFunction(
     () =>
       ['信令达标', '本轮失败', '结果待复核'].includes(document.querySelector('#native-state').textContent),
