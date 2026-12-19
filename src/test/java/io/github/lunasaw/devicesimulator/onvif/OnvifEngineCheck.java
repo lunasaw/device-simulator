@@ -54,7 +54,7 @@ public final class OnvifEngineCheck {
             check(engine.start("camera-a").get(8, TimeUnit.SECONDS), "restart simulator ID");
             var replacement = engine.endpoint("camera-a").orElseThrow();
             var newId = discovery.unicast(replacement.discovery(), DISCOVERY_TIMEOUT).get(0).endpointId();
-            check(!firstWireId.equals(newId), "upstream 0.1.2 regenerates wire identity after stop/start");
+            check(!firstWireId.equals(newId), "standalone mode regenerates wire identity after stop/start");
             stopped = replacement;
         }
         check(discovery.unicast(stopped.discovery(), DISCOVERY_TIMEOUT).isEmpty(), "close stops camera sockets");
