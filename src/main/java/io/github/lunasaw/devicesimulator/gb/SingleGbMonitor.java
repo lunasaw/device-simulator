@@ -12,7 +12,18 @@ final class SingleGbMonitor {
     private final ArrayDeque<Event> events = new ArrayDeque<>();
     private final ArrayDeque<Sample> heartbeats = new ArrayDeque<>();
 
+    private long requests,successes,failures,timeouts,challenges;
+
+    synchronized void counters(com.fasterxml.jackson.databind.node.ObjectNode out) {
+        out.put("challenges",challenges).put("requests",requests).put("successes",successes).put("failures",failures).put("timeouts",timeouts);
+    }
+
     synchronized void record(String method, String detail, String direction, Integer code, Long elapsedMs) {
+        if (!"reply".equals(direction)) requests++;
+        if (code!=null && code>=200 && code<300) successes++;
+        else if ("REGISTER".equals(method) && code!=null && (code==401 || code==407)) challenges++;
+        else if (code!=null && code>=300) failures++;
+        else if ("out".equals(direction) && code==null) timeouts++;
         long now = System.currentTimeMillis();
         if (events.size() == 100) events.removeLast();
         events.addFirst(new Event(now,method,detail,direction,code,elapsedMs));

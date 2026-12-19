@@ -1,5 +1,39 @@
 # device-simulator
 
+[扩展候选构建与配置](docs/roadmap/extended-build.md) · [剩余 33 条能力逐项复核及两轮 Mock 回归](docs/acceptance/remaining-33.md)。默认打包仍使用已发布的 SDK。
+
+## 独立运行 IPC 和 NVR
+
+使用 JDK 17、Maven、FFmpeg、FFprobe。在项目根目录运行。保留打包产生的 `target/lib/`。示例使用本机合成素材，不自动注册外部平台。下面的设备实例使用同一个前台服务和一个私有目录。可在同一个 shell 内后台启动，然后使用 CLI 或[本机页面](http://127.0.0.1:19760/)操作。
+
+```sh
+mvn -Dmaven.compiler.release=17 -DskipTests package
+JAR=target/device-simulator-0.1.0-SNAPSHOT.jar
+WORK=$(mktemp -d)
+INSTANCE="$WORK/instance"
+cp examples/local.properties "$WORK/device.properties"
+java -jar "$JAR" check --config "$WORK/device.properties"
+java -jar "$JAR" run --config "$WORK/device.properties" --instance "$INSTANCE" --web &
+SIM_PID=$!
+java -jar "$JAR" wait --instance "$INSTANCE" --device D7 --for stopped --timeout 20s --json
+java -jar "$JAR" start --instance "$INSTANCE" --device D7
+java -jar "$JAR" wait --instance "$INSTANCE" --device D7 --for onvif-ready --timeout 20s --json
+java -jar "$JAR" status --instance "$INSTANCE" --device D7 --channel C1 --json
+java -jar "$JAR" metrics --instance "$INSTANCE" --json
+```
+
+去掉 `--web` 即可无界面运行。D7 为双通道录像机，D8 为独立摄像机。默认 ONVIF 只发布各自 C1 的主辅流，从状态的 `onvif.soap` 读取各自真实设备服务地址。示例控制端口是 19760。多个进程要使用不同的私有目录，并把各自配置里的 `controlPort` 设成 0，启动输出中有实际地址。实例文件含访问令牌，禁止共享或打印。关停并等待本轮子进程退出可执行以下命令。
+
+```sh
+java -jar "$JAR" stop --instance "$INSTANCE" --device D7 --json
+java -jar "$JAR" shutdown --instance "$INSTANCE" --json
+wait "$SIM_PID"
+```
+
+再次使用同一路径启动会从实例旁的状态目录恢复设备配置。部署目标、文件路径、凭据引用和素材由 [UTF-8 配置文件](examples/local.properties)提供。首次启动后设备变化通过页面或 CLI 保存。接入自己的获准平台请看[配置映射](docs/architecture/runtime.md)，旧参数和既有控制台用法见下文。
+
+[常用命令与退出码](docs/platform/cli.md) · [设备端能力](docs/capabilities/README.md) · [候选版本、接口回归及未验范围](docs/acceptance/device-report.md) · [Apifox 场景和步骤](docs/acceptance/apifox-trace.md)
+
 ## Native Sip-Proxy console
 
 The loopback console separates the simulator baseline from **Native TCP acceptance**. In that mode, open **New load test** to review the pinned SIP defaults and select a 1-, 2-, 128- or 10,000-device profile. The native mode is opt-in and addresses are not supplied by browser clients; see [host setup, evidence and verification](loadtest/native-sip/README.md) and the [implementation checklist](docs/superpowers/plans/2026-12-08-native-pressure-console.md).

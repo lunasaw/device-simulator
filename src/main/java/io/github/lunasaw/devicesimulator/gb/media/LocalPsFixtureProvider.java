@@ -129,29 +129,39 @@ public final class LocalPsFixtureProvider implements LabLiveDispatcher.MediaLeas
         }
     }
 
-    private byte[] preview;
+    private final Preview preview=new Preview();
 
-    /** The same fixed PS video, lazily remuxed once outside the sender and SIP locks.
-     * Empty when inactive or FFmpeg cannot provide MP4. */
-    public synchronized byte[] previewMp4() {
+    /** Remux once and publish a defensive copy only to the still-active lease. */
+    public static final class Preview {
+        private byte[] bytes;
+
+        public synchronized byte[] read(java.util.function.BooleanSupplier active,
+                                        java.util.function.Function<List<String>,byte[]> remux) {
+            if(!active.getAsBoolean()) return new byte[0];
+            if(bytes==null) {
+                // Some PS packets omit timestamps. Each 10 fps frame lasts 9000 ticks at 90 kHz.
+                var command=List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error",
+                        "-f","mpeg","-i","pipe:0","-an","-c:v","copy",
+                        "-bsf:v","setts=pts=N*9000:dts=N*9000",
+                        "-movflags","+frag_keyframe+empty_moov+default_base_moof","-f","mp4","pipe:1");
+                bytes=remux.apply(command);
+            }
+            return bytes!=null && active.getAsBoolean() ? bytes.clone() : new byte[0];
+        }
+    }
+
+    public byte[] previewMp4() {
         var lease=current.get();
-        if(lease==null || !lease.streaming()) return new byte[0];
-        if(preview==null) {
-            // Some PS packets omit timestamps. Each 10 fps frame lasts 9000 ticks at 90 kHz.
-            var command=List.of("ffmpeg","-nostdin","-hide_banner","-loglevel","error",
-                    "-f","mpeg","-i","pipe:0","-an","-c:v","copy",
-                    "-bsf:v","setts=pts=N*9000:dts=N*9000",
-                    "-movflags","+frag_keyframe+empty_moov+default_base_moof","-f","mp4","pipe:1");
+        return preview.read(()->lease!=null && current.get()==lease && lease.streaming(),command->{
             try {
-                preview=runFfmpeg(command,fixture.packs);
+                return runFfmpeg(command,fixture.packs);
             } catch(InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return new byte[0];
+                return null;
             } catch(IOException e) {
-                preview=new byte[0];
+                return new byte[0];
             }
-        }
-        return current.get()==lease ? preview.clone() : new byte[0];
+        });
     }
 
     private static byte[] encodeFixture() throws IOException,InterruptedException {

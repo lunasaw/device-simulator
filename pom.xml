@@ -9,6 +9,7 @@
   <properties>
     <maven.compiler.source>17</maven.compiler.source>
     <maven.compiler.target>17</maven.compiler.target>
+    <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <sip.version>1.8.10</sip.version>
     <onvif.version>0.1.2</onvif.version>
@@ -57,6 +58,10 @@
         <onvif.version>0.1.2-pr4-b204db9</onvif.version>
       </properties>
       <build>
+        <resources>
+          <resource><directory>src/main/resources</directory></resource>
+          <resource><directory>src/paired/resources</directory></resource>
+        </resources>
         <plugins>
           <plugin>
             <groupId>org.codehaus.mojo</groupId>
