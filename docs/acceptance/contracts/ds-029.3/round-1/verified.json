@@ -1,0 +1,5310 @@
+{
+  "summary": {
+    "label": "round-1",
+    "project": 6629203,
+    "suite": 49868,
+    "environment": 51200487,
+    "version": "DS-029.3",
+    "candidate": "52b45ae547e7dc4dc401ea1ae9f5bf54a8825af9",
+    "runFileSHA256": "38fa72345b97719ef14bd145bad3669d586525bc4fe67ab6b325ea3aaaa2eda3",
+    "contractSHA256": "c60e22f66604e408f7067a8e0926aa97914d333267dbd902e6f8c430a00149e1",
+    "reportSHA256": "73bddf25d4bbb25b96329b7c60e66716403918551dbc382252806fcfa861944a",
+    "logSHA256": "edd16d6ecdb95840855d736971e8499e0188bf6a9863e7d5cc14215b19135d93",
+    "scenarios": 65,
+    "requests": 527,
+    "assertions": 1054,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0,
+    "uniqueMocks": 434,
+    "started": 1797693251316,
+    "completed": 1797693306156,
+    "statusCounts": {
+      "200": 233,
+      "400": 45,
+      "403": 41,
+      "404": 46,
+      "405": 33,
+      "409": 42,
+      "422": 15,
+      "500": 25,
+      "401": 10,
+      "413": 10,
+      "429": 2,
+      "503": 11,
+      "202": 14
+    }
+  },
+  "steps": [
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-001",
+      "caseId": 443505486,
+      "apiId": 550013714,
+      "mockId": 17919703,
+      "selector": "ds.v1.devices.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-002",
+      "caseId": 443505485,
+      "apiId": 550013714,
+      "mockId": 17920632,
+      "selector": "ds.v1.devices.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-003",
+      "caseId": 443505484,
+      "apiId": 550013714,
+      "mockId": 17919704,
+      "selector": "ds.v1.devices.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-004",
+      "caseId": 443505483,
+      "apiId": 550013714,
+      "mockId": 17920633,
+      "selector": "ds.v1.devices.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-005",
+      "caseId": 443505482,
+      "apiId": 550013714,
+      "mockId": 17920634,
+      "selector": "ds.v1.devices.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-006",
+      "caseId": 443505481,
+      "apiId": 550013714,
+      "mockId": 17920635,
+      "selector": "ds.v1.devices.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-007",
+      "caseId": 443505480,
+      "apiId": 550013714,
+      "mockId": 17920636,
+      "selector": "ds.v1.devices.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186080,
+      "step": "DSM-001-008",
+      "caseId": 443505479,
+      "apiId": 550013714,
+      "mockId": 17920637,
+      "selector": "ds.v1.devices.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-001",
+      "caseId": 443505495,
+      "apiId": 550013716,
+      "mockId": 17919705,
+      "selector": "ds.v1.configure.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-002",
+      "caseId": 443505494,
+      "apiId": 550013716,
+      "mockId": 17920527,
+      "selector": "ds.v1.configure.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-003",
+      "caseId": 443505493,
+      "apiId": 550013716,
+      "mockId": 17919706,
+      "selector": "ds.v1.configure.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-004",
+      "caseId": 443505492,
+      "apiId": 550013716,
+      "mockId": 17920534,
+      "selector": "ds.v1.configure.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-005",
+      "caseId": 443505491,
+      "apiId": 550013716,
+      "mockId": 17920538,
+      "selector": "ds.v1.configure.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-006",
+      "caseId": 443505490,
+      "apiId": 550013716,
+      "mockId": 17920543,
+      "selector": "ds.v1.configure.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-007",
+      "caseId": 443505489,
+      "apiId": 550013716,
+      "mockId": 17920548,
+      "selector": "ds.v1.configure.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186081,
+      "step": "DSM-002-008",
+      "caseId": 443505488,
+      "apiId": 550013716,
+      "mockId": 17920553,
+      "selector": "ds.v1.configure.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-001",
+      "caseId": 443505503,
+      "apiId": 550013718,
+      "mockId": 17919707,
+      "selector": "ds.v1.delete.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-002",
+      "caseId": 443505502,
+      "apiId": 550013718,
+      "mockId": 17920528,
+      "selector": "ds.v1.delete.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-003",
+      "caseId": 443505501,
+      "apiId": 550013718,
+      "mockId": 17919708,
+      "selector": "ds.v1.delete.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-004",
+      "caseId": 443505500,
+      "apiId": 550013718,
+      "mockId": 17920535,
+      "selector": "ds.v1.delete.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-005",
+      "caseId": 443505499,
+      "apiId": 550013718,
+      "mockId": 17920540,
+      "selector": "ds.v1.delete.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-006",
+      "caseId": 443505498,
+      "apiId": 550013718,
+      "mockId": 17920545,
+      "selector": "ds.v1.delete.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-007",
+      "caseId": 443505497,
+      "apiId": 550013718,
+      "mockId": 17920550,
+      "selector": "ds.v1.delete.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186082,
+      "step": "DSM-003-008",
+      "caseId": 443505496,
+      "apiId": 550013718,
+      "mockId": 17920554,
+      "selector": "ds.v1.delete.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-001",
+      "caseId": 443505515,
+      "apiId": 550013719,
+      "mockId": 17919709,
+      "selector": "ds.v1.lifecycle.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-002",
+      "caseId": 443505514,
+      "apiId": 550013719,
+      "mockId": 17920529,
+      "selector": "ds.v1.lifecycle.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-003",
+      "caseId": 443505513,
+      "apiId": 550013719,
+      "mockId": 17919710,
+      "selector": "ds.v1.lifecycle.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-004",
+      "caseId": 443505512,
+      "apiId": 550013719,
+      "mockId": 17920537,
+      "selector": "ds.v1.lifecycle.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-005",
+      "caseId": 443505511,
+      "apiId": 550013719,
+      "mockId": 17920542,
+      "selector": "ds.v1.lifecycle.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-006",
+      "caseId": 443505510,
+      "apiId": 550013719,
+      "mockId": 17920547,
+      "selector": "ds.v1.lifecycle.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-007",
+      "caseId": 443505509,
+      "apiId": 550013719,
+      "mockId": 17920552,
+      "selector": "ds.v1.lifecycle.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-008",
+      "caseId": 443505508,
+      "apiId": 550013719,
+      "mockId": 17920555,
+      "selector": "ds.v1.lifecycle.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-009",
+      "caseId": 443505507,
+      "apiId": 550013719,
+      "mockId": 17920557,
+      "selector": "ds.v1.lifecycle.stop",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-010",
+      "caseId": 443505506,
+      "apiId": 550013719,
+      "mockId": 17920560,
+      "selector": "ds.v1.lifecycle.restart",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-011",
+      "caseId": 443505505,
+      "apiId": 550013719,
+      "mockId": 17920565,
+      "selector": "ds.v1.lifecycle.register",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186083,
+      "step": "DSM-004-012",
+      "caseId": 443505504,
+      "apiId": 550013719,
+      "mockId": 17920570,
+      "selector": "ds.v1.lifecycle.unregister",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-001",
+      "caseId": 443505524,
+      "apiId": 550013720,
+      "mockId": 17919711,
+      "selector": "ds.v1.channels.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-002",
+      "caseId": 443505523,
+      "apiId": 550013720,
+      "mockId": 17920525,
+      "selector": "ds.v1.channels.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-003",
+      "caseId": 443505522,
+      "apiId": 550013720,
+      "mockId": 17919712,
+      "selector": "ds.v1.channels.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-004",
+      "caseId": 443505521,
+      "apiId": 550013720,
+      "mockId": 17920530,
+      "selector": "ds.v1.channels.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-005",
+      "caseId": 443505520,
+      "apiId": 550013720,
+      "mockId": 17920531,
+      "selector": "ds.v1.channels.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-006",
+      "caseId": 443505519,
+      "apiId": 550013720,
+      "mockId": 17920533,
+      "selector": "ds.v1.channels.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-007",
+      "caseId": 443505518,
+      "apiId": 550013720,
+      "mockId": 17920539,
+      "selector": "ds.v1.channels.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-008",
+      "caseId": 443505517,
+      "apiId": 550013720,
+      "mockId": 17920544,
+      "selector": "ds.v1.channels.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186084,
+      "step": "DSM-005-009",
+      "caseId": 443505516,
+      "apiId": 550013720,
+      "mockId": 17920549,
+      "selector": "ds.v1.channels.on",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-001",
+      "caseId": 443505532,
+      "apiId": 550013727,
+      "mockId": 17919713,
+      "selector": "ds.v1.sources.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-002",
+      "caseId": 443505531,
+      "apiId": 550013727,
+      "mockId": 17920526,
+      "selector": "ds.v1.sources.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-003",
+      "caseId": 443505530,
+      "apiId": 550013727,
+      "mockId": 17919714,
+      "selector": "ds.v1.sources.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-004",
+      "caseId": 443505529,
+      "apiId": 550013727,
+      "mockId": 17920532,
+      "selector": "ds.v1.sources.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-005",
+      "caseId": 443505528,
+      "apiId": 550013727,
+      "mockId": 17920536,
+      "selector": "ds.v1.sources.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-006",
+      "caseId": 443505527,
+      "apiId": 550013727,
+      "mockId": 17920541,
+      "selector": "ds.v1.sources.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-007",
+      "caseId": 443505526,
+      "apiId": 550013727,
+      "mockId": 17920546,
+      "selector": "ds.v1.sources.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186085,
+      "step": "DSM-006-008",
+      "caseId": 443505525,
+      "apiId": 550013727,
+      "mockId": 17920551,
+      "selector": "ds.v1.sources.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-001",
+      "caseId": 443505549,
+      "apiId": 550013728,
+      "mockId": 17919715,
+      "selector": "ds.v1.position.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-002",
+      "caseId": 443505548,
+      "apiId": 550013728,
+      "mockId": 17920558,
+      "selector": "ds.v1.position.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-003",
+      "caseId": 443505547,
+      "apiId": 550013728,
+      "mockId": 17919716,
+      "selector": "ds.v1.position.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-004",
+      "caseId": 443505546,
+      "apiId": 550013728,
+      "mockId": 17920561,
+      "selector": "ds.v1.position.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-005",
+      "caseId": 443505545,
+      "apiId": 550013728,
+      "mockId": 17920566,
+      "selector": "ds.v1.position.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-006",
+      "caseId": 443505544,
+      "apiId": 550013728,
+      "mockId": 17920571,
+      "selector": "ds.v1.position.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-007",
+      "caseId": 443505543,
+      "apiId": 550013728,
+      "mockId": 17920575,
+      "selector": "ds.v1.position.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186086,
+      "step": "DSM-007-008",
+      "caseId": 443505542,
+      "apiId": 550013728,
+      "mockId": 17920579,
+      "selector": "ds.v1.position.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-001",
+      "caseId": 443505557,
+      "apiId": 550013729,
+      "mockId": 17919717,
+      "selector": "ds.v1.alarms.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-002",
+      "caseId": 443505556,
+      "apiId": 550013729,
+      "mockId": 17920556,
+      "selector": "ds.v1.alarms.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-003",
+      "caseId": 443505555,
+      "apiId": 550013729,
+      "mockId": 17919718,
+      "selector": "ds.v1.alarms.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-004",
+      "caseId": 443505554,
+      "apiId": 550013729,
+      "mockId": 17920559,
+      "selector": "ds.v1.alarms.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-005",
+      "caseId": 443505553,
+      "apiId": 550013729,
+      "mockId": 17920563,
+      "selector": "ds.v1.alarms.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-006",
+      "caseId": 443505552,
+      "apiId": 550013729,
+      "mockId": 17920568,
+      "selector": "ds.v1.alarms.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-007",
+      "caseId": 443505551,
+      "apiId": 550013729,
+      "mockId": 17920573,
+      "selector": "ds.v1.alarms.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186087,
+      "step": "DSM-008-008",
+      "caseId": 443505550,
+      "apiId": 550013729,
+      "mockId": 17920577,
+      "selector": "ds.v1.alarms.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-001",
+      "caseId": 443505541,
+      "apiId": 550013730,
+      "mockId": 17919719,
+      "selector": "ds.v1.faults.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-002",
+      "caseId": 443505540,
+      "apiId": 550013730,
+      "mockId": 17920562,
+      "selector": "ds.v1.faults.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-003",
+      "caseId": 443505539,
+      "apiId": 550013730,
+      "mockId": 17919720,
+      "selector": "ds.v1.faults.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-004",
+      "caseId": 443505538,
+      "apiId": 550013730,
+      "mockId": 17920567,
+      "selector": "ds.v1.faults.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-005",
+      "caseId": 443505537,
+      "apiId": 550013730,
+      "mockId": 17920572,
+      "selector": "ds.v1.faults.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-006",
+      "caseId": 443505536,
+      "apiId": 550013730,
+      "mockId": 17920576,
+      "selector": "ds.v1.faults.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-007",
+      "caseId": 443505535,
+      "apiId": 550013730,
+      "mockId": 17920580,
+      "selector": "ds.v1.faults.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-008",
+      "caseId": 443505534,
+      "apiId": 550013730,
+      "mockId": 17920583,
+      "selector": "ds.v1.faults.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186088,
+      "step": "DSM-009-009",
+      "caseId": 443505533,
+      "apiId": 550013730,
+      "mockId": 17920589,
+      "selector": "ds.v1.faults.clear",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-001",
+      "caseId": 443505585,
+      "apiId": 550013731,
+      "mockId": 17919721,
+      "selector": "ds.v1.batch.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-002",
+      "caseId": 443505584,
+      "apiId": 550013731,
+      "mockId": 17920564,
+      "selector": "ds.v1.batch.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-003",
+      "caseId": 443505583,
+      "apiId": 550013731,
+      "mockId": 17919722,
+      "selector": "ds.v1.batch.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-004",
+      "caseId": 443505582,
+      "apiId": 550013731,
+      "mockId": 17920569,
+      "selector": "ds.v1.batch.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-005",
+      "caseId": 443505581,
+      "apiId": 550013731,
+      "mockId": 17920574,
+      "selector": "ds.v1.batch.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-006",
+      "caseId": 443505580,
+      "apiId": 550013731,
+      "mockId": 17920578,
+      "selector": "ds.v1.batch.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-007",
+      "caseId": 443505579,
+      "apiId": 550013731,
+      "mockId": 17920581,
+      "selector": "ds.v1.batch.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-008",
+      "caseId": 443505578,
+      "apiId": 550013731,
+      "mockId": 17920585,
+      "selector": "ds.v1.batch.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-009",
+      "caseId": 443505577,
+      "apiId": 550013731,
+      "mockId": 17920588,
+      "selector": "ds.v1.batch.cancel",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-010",
+      "caseId": 443505576,
+      "apiId": 550013731,
+      "mockId": 17920593,
+      "selector": "ds.v1.batch.partial",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186089,
+      "step": "DSM-010-011",
+      "caseId": 443505575,
+      "apiId": 550013731,
+      "mockId": 17920597,
+      "selector": "ds.v1.batch.start",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-001",
+      "caseId": 443505574,
+      "apiId": 550013733,
+      "mockId": 17919723,
+      "selector": "ds.v1.recordings.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-002",
+      "caseId": 443505573,
+      "apiId": 550013733,
+      "mockId": 17920582,
+      "selector": "ds.v1.recordings.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-003",
+      "caseId": 443505572,
+      "apiId": 550013733,
+      "mockId": 17919724,
+      "selector": "ds.v1.recordings.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-004",
+      "caseId": 443505571,
+      "apiId": 550013733,
+      "mockId": 17920587,
+      "selector": "ds.v1.recordings.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-005",
+      "caseId": 443505570,
+      "apiId": 550013733,
+      "mockId": 17920590,
+      "selector": "ds.v1.recordings.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-006",
+      "caseId": 443505569,
+      "apiId": 550013733,
+      "mockId": 17920594,
+      "selector": "ds.v1.recordings.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-007",
+      "caseId": 443505568,
+      "apiId": 550013733,
+      "mockId": 17920598,
+      "selector": "ds.v1.recordings.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-008",
+      "caseId": 443505567,
+      "apiId": 550013733,
+      "mockId": 17920602,
+      "selector": "ds.v1.recordings.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186090,
+      "step": "DSM-011-009",
+      "caseId": 443505566,
+      "apiId": 550013733,
+      "mockId": 17920608,
+      "selector": "ds.v1.recordings.empty",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-001",
+      "caseId": 443505604,
+      "apiId": 550013734,
+      "mockId": 17919725,
+      "selector": "ds.v1.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-002",
+      "caseId": 443505603,
+      "apiId": 550013734,
+      "mockId": 17920584,
+      "selector": "ds.v1.status.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-003",
+      "caseId": 443505602,
+      "apiId": 550013734,
+      "mockId": 17919726,
+      "selector": "ds.v1.status.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-004",
+      "caseId": 443505601,
+      "apiId": 550013734,
+      "mockId": 17920586,
+      "selector": "ds.v1.status.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-005",
+      "caseId": 443505600,
+      "apiId": 550013734,
+      "mockId": 17920591,
+      "selector": "ds.v1.status.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-006",
+      "caseId": 443505599,
+      "apiId": 550013734,
+      "mockId": 17920595,
+      "selector": "ds.v1.status.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-007",
+      "caseId": 443505598,
+      "apiId": 550013734,
+      "mockId": 17920599,
+      "selector": "ds.v1.status.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-008",
+      "caseId": 443505597,
+      "apiId": 550013734,
+      "mockId": 17920605,
+      "selector": "ds.v1.status.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-009",
+      "caseId": 443505596,
+      "apiId": 550013734,
+      "mockId": 17920610,
+      "selector": "ds.v1.status.read-devices",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-010",
+      "caseId": 443505595,
+      "apiId": 550013734,
+      "mockId": 17920614,
+      "selector": "ds.v1.status.read-configure",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-011",
+      "caseId": 443505594,
+      "apiId": 550013734,
+      "mockId": 17920618,
+      "selector": "ds.v1.status.read-lifecycle",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-012",
+      "caseId": 443505593,
+      "apiId": 550013734,
+      "mockId": 17920621,
+      "selector": "ds.v1.status.read-channels",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-013",
+      "caseId": 443505592,
+      "apiId": 550013734,
+      "mockId": 17920624,
+      "selector": "ds.v1.status.read-position",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-014",
+      "caseId": 443505591,
+      "apiId": 550013734,
+      "mockId": 17920626,
+      "selector": "ds.v1.status.read-sources",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-015",
+      "caseId": 443505590,
+      "apiId": 550013734,
+      "mockId": 17920627,
+      "selector": "ds.v1.status.read-alarms",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-016",
+      "caseId": 443505589,
+      "apiId": 550013734,
+      "mockId": 17920628,
+      "selector": "ds.v1.status.read-faults",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-017",
+      "caseId": 443505588,
+      "apiId": 550013734,
+      "mockId": 17920629,
+      "selector": "ds.v1.status.read-batch",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-018",
+      "caseId": 443505587,
+      "apiId": 550013734,
+      "mockId": 17920630,
+      "selector": "ds.v1.status.read-delete",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186091,
+      "step": "DSM-012-019",
+      "caseId": 443505586,
+      "apiId": 550013734,
+      "mockId": 17920631,
+      "selector": "ds.v1.status.progress",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-001",
+      "caseId": 443505565,
+      "apiId": 550013735,
+      "mockId": 17919727,
+      "selector": "ds.v1.metrics.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-002",
+      "caseId": 443505564,
+      "apiId": 550013735,
+      "mockId": 17920592,
+      "selector": "ds.v1.metrics.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-003",
+      "caseId": 443505563,
+      "apiId": 550013735,
+      "mockId": 17919728,
+      "selector": "ds.v1.metrics.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-004",
+      "caseId": 443505562,
+      "apiId": 550013735,
+      "mockId": 17920596,
+      "selector": "ds.v1.metrics.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-005",
+      "caseId": 443505561,
+      "apiId": 550013735,
+      "mockId": 17920600,
+      "selector": "ds.v1.metrics.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-006",
+      "caseId": 443505560,
+      "apiId": 550013735,
+      "mockId": 17920607,
+      "selector": "ds.v1.metrics.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-007",
+      "caseId": 443505559,
+      "apiId": 550013735,
+      "mockId": 17920612,
+      "selector": "ds.v1.metrics.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186092,
+      "step": "DSM-013-008",
+      "caseId": 443505558,
+      "apiId": 550013735,
+      "mockId": 17920616,
+      "selector": "ds.v1.metrics.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-001",
+      "caseId": 443505628,
+      "apiId": 550013736,
+      "mockId": 17919729,
+      "selector": "ds.v1.shutdown.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-002",
+      "caseId": 443505627,
+      "apiId": 550013736,
+      "mockId": 17920601,
+      "selector": "ds.v1.shutdown.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-003",
+      "caseId": 443505626,
+      "apiId": 550013736,
+      "mockId": 17919730,
+      "selector": "ds.v1.shutdown.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-004",
+      "caseId": 443505625,
+      "apiId": 550013736,
+      "mockId": 17920604,
+      "selector": "ds.v1.shutdown.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-005",
+      "caseId": 443505624,
+      "apiId": 550013736,
+      "mockId": 17920609,
+      "selector": "ds.v1.shutdown.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-006",
+      "caseId": 443505623,
+      "apiId": 550013736,
+      "mockId": 17920613,
+      "selector": "ds.v1.shutdown.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-007",
+      "caseId": 443505622,
+      "apiId": 550013736,
+      "mockId": 17920617,
+      "selector": "ds.v1.shutdown.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-008",
+      "caseId": 443505621,
+      "apiId": 550013736,
+      "mockId": 17920620,
+      "selector": "ds.v1.shutdown.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186093,
+      "step": "DSM-014-009",
+      "caseId": 443505620,
+      "apiId": 550013736,
+      "mockId": 17920623,
+      "selector": "ds.v1.shutdown.stale",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-001",
+      "caseId": 443505650,
+      "apiId": 550014962,
+      "mockId": 17920603,
+      "selector": "ds.v1.snapshot.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-002",
+      "caseId": 443505649,
+      "apiId": 550014962,
+      "mockId": 17920606,
+      "selector": "ds.v1.snapshot.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-003",
+      "caseId": 443505648,
+      "apiId": 550014962,
+      "mockId": 17919731,
+      "selector": "ds.v1.snapshot.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-004",
+      "caseId": 443505647,
+      "apiId": 550014962,
+      "mockId": 17920611,
+      "selector": "ds.v1.snapshot.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-005",
+      "caseId": 443505646,
+      "apiId": 550014962,
+      "mockId": 17920615,
+      "selector": "ds.v1.snapshot.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-006",
+      "caseId": 443505645,
+      "apiId": 550014962,
+      "mockId": 17920619,
+      "selector": "ds.v1.snapshot.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-007",
+      "caseId": 443505644,
+      "apiId": 550014962,
+      "mockId": 17920622,
+      "selector": "ds.v1.snapshot.422",
+      "http": 422,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186094,
+      "step": "DSM-015-008",
+      "caseId": 443505643,
+      "apiId": 550014962,
+      "mockId": 17920625,
+      "selector": "ds.v1.snapshot.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-001",
+      "caseId": 443505642,
+      "apiId": 550014632,
+      "mockId": 17920511,
+      "selector": "ds.soap.device.GetDeviceInformation",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-002",
+      "caseId": 443505641,
+      "apiId": 550014632,
+      "mockId": 17920512,
+      "selector": "ds.soap.device.GetServices",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-003",
+      "caseId": 443505640,
+      "apiId": 550014632,
+      "mockId": 17920513,
+      "selector": "ds.soap.device.GetSystemDateAndTime",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-004",
+      "caseId": 443505639,
+      "apiId": 550014632,
+      "mockId": 17920514,
+      "selector": "ds.soap.device.GetCapabilities",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-005",
+      "caseId": 443505638,
+      "apiId": 550014632,
+      "mockId": 17920515,
+      "selector": "ds.soap.device.GetNetworkInterfaces",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-006",
+      "caseId": 443505637,
+      "apiId": 550014632,
+      "mockId": 17920516,
+      "selector": "ds.soap.device.SetNetworkInterfaces",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-007",
+      "caseId": 443505636,
+      "apiId": 550014632,
+      "mockId": 17920517,
+      "selector": "ds.soap.device.SystemReboot",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-008",
+      "caseId": 443505635,
+      "apiId": 550014632,
+      "mockId": 17920518,
+      "selector": "ds.soap.device.GetScopes",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-009",
+      "caseId": 443505634,
+      "apiId": 550014632,
+      "mockId": 17920519,
+      "selector": "ds.soap.device.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-010",
+      "caseId": 443505633,
+      "apiId": 550014632,
+      "mockId": 17920520,
+      "selector": "ds.soap.device.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-011",
+      "caseId": 443505632,
+      "apiId": 550014632,
+      "mockId": 17920521,
+      "selector": "ds.soap.device.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-012",
+      "caseId": 443505631,
+      "apiId": 550014632,
+      "mockId": 17920522,
+      "selector": "ds.soap.device.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-013",
+      "caseId": 443505630,
+      "apiId": 550014632,
+      "mockId": 17920523,
+      "selector": "ds.soap.device.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186095,
+      "step": "DSM-016-014",
+      "caseId": 443505629,
+      "apiId": 550014632,
+      "mockId": 17920524,
+      "selector": "ds.soap.device.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-001",
+      "caseId": 443505618,
+      "apiId": 550014633,
+      "mockId": 17920393,
+      "selector": "ds.soap.media.GetProfiles",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-002",
+      "caseId": 443505617,
+      "apiId": 550014633,
+      "mockId": 17920398,
+      "selector": "ds.soap.media.GetProfile",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-003",
+      "caseId": 443505616,
+      "apiId": 550014633,
+      "mockId": 17920403,
+      "selector": "ds.soap.media.GetStreamUri",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-004",
+      "caseId": 443505615,
+      "apiId": 550014633,
+      "mockId": 17920410,
+      "selector": "ds.soap.media.GetVideoEncoderConfigurations",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-005",
+      "caseId": 443505614,
+      "apiId": 550014633,
+      "mockId": 17920415,
+      "selector": "ds.soap.media.GetVideoEncoderConfigurationOptions",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-006",
+      "caseId": 443505613,
+      "apiId": 550014633,
+      "mockId": 17920420,
+      "selector": "ds.soap.media.SetVideoEncoderConfiguration",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-007",
+      "caseId": 443505612,
+      "apiId": 550014633,
+      "mockId": 17920425,
+      "selector": "ds.soap.media.GetVideoEncoderConfiguration",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-008",
+      "caseId": 443505611,
+      "apiId": 550014633,
+      "mockId": 17920434,
+      "selector": "ds.soap.media.GetSnapshotUri",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-009",
+      "caseId": 443505610,
+      "apiId": 550014633,
+      "mockId": 17920439,
+      "selector": "ds.soap.media.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-010",
+      "caseId": 443505609,
+      "apiId": 550014633,
+      "mockId": 17920444,
+      "selector": "ds.soap.media.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-011",
+      "caseId": 443505608,
+      "apiId": 550014633,
+      "mockId": 17920449,
+      "selector": "ds.soap.media.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-012",
+      "caseId": 443505607,
+      "apiId": 550014633,
+      "mockId": 17920453,
+      "selector": "ds.soap.media.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-013",
+      "caseId": 443505606,
+      "apiId": 550014633,
+      "mockId": 17920455,
+      "selector": "ds.soap.media.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186096,
+      "step": "DSM-017-014",
+      "caseId": 443505605,
+      "apiId": 550014633,
+      "mockId": 17920458,
+      "selector": "ds.soap.media.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-001",
+      "caseId": 443505672,
+      "apiId": 550014636,
+      "mockId": 17920394,
+      "selector": "ds.soap.ptz.GetNodes",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-002",
+      "caseId": 443505671,
+      "apiId": 550014636,
+      "mockId": 17920399,
+      "selector": "ds.soap.ptz.AbsoluteMove",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-003",
+      "caseId": 443505670,
+      "apiId": 550014636,
+      "mockId": 17920404,
+      "selector": "ds.soap.ptz.GetStatus",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-004",
+      "caseId": 443505669,
+      "apiId": 550014636,
+      "mockId": 17920413,
+      "selector": "ds.soap.ptz.RelativeMove",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-005",
+      "caseId": 443505668,
+      "apiId": 550014636,
+      "mockId": 17920418,
+      "selector": "ds.soap.ptz.ContinuousMove",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-006",
+      "caseId": 443505667,
+      "apiId": 550014636,
+      "mockId": 17920423,
+      "selector": "ds.soap.ptz.Stop",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-007",
+      "caseId": 443505666,
+      "apiId": 550014636,
+      "mockId": 17920430,
+      "selector": "ds.soap.ptz.SetPreset",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-008",
+      "caseId": 443505665,
+      "apiId": 550014636,
+      "mockId": 17920433,
+      "selector": "ds.soap.ptz.GetPresets",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-009",
+      "caseId": 443505664,
+      "apiId": 550014636,
+      "mockId": 17920438,
+      "selector": "ds.soap.ptz.GotoPreset",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-010",
+      "caseId": 443505663,
+      "apiId": 550014636,
+      "mockId": 17920443,
+      "selector": "ds.soap.ptz.RemovePreset",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-011",
+      "caseId": 443505662,
+      "apiId": 550014636,
+      "mockId": 17920448,
+      "selector": "ds.soap.ptz.GetConfigurations",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-012",
+      "caseId": 443505661,
+      "apiId": 550014636,
+      "mockId": 17920452,
+      "selector": "ds.soap.ptz.GetConfigurationOptions",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-013",
+      "caseId": 443505660,
+      "apiId": 550014636,
+      "mockId": 17920454,
+      "selector": "ds.soap.ptz.GetServiceCapabilities",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-014",
+      "caseId": 443505659,
+      "apiId": 550014636,
+      "mockId": 17920457,
+      "selector": "ds.soap.ptz.GetNode",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-015",
+      "caseId": 443505658,
+      "apiId": 550014636,
+      "mockId": 17920462,
+      "selector": "ds.soap.ptz.GetConfiguration",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-016",
+      "caseId": 443505657,
+      "apiId": 550014636,
+      "mockId": 17920466,
+      "selector": "ds.soap.ptz.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-017",
+      "caseId": 443505656,
+      "apiId": 550014636,
+      "mockId": 17920470,
+      "selector": "ds.soap.ptz.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-018",
+      "caseId": 443505655,
+      "apiId": 550014636,
+      "mockId": 17920475,
+      "selector": "ds.soap.ptz.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-019",
+      "caseId": 443505654,
+      "apiId": 550014636,
+      "mockId": 17920480,
+      "selector": "ds.soap.ptz.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-020",
+      "caseId": 443505653,
+      "apiId": 550014636,
+      "mockId": 17920485,
+      "selector": "ds.soap.ptz.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-021",
+      "caseId": 443505652,
+      "apiId": 550014636,
+      "mockId": 17920490,
+      "selector": "ds.soap.ptz.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186097,
+      "step": "DSM-018-022",
+      "caseId": 443505651,
+      "apiId": 550014636,
+      "mockId": 17920495,
+      "selector": "ds.soap.ptz.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-001",
+      "caseId": 443505695,
+      "apiId": 550014637,
+      "mockId": 17920397,
+      "selector": "ds.soap.events.GetEventProperties",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-002",
+      "caseId": 443505694,
+      "apiId": 550014637,
+      "mockId": 17920402,
+      "selector": "ds.soap.events.CreatePullPointSubscription",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-003",
+      "caseId": 443505693,
+      "apiId": 550014637,
+      "mockId": 17920409,
+      "selector": "ds.soap.events.GetServiceCapabilities",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-004",
+      "caseId": 443505692,
+      "apiId": 550014637,
+      "mockId": 17920414,
+      "selector": "ds.soap.events.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-005",
+      "caseId": 443505691,
+      "apiId": 550014637,
+      "mockId": 17920419,
+      "selector": "ds.soap.events.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-006",
+      "caseId": 443505690,
+      "apiId": 550014637,
+      "mockId": 17920424,
+      "selector": "ds.soap.events.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-007",
+      "caseId": 443505689,
+      "apiId": 550014637,
+      "mockId": 17920431,
+      "selector": "ds.soap.events.429",
+      "http": 429,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-008",
+      "caseId": 443505688,
+      "apiId": 550014637,
+      "mockId": 17920437,
+      "selector": "ds.soap.events.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-009",
+      "caseId": 443505687,
+      "apiId": 550014637,
+      "mockId": 17920442,
+      "selector": "ds.soap.events.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-010",
+      "caseId": 443505686,
+      "apiId": 550014637,
+      "mockId": 17920447,
+      "selector": "ds.soap.events.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186101,
+      "step": "DSM-019-011",
+      "caseId": 443505685,
+      "apiId": 550014637,
+      "mockId": 17920451,
+      "selector": "ds.soap.events.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-001",
+      "caseId": 443505731,
+      "apiId": 550014638,
+      "mockId": 17920396,
+      "selector": "ds.soap.subscription.PullMessages",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-002",
+      "caseId": 443505730,
+      "apiId": 550014638,
+      "mockId": 17920401,
+      "selector": "ds.soap.subscription.Renew",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-003",
+      "caseId": 443505729,
+      "apiId": 550014638,
+      "mockId": 17920406,
+      "selector": "ds.soap.subscription.Unsubscribe",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-004",
+      "caseId": 443505728,
+      "apiId": 550014638,
+      "mockId": 17920408,
+      "selector": "ds.soap.subscription.SetSynchronizationPoint",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-005",
+      "caseId": 443505727,
+      "apiId": 550014638,
+      "mockId": 17920412,
+      "selector": "ds.soap.subscription.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-006",
+      "caseId": 443505726,
+      "apiId": 550014638,
+      "mockId": 17920417,
+      "selector": "ds.soap.subscription.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-007",
+      "caseId": 443505725,
+      "apiId": 550014638,
+      "mockId": 17920422,
+      "selector": "ds.soap.subscription.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-008",
+      "caseId": 443505724,
+      "apiId": 550014638,
+      "mockId": 17920428,
+      "selector": "ds.soap.subscription.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-009",
+      "caseId": 443505723,
+      "apiId": 550014638,
+      "mockId": 17920432,
+      "selector": "ds.soap.subscription.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-010",
+      "caseId": 443505722,
+      "apiId": 550014638,
+      "mockId": 17920436,
+      "selector": "ds.soap.subscription.429",
+      "http": 429,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-011",
+      "caseId": 443505721,
+      "apiId": 550014638,
+      "mockId": 17920441,
+      "selector": "ds.soap.subscription.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-012",
+      "caseId": 443505720,
+      "apiId": 550014638,
+      "mockId": 17920446,
+      "selector": "ds.soap.subscription.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186106,
+      "step": "DSM-020-013",
+      "caseId": 443505719,
+      "apiId": 550014638,
+      "mockId": 17920450,
+      "selector": "ds.soap.subscription.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-001",
+      "caseId": 443505744,
+      "apiId": 550014639,
+      "mockId": 17920395,
+      "selector": "ds.soap.recording.GetServiceCapabilities",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-002",
+      "caseId": 443505743,
+      "apiId": 550014639,
+      "mockId": 17920400,
+      "selector": "ds.soap.recording.GetRecordings",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-003",
+      "caseId": 443505742,
+      "apiId": 550014639,
+      "mockId": 17920405,
+      "selector": "ds.soap.recording.GetRecordingConfiguration",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-004",
+      "caseId": 443505741,
+      "apiId": 550014639,
+      "mockId": 17920407,
+      "selector": "ds.soap.recording.GetRecordingJobs",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-005",
+      "caseId": 443505740,
+      "apiId": 550014639,
+      "mockId": 17920411,
+      "selector": "ds.soap.recording.GetRecordingJobConfiguration",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-006",
+      "caseId": 443505739,
+      "apiId": 550014639,
+      "mockId": 17920416,
+      "selector": "ds.soap.recording.GetRecordingJobState",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-007",
+      "caseId": 443505738,
+      "apiId": 550014639,
+      "mockId": 17920421,
+      "selector": "ds.soap.recording.SetRecordingJobMode",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-008",
+      "caseId": 443505737,
+      "apiId": 550014639,
+      "mockId": 17920426,
+      "selector": "ds.soap.recording.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-009",
+      "caseId": 443505736,
+      "apiId": 550014639,
+      "mockId": 17920427,
+      "selector": "ds.soap.recording.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-010",
+      "caseId": 443505735,
+      "apiId": 550014639,
+      "mockId": 17920429,
+      "selector": "ds.soap.recording.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-011",
+      "caseId": 443505734,
+      "apiId": 550014639,
+      "mockId": 17920435,
+      "selector": "ds.soap.recording.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-012",
+      "caseId": 443505733,
+      "apiId": 550014639,
+      "mockId": 17920440,
+      "selector": "ds.soap.recording.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186107,
+      "step": "DSM-021-013",
+      "caseId": 443505732,
+      "apiId": 550014639,
+      "mockId": 17920445,
+      "selector": "ds.soap.recording.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-001",
+      "caseId": 443505772,
+      "apiId": 550014640,
+      "mockId": 17920456,
+      "selector": "ds.soap.search.GetServiceCapabilities",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-002",
+      "caseId": 443505771,
+      "apiId": 550014640,
+      "mockId": 17920460,
+      "selector": "ds.soap.search.GetRecordingInformation",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-003",
+      "caseId": 443505770,
+      "apiId": 550014640,
+      "mockId": 17920464,
+      "selector": "ds.soap.search.FindRecordings",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-004",
+      "caseId": 443505769,
+      "apiId": 550014640,
+      "mockId": 17920468,
+      "selector": "ds.soap.search.EndSearch",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-005",
+      "caseId": 443505768,
+      "apiId": 550014640,
+      "mockId": 17920473,
+      "selector": "ds.soap.search.GetRecordingSearchResults",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-006",
+      "caseId": 443505767,
+      "apiId": 550014640,
+      "mockId": 17920478,
+      "selector": "ds.soap.search.GetSearchState",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-007",
+      "caseId": 443505766,
+      "apiId": 550014640,
+      "mockId": 17920483,
+      "selector": "ds.soap.search.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-008",
+      "caseId": 443505765,
+      "apiId": 550014640,
+      "mockId": 17920488,
+      "selector": "ds.soap.search.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-009",
+      "caseId": 443505764,
+      "apiId": 550014640,
+      "mockId": 17920493,
+      "selector": "ds.soap.search.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-010",
+      "caseId": 443505763,
+      "apiId": 550014640,
+      "mockId": 17920497,
+      "selector": "ds.soap.search.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-011",
+      "caseId": 443505762,
+      "apiId": 550014640,
+      "mockId": 17920500,
+      "selector": "ds.soap.search.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186108,
+      "step": "DSM-022-012",
+      "caseId": 443505761,
+      "apiId": 550014640,
+      "mockId": 17920504,
+      "selector": "ds.soap.search.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-001",
+      "caseId": 443505752,
+      "apiId": 550014641,
+      "mockId": 17920459,
+      "selector": "ds.soap.replay.GetServiceCapabilities",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-002",
+      "caseId": 443505751,
+      "apiId": 550014641,
+      "mockId": 17920463,
+      "selector": "ds.soap.replay.GetReplayUri",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-003",
+      "caseId": 443505750,
+      "apiId": 550014641,
+      "mockId": 17920467,
+      "selector": "ds.soap.replay.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-004",
+      "caseId": 443505749,
+      "apiId": 550014641,
+      "mockId": 17920472,
+      "selector": "ds.soap.replay.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-005",
+      "caseId": 443505748,
+      "apiId": 550014641,
+      "mockId": 17920477,
+      "selector": "ds.soap.replay.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-006",
+      "caseId": 443505747,
+      "apiId": 550014641,
+      "mockId": 17920482,
+      "selector": "ds.soap.replay.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-007",
+      "caseId": 443505746,
+      "apiId": 550014641,
+      "mockId": 17920487,
+      "selector": "ds.soap.replay.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186109,
+      "step": "DSM-023-008",
+      "caseId": 443505745,
+      "apiId": 550014641,
+      "mockId": 17920492,
+      "selector": "ds.soap.replay.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-001",
+      "caseId": 443505823,
+      "apiId": 550026252,
+      "mockId": 17920461,
+      "selector": "ds.soap.media2.GetProfiles",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-002",
+      "caseId": 443505822,
+      "apiId": 550026252,
+      "mockId": 17920465,
+      "selector": "ds.soap.media2.GetStreamUri",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-003",
+      "caseId": 443505821,
+      "apiId": 550026252,
+      "mockId": 17920469,
+      "selector": "ds.soap.media2.GetSnapshotUri",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-004",
+      "caseId": 443505820,
+      "apiId": 550026252,
+      "mockId": 17920474,
+      "selector": "ds.soap.media2.GetVideoEncoderConfigurations",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-005",
+      "caseId": 443505819,
+      "apiId": 550026252,
+      "mockId": 17920479,
+      "selector": "ds.soap.media2.GetVideoEncoderConfigurationOptions",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-006",
+      "caseId": 443505818,
+      "apiId": 550026252,
+      "mockId": 17920484,
+      "selector": "ds.soap.media2.SetVideoEncoderConfiguration",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-007",
+      "caseId": 443505817,
+      "apiId": 550026252,
+      "mockId": 17920489,
+      "selector": "ds.soap.media2.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-008",
+      "caseId": 443505816,
+      "apiId": 550026252,
+      "mockId": 17920494,
+      "selector": "ds.soap.media2.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-009",
+      "caseId": 443505815,
+      "apiId": 550026252,
+      "mockId": 17920498,
+      "selector": "ds.soap.media2.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-010",
+      "caseId": 443505814,
+      "apiId": 550026252,
+      "mockId": 17920501,
+      "selector": "ds.soap.media2.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-011",
+      "caseId": 443505813,
+      "apiId": 550026252,
+      "mockId": 17920505,
+      "selector": "ds.soap.media2.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186115,
+      "step": "DSM-024-012",
+      "caseId": 443505812,
+      "apiId": 550026252,
+      "mockId": 17920508,
+      "selector": "ds.soap.media2.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-001",
+      "caseId": 443505851,
+      "apiId": 550026253,
+      "mockId": 17920471,
+      "selector": "ds.soap.imaging.GetOptions",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-002",
+      "caseId": 443505850,
+      "apiId": 550026253,
+      "mockId": 17920476,
+      "selector": "ds.soap.imaging.GetImagingSettings",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-003",
+      "caseId": 443505849,
+      "apiId": 550026253,
+      "mockId": 17920481,
+      "selector": "ds.soap.imaging.SetImagingSettings",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-004",
+      "caseId": 443505848,
+      "apiId": 550026253,
+      "mockId": 17920486,
+      "selector": "ds.soap.imaging.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-005",
+      "caseId": 443505847,
+      "apiId": 550026253,
+      "mockId": 17920491,
+      "selector": "ds.soap.imaging.401",
+      "http": 401,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-006",
+      "caseId": 443505846,
+      "apiId": 550026253,
+      "mockId": 17920496,
+      "selector": "ds.soap.imaging.413",
+      "http": 413,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-007",
+      "caseId": 443505845,
+      "apiId": 550026253,
+      "mockId": 17920499,
+      "selector": "ds.soap.imaging.500",
+      "http": 500,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-008",
+      "caseId": 443505844,
+      "apiId": 550026253,
+      "mockId": 17920502,
+      "selector": "ds.soap.imaging.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186117,
+      "step": "DSM-025-009",
+      "caseId": 443505843,
+      "apiId": 550026253,
+      "mockId": 17920506,
+      "selector": "ds.soap.imaging.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186102,
+      "step": "DSM-026-001",
+      "caseId": 443505699,
+      "apiId": 550026254,
+      "mockId": 17920503,
+      "selector": "ds.soap.jpeg.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186102,
+      "step": "DSM-026-002",
+      "caseId": 443505698,
+      "apiId": 550026254,
+      "mockId": 17920507,
+      "selector": "ds.soap.jpeg.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186102,
+      "step": "DSM-026-003",
+      "caseId": 443505697,
+      "apiId": 550026254,
+      "mockId": 17920509,
+      "selector": "ds.soap.jpeg.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186102,
+      "step": "DSM-026-004",
+      "caseId": 443505696,
+      "apiId": 550026254,
+      "mockId": 17920510,
+      "selector": "ds.soap.jpeg.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186103,
+      "step": "DSM-027-001",
+      "caseId": 443505704,
+      "apiId": 550058536,
+      "mockId": 17920249,
+      "selector": "ds.single.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186103,
+      "step": "DSM-027-002",
+      "caseId": 443505703,
+      "apiId": 550058536,
+      "mockId": 17920250,
+      "selector": "ds.single.status.online",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186103,
+      "step": "DSM-027-003",
+      "caseId": 443505702,
+      "apiId": 550058536,
+      "mockId": 17920251,
+      "selector": "ds.single.status.playing",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186103,
+      "step": "DSM-027-004",
+      "caseId": 443505701,
+      "apiId": 550058536,
+      "mockId": 17920252,
+      "selector": "ds.single.status.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186103,
+      "step": "DSM-027-005",
+      "caseId": 443505700,
+      "apiId": 550058536,
+      "mockId": 17920253,
+      "selector": "ds.single.status.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186104,
+      "step": "DSM-028-001",
+      "caseId": 443505709,
+      "apiId": 550058540,
+      "mockId": 17920256,
+      "selector": "ds.single.preview.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186104,
+      "step": "DSM-028-002",
+      "caseId": 443505708,
+      "apiId": 550058540,
+      "mockId": 17920261,
+      "selector": "ds.single.preview.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186104,
+      "step": "DSM-028-003",
+      "caseId": 443505707,
+      "apiId": 550058540,
+      "mockId": 17920266,
+      "selector": "ds.single.preview.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186104,
+      "step": "DSM-028-004",
+      "caseId": 443505706,
+      "apiId": 550058540,
+      "mockId": 17920271,
+      "selector": "ds.single.preview.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-001",
+      "caseId": 443505718,
+      "apiId": 550058542,
+      "mockId": 17920257,
+      "selector": "ds.single.register.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-002",
+      "caseId": 443505717,
+      "apiId": 550058542,
+      "mockId": 17920262,
+      "selector": "ds.single.register.rejected",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-003",
+      "caseId": 443505716,
+      "apiId": 550058542,
+      "mockId": 17920267,
+      "selector": "ds.single.register.unconfirmed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-004",
+      "caseId": 443505715,
+      "apiId": 550058542,
+      "mockId": 17920272,
+      "selector": "ds.single.register.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-005",
+      "caseId": 443505714,
+      "apiId": 550058542,
+      "mockId": 17920276,
+      "selector": "ds.single.register.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-006",
+      "caseId": 443505713,
+      "apiId": 550058542,
+      "mockId": 17920279,
+      "selector": "ds.single.register.body",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-007",
+      "caseId": 443505712,
+      "apiId": 550058542,
+      "mockId": 17920283,
+      "selector": "ds.single.register.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-008",
+      "caseId": 443505711,
+      "apiId": 550058542,
+      "mockId": 17920288,
+      "selector": "ds.single.register.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186105,
+      "step": "DSM-029-009",
+      "caseId": 443505710,
+      "apiId": 550058542,
+      "mockId": 17920293,
+      "selector": "ds.single.register.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-001",
+      "caseId": 443505781,
+      "apiId": 550058541,
+      "mockId": 17920255,
+      "selector": "ds.single.unregister.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-002",
+      "caseId": 443505780,
+      "apiId": 550058541,
+      "mockId": 17920260,
+      "selector": "ds.single.unregister.rejected",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-003",
+      "caseId": 443505779,
+      "apiId": 550058541,
+      "mockId": 17920265,
+      "selector": "ds.single.unregister.unconfirmed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-004",
+      "caseId": 443505778,
+      "apiId": 550058541,
+      "mockId": 17920270,
+      "selector": "ds.single.unregister.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-005",
+      "caseId": 443505777,
+      "apiId": 550058541,
+      "mockId": 17920275,
+      "selector": "ds.single.unregister.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-006",
+      "caseId": 443505776,
+      "apiId": 550058541,
+      "mockId": 17920278,
+      "selector": "ds.single.unregister.body",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-007",
+      "caseId": 443505775,
+      "apiId": 550058541,
+      "mockId": 17920281,
+      "selector": "ds.single.unregister.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-008",
+      "caseId": 443505774,
+      "apiId": 550058541,
+      "mockId": 17920286,
+      "selector": "ds.single.unregister.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186112,
+      "step": "DSM-030-009",
+      "caseId": 443505773,
+      "apiId": 550058541,
+      "mockId": 17920291,
+      "selector": "ds.single.unregister.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-001",
+      "caseId": 443505842,
+      "apiId": 550058543,
+      "mockId": 17920258,
+      "selector": "ds.single.position.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-002",
+      "caseId": 443505841,
+      "apiId": 550058543,
+      "mockId": 17920263,
+      "selector": "ds.single.position.rejected",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-003",
+      "caseId": 443505840,
+      "apiId": 550058543,
+      "mockId": 17920268,
+      "selector": "ds.single.position.unconfirmed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-004",
+      "caseId": 443505839,
+      "apiId": 550058543,
+      "mockId": 17920273,
+      "selector": "ds.single.position.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-005",
+      "caseId": 443505838,
+      "apiId": 550058543,
+      "mockId": 17920277,
+      "selector": "ds.single.position.offline",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-006",
+      "caseId": 443505837,
+      "apiId": 550058543,
+      "mockId": 17920280,
+      "selector": "ds.single.position.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-007",
+      "caseId": 443505836,
+      "apiId": 550058543,
+      "mockId": 17920284,
+      "selector": "ds.single.position.body",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-008",
+      "caseId": 443505835,
+      "apiId": 550058543,
+      "mockId": 17920289,
+      "selector": "ds.single.position.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-009",
+      "caseId": 443505834,
+      "apiId": 550058543,
+      "mockId": 17920294,
+      "selector": "ds.single.position.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186113,
+      "step": "DSM-031-010",
+      "caseId": 443505833,
+      "apiId": 550058543,
+      "mockId": 17920297,
+      "selector": "ds.single.position.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186114,
+      "step": "DSM-032-001",
+      "caseId": 443505856,
+      "apiId": 550058537,
+      "mockId": 17920254,
+      "selector": "ds.manual.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186114,
+      "step": "DSM-032-002",
+      "caseId": 443505855,
+      "apiId": 550058537,
+      "mockId": 17920259,
+      "selector": "ds.manual.status.online",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186114,
+      "step": "DSM-032-003",
+      "caseId": 443505854,
+      "apiId": 550058537,
+      "mockId": 17920264,
+      "selector": "ds.manual.status.playing",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186114,
+      "step": "DSM-032-004",
+      "caseId": 443505853,
+      "apiId": 550058537,
+      "mockId": 17920269,
+      "selector": "ds.manual.status.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186114,
+      "step": "DSM-032-005",
+      "caseId": 443505852,
+      "apiId": 550058537,
+      "mockId": 17920274,
+      "selector": "ds.manual.status.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186116,
+      "step": "DSM-033-001",
+      "caseId": 443505860,
+      "apiId": 550058544,
+      "mockId": 17920282,
+      "selector": "ds.manual.preview.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186116,
+      "step": "DSM-033-002",
+      "caseId": 443505859,
+      "apiId": 550058544,
+      "mockId": 17920287,
+      "selector": "ds.manual.preview.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186116,
+      "step": "DSM-033-003",
+      "caseId": 443505858,
+      "apiId": 550058544,
+      "mockId": 17920292,
+      "selector": "ds.manual.preview.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186116,
+      "step": "DSM-033-004",
+      "caseId": 443505857,
+      "apiId": 550058544,
+      "mockId": 17920296,
+      "selector": "ds.manual.preview.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-001",
+      "caseId": 443505878,
+      "apiId": 550058546,
+      "mockId": 17920285,
+      "selector": "ds.manual.register.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-002",
+      "caseId": 443505877,
+      "apiId": 550058546,
+      "mockId": 17920290,
+      "selector": "ds.manual.register.rejected",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-003",
+      "caseId": 443505876,
+      "apiId": 550058546,
+      "mockId": 17920295,
+      "selector": "ds.manual.register.unconfirmed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-004",
+      "caseId": 443505875,
+      "apiId": 550058546,
+      "mockId": 17920299,
+      "selector": "ds.manual.register.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-005",
+      "caseId": 443505874,
+      "apiId": 550058546,
+      "mockId": 17920301,
+      "selector": "ds.manual.register.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-006",
+      "caseId": 443505873,
+      "apiId": 550058546,
+      "mockId": 17920304,
+      "selector": "ds.manual.register.body",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-007",
+      "caseId": 443505872,
+      "apiId": 550058546,
+      "mockId": 17920309,
+      "selector": "ds.manual.register.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-008",
+      "caseId": 443505871,
+      "apiId": 550058546,
+      "mockId": 17920314,
+      "selector": "ds.manual.register.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186120,
+      "step": "DSM-034-009",
+      "caseId": 443505870,
+      "apiId": 550058546,
+      "mockId": 17920319,
+      "selector": "ds.manual.register.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-001",
+      "caseId": 443505869,
+      "apiId": 550058547,
+      "mockId": 17920302,
+      "selector": "ds.manual.unregister.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-002",
+      "caseId": 443505868,
+      "apiId": 550058547,
+      "mockId": 17920306,
+      "selector": "ds.manual.unregister.rejected",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-003",
+      "caseId": 443505867,
+      "apiId": 550058547,
+      "mockId": 17920311,
+      "selector": "ds.manual.unregister.unconfirmed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-004",
+      "caseId": 443505866,
+      "apiId": 550058547,
+      "mockId": 17920316,
+      "selector": "ds.manual.unregister.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-005",
+      "caseId": 443505865,
+      "apiId": 550058547,
+      "mockId": 17920321,
+      "selector": "ds.manual.unregister.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-006",
+      "caseId": 443505864,
+      "apiId": 550058547,
+      "mockId": 17920325,
+      "selector": "ds.manual.unregister.body",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-007",
+      "caseId": 443505863,
+      "apiId": 550058547,
+      "mockId": 17920329,
+      "selector": "ds.manual.unregister.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-008",
+      "caseId": 443505862,
+      "apiId": 550058547,
+      "mockId": 17920332,
+      "selector": "ds.manual.unregister.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186121,
+      "step": "DSM-035-009",
+      "caseId": 443505861,
+      "apiId": 550058547,
+      "mockId": 17920335,
+      "selector": "ds.manual.unregister.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-001",
+      "caseId": 443505894,
+      "apiId": 550058549,
+      "mockId": 17920298,
+      "selector": "ds.manual.position.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-002",
+      "caseId": 443505893,
+      "apiId": 550058549,
+      "mockId": 17920300,
+      "selector": "ds.manual.position.rejected",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-003",
+      "caseId": 443505892,
+      "apiId": 550058549,
+      "mockId": 17920303,
+      "selector": "ds.manual.position.unconfirmed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-004",
+      "caseId": 443505891,
+      "apiId": 550058549,
+      "mockId": 17920308,
+      "selector": "ds.manual.position.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-005",
+      "caseId": 443505890,
+      "apiId": 550058549,
+      "mockId": 17920313,
+      "selector": "ds.manual.position.offline",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-006",
+      "caseId": 443505889,
+      "apiId": 550058549,
+      "mockId": 17920318,
+      "selector": "ds.manual.position.503",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-007",
+      "caseId": 443505888,
+      "apiId": 550058549,
+      "mockId": 17920323,
+      "selector": "ds.manual.position.body",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-008",
+      "caseId": 443505887,
+      "apiId": 550058549,
+      "mockId": 17920327,
+      "selector": "ds.manual.position.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-009",
+      "caseId": 443505886,
+      "apiId": 550058549,
+      "mockId": 17920330,
+      "selector": "ds.manual.position.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186123,
+      "step": "DSM-036-010",
+      "caseId": 443505885,
+      "apiId": 550058549,
+      "mockId": 17920333,
+      "selector": "ds.manual.position.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186122,
+      "step": "DSM-037-001",
+      "caseId": 443505884,
+      "apiId": 550058538,
+      "mockId": 17920305,
+      "selector": "ds.bulk.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186122,
+      "step": "DSM-037-002",
+      "caseId": 443505883,
+      "apiId": 550058538,
+      "mockId": 17920310,
+      "selector": "ds.bulk.status.ready",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186122,
+      "step": "DSM-037-003",
+      "caseId": 443505882,
+      "apiId": 550058538,
+      "mockId": 17920315,
+      "selector": "ds.bulk.status.steady",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186122,
+      "step": "DSM-037-004",
+      "caseId": 443505881,
+      "apiId": 550058538,
+      "mockId": 17920320,
+      "selector": "ds.bulk.status.destroyed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186122,
+      "step": "DSM-037-005",
+      "caseId": 443505880,
+      "apiId": 550058538,
+      "mockId": 17920324,
+      "selector": "ds.bulk.status.failed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186122,
+      "step": "DSM-037-006",
+      "caseId": 443505879,
+      "apiId": 550058538,
+      "mockId": 17920328,
+      "selector": "ds.bulk.status.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186124,
+      "step": "DSM-038-001",
+      "caseId": 443505907,
+      "apiId": 550058548,
+      "mockId": 17920307,
+      "selector": "ds.bulk.init.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186124,
+      "step": "DSM-038-002",
+      "caseId": 443505906,
+      "apiId": 550058548,
+      "mockId": 17920312,
+      "selector": "ds.bulk.init.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186124,
+      "step": "DSM-038-003",
+      "caseId": 443505905,
+      "apiId": 550058548,
+      "mockId": 17920317,
+      "selector": "ds.bulk.init.fenced",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186124,
+      "step": "DSM-038-004",
+      "caseId": 443505904,
+      "apiId": 550058548,
+      "mockId": 17920322,
+      "selector": "ds.bulk.init.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186124,
+      "step": "DSM-038-005",
+      "caseId": 443505903,
+      "apiId": 550058548,
+      "mockId": 17920326,
+      "selector": "ds.bulk.init.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186125,
+      "step": "DSM-039-001",
+      "caseId": 443505902,
+      "apiId": 550058552,
+      "mockId": 17920331,
+      "selector": "ds.bulk.start.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186125,
+      "step": "DSM-039-002",
+      "caseId": 443505901,
+      "apiId": 550058552,
+      "mockId": 17920334,
+      "selector": "ds.bulk.start.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186125,
+      "step": "DSM-039-003",
+      "caseId": 443505900,
+      "apiId": 550058552,
+      "mockId": 17920337,
+      "selector": "ds.bulk.start.fenced",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186125,
+      "step": "DSM-039-004",
+      "caseId": 443505899,
+      "apiId": 550058552,
+      "mockId": 17920340,
+      "selector": "ds.bulk.start.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186126,
+      "step": "DSM-040-001",
+      "caseId": 443505898,
+      "apiId": 550058551,
+      "mockId": 17920336,
+      "selector": "ds.bulk.stop.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186126,
+      "step": "DSM-040-002",
+      "caseId": 443505897,
+      "apiId": 550058551,
+      "mockId": 17920339,
+      "selector": "ds.bulk.stop.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186126,
+      "step": "DSM-040-003",
+      "caseId": 443505896,
+      "apiId": 550058551,
+      "mockId": 17920342,
+      "selector": "ds.bulk.stop.fenced",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186126,
+      "step": "DSM-040-004",
+      "caseId": 443505895,
+      "apiId": 550058551,
+      "mockId": 17920344,
+      "selector": "ds.bulk.stop.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186127,
+      "step": "DSM-041-001",
+      "caseId": 443505911,
+      "apiId": 550058550,
+      "mockId": 17920338,
+      "selector": "ds.bulk.destroy.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186127,
+      "step": "DSM-041-002",
+      "caseId": 443505910,
+      "apiId": 550058550,
+      "mockId": 17920341,
+      "selector": "ds.bulk.destroy.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186127,
+      "step": "DSM-041-003",
+      "caseId": 443505909,
+      "apiId": 550058550,
+      "mockId": 17920343,
+      "selector": "ds.bulk.destroy.fenced",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186127,
+      "step": "DSM-041-004",
+      "caseId": 443505908,
+      "apiId": 550058550,
+      "mockId": 17920345,
+      "selector": "ds.bulk.destroy.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186128,
+      "step": "DSM-042-001",
+      "caseId": 443505914,
+      "apiId": 550058687,
+      "mockId": 17920349,
+      "selector": "ds.native.config.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186128,
+      "step": "DSM-042-002",
+      "caseId": 443505913,
+      "apiId": 550058687,
+      "mockId": 17920357,
+      "selector": "ds.native.config.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186128,
+      "step": "DSM-042-003",
+      "caseId": 443505912,
+      "apiId": 550058687,
+      "mockId": 17920361,
+      "selector": "ds.native.config.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186128,
+      "step": "DSM-042-004",
+      "caseId": 443506136,
+      "apiId": 550058687,
+      "mockId": 17920646,
+      "selector": "ds.native.config.ui-unavailable",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-001",
+      "caseId": 443505928,
+      "apiId": 550058688,
+      "mockId": 17920347,
+      "selector": "ds.native.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-002",
+      "caseId": 443505927,
+      "apiId": 550058688,
+      "mockId": 17920353,
+      "selector": "ds.native.status.steady",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-003",
+      "caseId": 443505926,
+      "apiId": 550058688,
+      "mockId": 17920356,
+      "selector": "ds.native.status.cancelled",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-004",
+      "caseId": 443505925,
+      "apiId": 550058688,
+      "mockId": 17920362,
+      "selector": "ds.native.status.complete",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-005",
+      "caseId": 443505924,
+      "apiId": 550058688,
+      "mockId": 17920366,
+      "selector": "ds.native.status.unknown",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-006",
+      "caseId": 443505923,
+      "apiId": 550058688,
+      "mockId": 17920369,
+      "selector": "ds.native.status.failed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-007",
+      "caseId": 443505922,
+      "apiId": 550058688,
+      "mockId": 17920372,
+      "selector": "ds.native.status.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-008",
+      "caseId": 443505921,
+      "apiId": 550058688,
+      "mockId": 17920375,
+      "selector": "ds.native.status.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186129,
+      "step": "DSM-043-009",
+      "caseId": 443506129,
+      "apiId": 550058688,
+      "mockId": 17920647,
+      "selector": "ds.native.status.ui-unavailable",
+      "http": 503,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186130,
+      "step": "DSM-044-001",
+      "caseId": 443505920,
+      "apiId": 550058686,
+      "mockId": 17920346,
+      "selector": "ds.native.start.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186130,
+      "step": "DSM-044-002",
+      "caseId": 443505919,
+      "apiId": 550058686,
+      "mockId": 17920351,
+      "selector": "ds.native.start.query",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186130,
+      "step": "DSM-044-003",
+      "caseId": 443505918,
+      "apiId": 550058686,
+      "mockId": 17920352,
+      "selector": "ds.native.start.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186130,
+      "step": "DSM-044-004",
+      "caseId": 443505917,
+      "apiId": 550058686,
+      "mockId": 17920355,
+      "selector": "ds.native.start.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186130,
+      "step": "DSM-044-005",
+      "caseId": 443505916,
+      "apiId": 550058686,
+      "mockId": 17920358,
+      "selector": "ds.native.start.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186130,
+      "step": "DSM-044-006",
+      "caseId": 443505915,
+      "apiId": 550058686,
+      "mockId": 17920363,
+      "selector": "ds.native.start.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186131,
+      "step": "DSM-045-001",
+      "caseId": 443505933,
+      "apiId": 550058689,
+      "mockId": 17920350,
+      "selector": "ds.native.stop.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186131,
+      "step": "DSM-045-002",
+      "caseId": 443505932,
+      "apiId": 550058689,
+      "mockId": 17920359,
+      "selector": "ds.native.stop.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186131,
+      "step": "DSM-045-003",
+      "caseId": 443505931,
+      "apiId": 550058689,
+      "mockId": 17920364,
+      "selector": "ds.native.stop.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186131,
+      "step": "DSM-045-004",
+      "caseId": 443505930,
+      "apiId": 550058689,
+      "mockId": 17920367,
+      "selector": "ds.native.stop.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186131,
+      "step": "DSM-045-005",
+      "caseId": 443505929,
+      "apiId": 550058689,
+      "mockId": 17920370,
+      "selector": "ds.native.stop.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186132,
+      "step": "DSM-046-001",
+      "caseId": 443505942,
+      "apiId": 550058691,
+      "mockId": 17920348,
+      "selector": "ds.native.reset.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186132,
+      "step": "DSM-046-002",
+      "caseId": 443505941,
+      "apiId": 550058691,
+      "mockId": 17920354,
+      "selector": "ds.native.reset.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186132,
+      "step": "DSM-046-003",
+      "caseId": 443505940,
+      "apiId": 550058691,
+      "mockId": 17920360,
+      "selector": "ds.native.reset.400",
+      "http": 400,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186132,
+      "step": "DSM-046-004",
+      "caseId": 443505939,
+      "apiId": 550058691,
+      "mockId": 17920365,
+      "selector": "ds.native.reset.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186132,
+      "step": "DSM-046-005",
+      "caseId": 443505938,
+      "apiId": 550058691,
+      "mockId": 17920368,
+      "selector": "ds.native.reset.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186133,
+      "step": "DSM-047-001",
+      "caseId": 443505950,
+      "apiId": 550058690,
+      "mockId": 17920371,
+      "selector": "ds.native.report.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186133,
+      "step": "DSM-047-002",
+      "caseId": 443505949,
+      "apiId": 550058690,
+      "mockId": 17920374,
+      "selector": "ds.native.report.missing",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186133,
+      "step": "DSM-047-003",
+      "caseId": 443505948,
+      "apiId": 550058690,
+      "mockId": 17920378,
+      "selector": "ds.native.report.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186133,
+      "step": "DSM-047-004",
+      "caseId": 443505947,
+      "apiId": 550058690,
+      "mockId": 17920382,
+      "selector": "ds.native.report.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-001",
+      "caseId": 443505946,
+      "apiId": 550058693,
+      "mockId": 17920373,
+      "selector": "ds.native.file.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-002",
+      "caseId": 443505945,
+      "apiId": 550058693,
+      "mockId": 17920376,
+      "selector": "ds.native.file.missing",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-003",
+      "caseId": 443505944,
+      "apiId": 550058693,
+      "mockId": 17920379,
+      "selector": "ds.native.file.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-004",
+      "caseId": 443505943,
+      "apiId": 550058693,
+      "mockId": 17920383,
+      "selector": "ds.native.file.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-005",
+      "caseId": 443506135,
+      "apiId": 550058693,
+      "mockId": 17920648,
+      "selector": "ds.native.file.server-proc",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-006",
+      "caseId": 443506134,
+      "apiId": 550058693,
+      "mockId": 17920649,
+      "selector": "ds.native.file.server-jvm",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-007",
+      "caseId": 443506133,
+      "apiId": 550058693,
+      "mockId": 17920650,
+      "selector": "ds.native.file.native-registry",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-008",
+      "caseId": 443506132,
+      "apiId": 550058693,
+      "mockId": 17920651,
+      "selector": "ds.native.file.pointplay",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-009",
+      "caseId": 443506131,
+      "apiId": 550058693,
+      "mockId": 17920652,
+      "selector": "ds.native.file.authenticated-lifecycle",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186134,
+      "step": "DSM-048-010",
+      "caseId": 443506130,
+      "apiId": 550058693,
+      "mockId": 17920653,
+      "selector": "ds.native.file.client-recovery",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186135,
+      "step": "DSM-049-001",
+      "caseId": 443505937,
+      "apiId": 550058692,
+      "mockId": 17920377,
+      "selector": "ds.native.history.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186135,
+      "step": "DSM-049-002",
+      "caseId": 443505936,
+      "apiId": 550058692,
+      "mockId": 17920380,
+      "selector": "ds.native.history.missing",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186135,
+      "step": "DSM-049-003",
+      "caseId": 443505935,
+      "apiId": 550058692,
+      "mockId": 17920384,
+      "selector": "ds.native.history.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186135,
+      "step": "DSM-049-004",
+      "caseId": 443505934,
+      "apiId": 550058692,
+      "mockId": 17920387,
+      "selector": "ds.native.history.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-001",
+      "caseId": 443505969,
+      "apiId": 550058694,
+      "mockId": 17920381,
+      "selector": "ds.native.historyFile.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-002",
+      "caseId": 443505968,
+      "apiId": 550058694,
+      "mockId": 17920385,
+      "selector": "ds.native.historyFile.missing",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-003",
+      "caseId": 443505967,
+      "apiId": 550058694,
+      "mockId": 17920388,
+      "selector": "ds.native.historyFile.403",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-004",
+      "caseId": 443505966,
+      "apiId": 550058694,
+      "mockId": 17920390,
+      "selector": "ds.native.historyFile.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-005",
+      "caseId": 443506142,
+      "apiId": 550058694,
+      "mockId": 17920654,
+      "selector": "ds.native.historyFile.server-proc",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-006",
+      "caseId": 443506141,
+      "apiId": 550058694,
+      "mockId": 17920655,
+      "selector": "ds.native.historyFile.server-jvm",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-007",
+      "caseId": 443506140,
+      "apiId": 550058694,
+      "mockId": 17920656,
+      "selector": "ds.native.historyFile.native-registry",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-008",
+      "caseId": 443506139,
+      "apiId": 550058694,
+      "mockId": 17920658,
+      "selector": "ds.native.historyFile.pointplay",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-009",
+      "caseId": 443506138,
+      "apiId": 550058694,
+      "mockId": 17920660,
+      "selector": "ds.native.historyFile.authenticated-lifecycle",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186136,
+      "step": "DSM-050-010",
+      "caseId": 443506137,
+      "apiId": 550058694,
+      "mockId": 17920661,
+      "selector": "ds.native.historyFile.client-recovery",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186137,
+      "step": "DSM-051-001",
+      "caseId": 443505954,
+      "apiId": 550058695,
+      "mockId": 17920386,
+      "selector": "ds.lab.evidence.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186137,
+      "step": "DSM-051-002",
+      "caseId": 443505953,
+      "apiId": 550058695,
+      "mockId": 17920389,
+      "selector": "ds.lab.evidence.online",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186137,
+      "step": "DSM-051-003",
+      "caseId": 443505952,
+      "apiId": 550058695,
+      "mockId": 17920391,
+      "selector": "ds.lab.evidence.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186137,
+      "step": "DSM-051-004",
+      "caseId": 443505951,
+      "apiId": 550058695,
+      "mockId": 17920392,
+      "selector": "ds.lab.evidence.405",
+      "http": 405,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186137,
+      "step": "DSM-051-005",
+      "caseId": 443506109,
+      "apiId": 550058695,
+      "mockId": 17920657,
+      "selector": "ds.lab.evidence.unknown",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186137,
+      "step": "DSM-051-006",
+      "caseId": 443506108,
+      "apiId": 550058695,
+      "mockId": 17920659,
+      "selector": "ds.lab.evidence.expired",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186138,
+      "step": "DSM-052-001",
+      "caseId": 443505976,
+      "apiId": 550013714,
+      "mockId": 17919703,
+      "selector": "ds.v1.devices.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186138,
+      "step": "DSM-052-002",
+      "caseId": 443505975,
+      "apiId": 550013734,
+      "mockId": 17920610,
+      "selector": "ds.v1.status.read-devices",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186138,
+      "step": "DSM-052-003",
+      "caseId": 443505974,
+      "apiId": 550013716,
+      "mockId": 17919705,
+      "selector": "ds.v1.configure.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186138,
+      "step": "DSM-052-004",
+      "caseId": 443505973,
+      "apiId": 550013734,
+      "mockId": 17920614,
+      "selector": "ds.v1.status.read-configure",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186138,
+      "step": "DSM-052-005",
+      "caseId": 443505972,
+      "apiId": 550013718,
+      "mockId": 17919707,
+      "selector": "ds.v1.delete.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186138,
+      "step": "DSM-052-006",
+      "caseId": 443505971,
+      "apiId": 550013734,
+      "mockId": 17920586,
+      "selector": "ds.v1.status.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186138,
+      "step": "DSM-052-007",
+      "caseId": 443505970,
+      "apiId": 550013734,
+      "mockId": 17920630,
+      "selector": "ds.v1.status.read-delete",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-001",
+      "caseId": 443505965,
+      "apiId": 550013719,
+      "mockId": 17919709,
+      "selector": "ds.v1.lifecycle.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-002",
+      "caseId": 443505964,
+      "apiId": 550013719,
+      "mockId": 17920547,
+      "selector": "ds.v1.lifecycle.409",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-003",
+      "caseId": 443505963,
+      "apiId": 550013734,
+      "mockId": 17920618,
+      "selector": "ds.v1.status.read-lifecycle",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-004",
+      "caseId": 443505962,
+      "apiId": 550013727,
+      "mockId": 17919713,
+      "selector": "ds.v1.sources.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-005",
+      "caseId": 443505961,
+      "apiId": 550013734,
+      "mockId": 17920626,
+      "selector": "ds.v1.status.read-sources",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-006",
+      "caseId": 443505960,
+      "apiId": 550013720,
+      "mockId": 17919711,
+      "selector": "ds.v1.channels.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-007",
+      "caseId": 443505959,
+      "apiId": 550013734,
+      "mockId": 17920621,
+      "selector": "ds.v1.status.read-channels",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-008",
+      "caseId": 443505958,
+      "apiId": 550013720,
+      "mockId": 17920549,
+      "selector": "ds.v1.channels.on",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-009",
+      "caseId": 443505957,
+      "apiId": 550013730,
+      "mockId": 17919719,
+      "selector": "ds.v1.faults.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-010",
+      "caseId": 443505956,
+      "apiId": 550013734,
+      "mockId": 17920628,
+      "selector": "ds.v1.status.read-faults",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186139,
+      "step": "DSM-053-011",
+      "caseId": 443505955,
+      "apiId": 550013730,
+      "mockId": 17920589,
+      "selector": "ds.v1.faults.clear",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186141,
+      "step": "DSM-054-001",
+      "caseId": 443505998,
+      "apiId": 550013728,
+      "mockId": 17919715,
+      "selector": "ds.v1.position.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186141,
+      "step": "DSM-054-002",
+      "caseId": 443505997,
+      "apiId": 550013734,
+      "mockId": 17920624,
+      "selector": "ds.v1.status.read-position",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186141,
+      "step": "DSM-054-003",
+      "caseId": 443505996,
+      "apiId": 550013729,
+      "mockId": 17919717,
+      "selector": "ds.v1.alarms.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186141,
+      "step": "DSM-054-004",
+      "caseId": 443505995,
+      "apiId": 550013734,
+      "mockId": 17920627,
+      "selector": "ds.v1.status.read-alarms",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186141,
+      "step": "DSM-054-005",
+      "caseId": 443505994,
+      "apiId": 550013733,
+      "mockId": 17919723,
+      "selector": "ds.v1.recordings.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186141,
+      "step": "DSM-054-006",
+      "caseId": 443505993,
+      "apiId": 550013733,
+      "mockId": 17920608,
+      "selector": "ds.v1.recordings.empty",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186141,
+      "step": "DSM-054-007",
+      "caseId": 443505992,
+      "apiId": 550013735,
+      "mockId": 17919727,
+      "selector": "ds.v1.metrics.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186143,
+      "step": "DSM-055-001",
+      "caseId": 443505982,
+      "apiId": 550013731,
+      "mockId": 17919721,
+      "selector": "ds.v1.batch.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186143,
+      "step": "DSM-055-002",
+      "caseId": 443505981,
+      "apiId": 550013734,
+      "mockId": 17920629,
+      "selector": "ds.v1.status.read-batch",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186143,
+      "step": "DSM-055-003",
+      "caseId": 443505980,
+      "apiId": 550013734,
+      "mockId": 17920631,
+      "selector": "ds.v1.status.progress",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186143,
+      "step": "DSM-055-004",
+      "caseId": 443505979,
+      "apiId": 550013731,
+      "mockId": 17920588,
+      "selector": "ds.v1.batch.cancel",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186143,
+      "step": "DSM-055-005",
+      "caseId": 443505978,
+      "apiId": 550013731,
+      "mockId": 17920593,
+      "selector": "ds.v1.batch.partial",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186140,
+      "step": "DSM-056-001",
+      "caseId": 443506002,
+      "apiId": 550013734,
+      "mockId": 17919725,
+      "selector": "ds.v1.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186140,
+      "step": "DSM-056-002",
+      "caseId": 443506001,
+      "apiId": 550013736,
+      "mockId": 17920623,
+      "selector": "ds.v1.shutdown.stale",
+      "http": 403,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186140,
+      "step": "DSM-056-003",
+      "caseId": 443506000,
+      "apiId": 550013734,
+      "mockId": 17919725,
+      "selector": "ds.v1.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186140,
+      "step": "DSM-056-004",
+      "caseId": 443505999,
+      "apiId": 550013736,
+      "mockId": 17919729,
+      "selector": "ds.v1.shutdown.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-001",
+      "caseId": 443505991,
+      "apiId": 550058536,
+      "mockId": 17920249,
+      "selector": "ds.single.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-002",
+      "caseId": 443505990,
+      "apiId": 550058543,
+      "mockId": 17920277,
+      "selector": "ds.single.position.offline",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-003",
+      "caseId": 443505989,
+      "apiId": 550058542,
+      "mockId": 17920257,
+      "selector": "ds.single.register.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-004",
+      "caseId": 443505988,
+      "apiId": 550058536,
+      "mockId": 17920250,
+      "selector": "ds.single.status.online",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-005",
+      "caseId": 443505987,
+      "apiId": 550058543,
+      "mockId": 17920258,
+      "selector": "ds.single.position.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-006",
+      "caseId": 443505986,
+      "apiId": 550058536,
+      "mockId": 17920251,
+      "selector": "ds.single.status.playing",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-007",
+      "caseId": 443505985,
+      "apiId": 550058540,
+      "mockId": 17920256,
+      "selector": "ds.single.preview.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-008",
+      "caseId": 443505984,
+      "apiId": 550058541,
+      "mockId": 17920255,
+      "selector": "ds.single.unregister.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186142,
+      "step": "DSM-057-009",
+      "caseId": 443505983,
+      "apiId": 550058536,
+      "mockId": 17920249,
+      "selector": "ds.single.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-001",
+      "caseId": 443506065,
+      "apiId": 550058537,
+      "mockId": 17920254,
+      "selector": "ds.manual.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-002",
+      "caseId": 443506064,
+      "apiId": 550058549,
+      "mockId": 17920313,
+      "selector": "ds.manual.position.offline",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-003",
+      "caseId": 443506063,
+      "apiId": 550058546,
+      "mockId": 17920285,
+      "selector": "ds.manual.register.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-004",
+      "caseId": 443506062,
+      "apiId": 550058537,
+      "mockId": 17920259,
+      "selector": "ds.manual.status.online",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-005",
+      "caseId": 443506061,
+      "apiId": 550058549,
+      "mockId": 17920298,
+      "selector": "ds.manual.position.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-006",
+      "caseId": 443506060,
+      "apiId": 550058537,
+      "mockId": 17920264,
+      "selector": "ds.manual.status.playing",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-007",
+      "caseId": 443506059,
+      "apiId": 550058544,
+      "mockId": 17920282,
+      "selector": "ds.manual.preview.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-008",
+      "caseId": 443506058,
+      "apiId": 550058547,
+      "mockId": 17920302,
+      "selector": "ds.manual.unregister.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186144,
+      "step": "DSM-058-009",
+      "caseId": 443506057,
+      "apiId": 550058537,
+      "mockId": 17920254,
+      "selector": "ds.manual.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186145,
+      "step": "DSM-059-001",
+      "caseId": 443506009,
+      "apiId": 550058538,
+      "mockId": 17920305,
+      "selector": "ds.bulk.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186145,
+      "step": "DSM-059-002",
+      "caseId": 443506008,
+      "apiId": 550058548,
+      "mockId": 17920307,
+      "selector": "ds.bulk.init.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186145,
+      "step": "DSM-059-003",
+      "caseId": 443506007,
+      "apiId": 550058538,
+      "mockId": 17920310,
+      "selector": "ds.bulk.status.ready",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186145,
+      "step": "DSM-059-004",
+      "caseId": 443506006,
+      "apiId": 550058552,
+      "mockId": 17920331,
+      "selector": "ds.bulk.start.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186145,
+      "step": "DSM-059-005",
+      "caseId": 443506005,
+      "apiId": 550058538,
+      "mockId": 17920315,
+      "selector": "ds.bulk.status.steady",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186145,
+      "step": "DSM-059-006",
+      "caseId": 443506004,
+      "apiId": 550058551,
+      "mockId": 17920336,
+      "selector": "ds.bulk.stop.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186145,
+      "step": "DSM-059-007",
+      "caseId": 443506003,
+      "apiId": 550058538,
+      "mockId": 17920320,
+      "selector": "ds.bulk.status.destroyed",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-001",
+      "caseId": 443506017,
+      "apiId": 550058687,
+      "mockId": 17920349,
+      "selector": "ds.native.config.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-002",
+      "caseId": 443506016,
+      "apiId": 550058686,
+      "mockId": 17920346,
+      "selector": "ds.native.start.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-003",
+      "caseId": 443506015,
+      "apiId": 550058548,
+      "mockId": 17920317,
+      "selector": "ds.bulk.init.fenced",
+      "http": 409,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-004",
+      "caseId": 443506014,
+      "apiId": 550058688,
+      "mockId": 17920353,
+      "selector": "ds.native.status.steady",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-005",
+      "caseId": 443506013,
+      "apiId": 550058689,
+      "mockId": 17920350,
+      "selector": "ds.native.stop.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-006",
+      "caseId": 443506012,
+      "apiId": 550058688,
+      "mockId": 17920356,
+      "selector": "ds.native.status.cancelled",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-007",
+      "caseId": 443506011,
+      "apiId": 550058691,
+      "mockId": 17920348,
+      "selector": "ds.native.reset.202",
+      "http": 202,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186146,
+      "step": "DSM-060-008",
+      "caseId": 443506010,
+      "apiId": 550058688,
+      "mockId": 17920347,
+      "selector": "ds.native.status.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186147,
+      "step": "DSM-061-001",
+      "caseId": 443506069,
+      "apiId": 550058688,
+      "mockId": 17920362,
+      "selector": "ds.native.status.complete",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186147,
+      "step": "DSM-061-002",
+      "caseId": 443506068,
+      "apiId": 550058692,
+      "mockId": 17920377,
+      "selector": "ds.native.history.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186147,
+      "step": "DSM-061-003",
+      "caseId": 443506067,
+      "apiId": 550058694,
+      "mockId": 17920381,
+      "selector": "ds.native.historyFile.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186147,
+      "step": "DSM-061-004",
+      "caseId": 443506066,
+      "apiId": 550058694,
+      "mockId": 17920385,
+      "selector": "ds.native.historyFile.missing",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186150,
+      "step": "DSM-062-001",
+      "caseId": 443506083,
+      "apiId": 550014637,
+      "mockId": 17920402,
+      "selector": "ds.soap.events.CreatePullPointSubscription",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186150,
+      "step": "DSM-062-002",
+      "caseId": 443506082,
+      "apiId": 550014638,
+      "mockId": 17920408,
+      "selector": "ds.soap.subscription.SetSynchronizationPoint",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186150,
+      "step": "DSM-062-003",
+      "caseId": 443506081,
+      "apiId": 550014638,
+      "mockId": 17920396,
+      "selector": "ds.soap.subscription.PullMessages",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186150,
+      "step": "DSM-062-004",
+      "caseId": 443506080,
+      "apiId": 550014638,
+      "mockId": 17920401,
+      "selector": "ds.soap.subscription.Renew",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186150,
+      "step": "DSM-062-005",
+      "caseId": 443506079,
+      "apiId": 550014638,
+      "mockId": 17920406,
+      "selector": "ds.soap.subscription.Unsubscribe",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186150,
+      "step": "DSM-062-006",
+      "caseId": 443506078,
+      "apiId": 550014638,
+      "mockId": 17920422,
+      "selector": "ds.soap.subscription.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186151,
+      "step": "DSM-063-001",
+      "caseId": 443506077,
+      "apiId": 550026252,
+      "mockId": 17920469,
+      "selector": "ds.soap.media2.GetSnapshotUri",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186151,
+      "step": "DSM-063-002",
+      "caseId": 443506076,
+      "apiId": 550026254,
+      "mockId": 17920503,
+      "selector": "ds.soap.jpeg.200",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186151,
+      "step": "DSM-063-003",
+      "caseId": 443506075,
+      "apiId": 550026254,
+      "mockId": 17920507,
+      "selector": "ds.soap.jpeg.404",
+      "http": 404,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186152,
+      "step": "DSM-064-001",
+      "caseId": 443506073,
+      "apiId": 550014640,
+      "mockId": 17920464,
+      "selector": "ds.soap.search.FindRecordings",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186152,
+      "step": "DSM-064-002",
+      "caseId": 443506072,
+      "apiId": 550014640,
+      "mockId": 17920478,
+      "selector": "ds.soap.search.GetSearchState",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186152,
+      "step": "DSM-064-003",
+      "caseId": 443506071,
+      "apiId": 550014640,
+      "mockId": 17920473,
+      "selector": "ds.soap.search.GetRecordingSearchResults",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186152,
+      "step": "DSM-064-004",
+      "caseId": 443506070,
+      "apiId": 550014640,
+      "mockId": 17920468,
+      "selector": "ds.soap.search.EndSearch",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-001",
+      "caseId": 443506093,
+      "apiId": 550014636,
+      "mockId": 17920399,
+      "selector": "ds.soap.ptz.AbsoluteMove",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-002",
+      "caseId": 443506092,
+      "apiId": 550014636,
+      "mockId": 17920404,
+      "selector": "ds.soap.ptz.GetStatus",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-003",
+      "caseId": 443506091,
+      "apiId": 550014636,
+      "mockId": 17920413,
+      "selector": "ds.soap.ptz.RelativeMove",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-004",
+      "caseId": 443506090,
+      "apiId": 550014636,
+      "mockId": 17920418,
+      "selector": "ds.soap.ptz.ContinuousMove",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-005",
+      "caseId": 443506089,
+      "apiId": 550014636,
+      "mockId": 17920423,
+      "selector": "ds.soap.ptz.Stop",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-006",
+      "caseId": 443506088,
+      "apiId": 550014636,
+      "mockId": 17920430,
+      "selector": "ds.soap.ptz.SetPreset",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-007",
+      "caseId": 443506087,
+      "apiId": 550014636,
+      "mockId": 17920433,
+      "selector": "ds.soap.ptz.GetPresets",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-008",
+      "caseId": 443506086,
+      "apiId": 550014636,
+      "mockId": 17920438,
+      "selector": "ds.soap.ptz.GotoPreset",
+      "http": 200,
+      "assertions": 2
+    },
+    {
+      "scenarioId": 9186153,
+      "step": "DSM-065-009",
+      "caseId": 443506085,
+      "apiId": 550014636,
+      "mockId": 17920443,
+      "selector": "ds.soap.ptz.RemovePreset",
+      "http": 200,
+      "assertions": 2
+    }
+  ]
+}

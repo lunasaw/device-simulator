@@ -32,7 +32,7 @@ wait "$SIM_PID"
 
 再次使用同一路径启动会从实例旁的状态目录恢复设备配置。部署目标、文件路径、凭据引用和素材由 [UTF-8 配置文件](examples/local.properties)提供。首次启动后设备变化通过页面或 CLI 保存。接入自己的获准平台请看[配置映射](docs/architecture/runtime.md)，旧参数和既有控制台用法见下文。
 
-[常用命令与退出码](docs/platform/cli.md) · [设备端能力](docs/capabilities/README.md) · [两轮契约回归及适用范围](docs/acceptance/full-204.md) · [Apifox 场景和步骤](docs/acceptance/apifox-trace.md)
+[常用命令与退出码](docs/platform/cli.md) · [设备端能力](docs/capabilities/README.md) · [204 条能力验收](docs/acceptance/full-204.md) · [Apifox DS-029.3 契约与两轮 Mock 报告](docs/acceptance/contracts/ds-029.3/README.md) · [历史 DS-028 场景和步骤](docs/acceptance/apifox-trace.md)
 
 ## Native Sip-Proxy console
 
