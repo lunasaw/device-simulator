@@ -6,7 +6,7 @@
 
 ## 基线及目标设计
 
-服务于 `T-ONVIF-DISCOVERY`。以设备 D7 和对照 D8 为例。当前实现见 [默认引擎](../../../src/main/java/io/github/lunasaw/devicesimulator/onvif/OnvifEngine.java) 和 [配对引擎](../../../src/paired/java/io/github/lunasaw/devicesimulator/onvif/PairedOnvifEngine.java)。
+服务于 `T-ONVIF-DISCOVERY`。以设备 D7 和对照 D8 为例。当前实现见 [默认引擎](../../../src/main/java/io/github/lunasaw/devicesimulator/onvif/OnvifEngine.java) 和 [配对引擎](../../../src/main/java/io/github/lunasaw/devicesimulator/onvif/PairedOnvifEngine.java)。
 
 ## 两条发现路径
 

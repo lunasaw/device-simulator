@@ -39,18 +39,13 @@ public final class GbAlarmHistoryMock {
     public static void main(String[] args) {
         check(settings(null).history == null, "opt-in only");
         rejects(IllegalArgumentException.class, () -> settings("yes"));
-        if (args.length == 1 && "--no-sdk".equals(args[0])) {
-            rejects(IllegalArgumentException.class, () -> settings("true"));
-            System.out.println("PASS GB-EVENT-010 baseline without candidate SDK");
-        } else {
-            check(args.length == 0, "unexpected arguments");
-            Extended.run();
-            System.out.println("PASS\tGB-EVENT-010\t验证告警历史的时间窗、方式过滤、分页、绑定隔离、越界及 256 条保留上限");
-        }
+        check(args.length == 0, "unexpected arguments");
+        check("sip-proxy-1".equals(AlarmHistory.DIALECT) && AlarmHistory.MAX_ITEMS == 256, "SDK contract");
+        History.run();
+        System.out.println("PASS\tGB-EVENT-010\t验证告警历史的时间窗、方式过滤、分页、绑定隔离、越界及 256 条保留上限");
     }
 
-    // Keep the baseline run free of linkage to the optional SDK.
-    private static final class Extended {
+    private static final class History {
         private static final ObjectNode device = GbXml.object().put("gbId", OWNER);
         private static final ObjectNode first = channel("C1", FIRST);
         private static final ObjectNode second = channel("C2", SECOND);

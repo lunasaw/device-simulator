@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-/** Optional provider SDK adapter. Last camera closes its shared transport. */
+/** Provider adapter for extended device features. Last camera closes its shared transport. */
 public final class ExtendedStartup implements OnvifBinding.ExtendedFactory {
     private record Key(String namespace, int httpPort) {}
     private static final class Shared {

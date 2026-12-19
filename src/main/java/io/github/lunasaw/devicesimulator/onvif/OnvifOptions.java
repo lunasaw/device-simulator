@@ -50,8 +50,6 @@ final class OnvifOptions {
             // URI, date and path parsing exceptions can include the raw input.
             throw new IllegalArgumentException("Invalid ONVIF listener, credentials, source or archive");
         }
-        if (options.extended) OnvifBinding.extension();
-        else if (options.namespace != null) OnvifBinding.paired();
         return options;
     }
 

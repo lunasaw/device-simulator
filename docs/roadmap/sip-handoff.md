@@ -1,6 +1,8 @@
 # GB-EVENT-010 · Sip-Proxy 开发与交接
 
-## 可直接交给上游 Codex 的提示词
+[Sip-Proxy #82](https://github.com/lunasaw/Sip-Proxy/pull/82) 已合入 master。以下是开发阶段记录。当前模拟器使用 1.8.11。
+
+## 历史开发提示词
 
 > 请在授权的 Sip-Proxy 独立工作树中完成并审查 GB-EVENT-010 历史报警查询。先查看仓库和上级工作区约束、当前分支与已有差异。本轮开发基线为 origin/dev 的 060bab1ee5a32613cc614449b9f19bb1010e9d40。候选 codex/device-simulator-capabilities 已提交到指向 dev 的 PR #82。复用并修正现有实现，避免再造第二套接口。不得改其他仓库或覆盖原有改动。本任务只做 Java 17 编译及列明的纯内存 Mock 契约，禁止真实服务、SIP 端口、真实设备、平台、集成、压测和 QA。在已有开发授权内提交到原分支，更新草稿 PR #82，不合并、发布或更换依赖版本。
 >
@@ -43,31 +45,8 @@ mvn -ntp -pl :gb28181-client,:gb28181-server -am \
 
 本机以独立 Maven settings 访问中央仓库，未改全局 Maven 配置。首次 Mock 冒烟的 common 4 项、client 2 项、server 3 项全部通过，失败、错误与跳过均为 0。测试覆盖 XML 往返、筛选、空集与淘汰、乱序重组、冲突及跨设备拒绝、发送失败、旧监听器缺省关闭与回调隔离。报告位于三个模块的 `target/surefire-reports/TEST-*AlarmHistory*.xml`。未运行完整套件、网络 SIP、真实业务或性能验收。
 
-## 模拟器如何兼容已发布 SDK
+## 模拟器使用正式 SDK
 
-模拟器继续依赖 1.8.10，候选上游工作树的项目版本为 1.8.8。不要用整套旧版制品覆盖正式依赖。模拟器的 [build-extended.sh](../../scripts/build-extended.sh) 从候选源码仅引入 history 包，独立构建 `target/extended/device-simulator.jar`。若只需国标附加包，完成上述编译后，在模拟器根目录将 `SIP_TREE` 指向已构建的候选工作树，单独提取纯 JDK 包即可。
+默认 Maven 构建直接依赖 gb28181-common、gb28181-client 和 gb28181-server。对已约定 sip-proxy-1 的目标设置 `gb.lab.alarmHistory=true`。详细行为见[历史报警](../protocols/gb28181/subscription-and-events.md)。
 
-```sh
-jar --create --file target/sip-alarm-history.jar \
-  -C "$SIP_TREE/sip-gb28181/gb28181-common/target/classes" \
-  io/github/lunasaw/gb28181/common/history
-```
-
-只用单独附加包时，类路径为 `target/classes:target/lib/*:target/sip-alarm-history.jar`，主类为 `io.github.lunasaw.devicesimulator.gb.SingleGbMain`。只给已约定的上级增加 `gb.lab.alarmHistory=true`。缺候选或方言不兼容时拒绝启用，关闭时不加载该包。上级开发应用需要配套的候选 common 与 server，下级 SDK 应用需要配套的候选 common 与 client。正式发布版本具备同一接口后可移除模拟器的临时附加包。
-
-[GbAlarmHistory](../../src/main/java/io/github/lunasaw/devicesimulator/gb/GbAlarmHistory.java) 按开机及绑定隔离，在设备提交布防事件时采样实际状态。记录本次开机最近 256 次变化，注销重注册保留，关机清空。查询使用冻结副本，淘汰边界不满足则拒绝。编码、过滤及分页委托给候选 SDK，不增加 HTTP 历史查询或 JSON Mock。更多限制见[设备端协议说明](../protocols/gb28181/subscription-and-events.md#历史报警查询扩展)。当前仅覆盖约定方言，标准历史列表与真实平台消费仍需独立确认。
-
-### 模拟器离线复核
-
-[GbAlarmHistoryMock](../../scripts/GbAlarmHistoryMock.java) 仅用内存设备状态和候选编解码器，未创建 SIP 引擎。模拟器标准构建和独立候选构建均完成后，在模拟器根目录执行以下命令。
-
-```sh
-javac --release 17 -proc:none -cp 'target/extended/device-simulator.jar:target/extended/lib/*' \
-  -d target/gb-history-mock scripts/GbAlarmHistoryMock.java
-java -cp 'target/gb-history-mock:target/extended/device-simulator.jar:target/extended/lib/*' \
-  io.github.lunasaw.devicesimulator.gb.GbAlarmHistoryMock
-java -cp 'target/gb-history-mock:target/classes:target/lib/*' \
-  io.github.lunasaw.devicesimulator.gb.GbAlarmHistoryMock --no-sdk
-```
-
-候选和缺包两种模式均已通过首次冒烟，分别验证通道与绑定隔离、布防变化、空集、时间边界、记录淘汰和完整 128 页重组，以及缺少候选时的默认关闭和显式启用拒绝。这里的页数只验证内存重组逻辑，不能推导网络吞吐或时限内的交付能力。
+[模拟器回归脚本](../../scripts/mock-contracts.sh)同时运行 [GbAlarmHistoryMock](../../scripts/GbAlarmHistoryMock.java) 和四个 JUnit 消费者测试类，覆盖 XML、设备端、上级端、分页、绑定隔离和保留上限。

@@ -30,7 +30,7 @@
 | --- | --- | --- | --- | --- | --- |
 | CORE-DOMAIN-001 统一身份 | 设备 · 1 | 已实现且已验证 · Devices.normalize / DeviceManager / VirtualDevice | DeviceManager · 配置快照与启动代际使用内存存储 | 本地映射 / 本地配置 | TC-CORE-DOMAIN-001 Mock 契约核对重复设备号、通道国标号和序列号均拒绝，同名通道独立，重启保留身份。可选专项观察为重启后 ID 稳定，重复身份拒绝，同名通道不串 |
 | CORE-DOMAIN-002 配置文件与恢复 | 设备 · 1 | 已实现且已验证 · Devices、DeviceManager、ManagedSipBundle | 设备配置 · 配置快照与启动代际使用内存存储 | 自有围栏 / 临时目录 | TC-CORE-DOMAIN-002 Mock 契约核对导入 properties，模拟持久化失败保留旧值，重新加载快照不继承媒体会话。可选专项观察为旧配置可导入，写失败保留旧值，重启不恢复旧会话 |
-| CORE-DOMAIN-003 协议共用状态 | 设备 · 3 | 已实现且已验证 · VirtualDevice.Boot、SharedControls、SharedCamera | VirtualDevice · 用 Mock DevicePort 模拟代际切换 | Onvif-Proxy #8 扩展构建 / 双协议对端 | TC-CORE-DOMAIN-003 Mock 契约核对双协议共享通道布防、注销互不影响，重启拒绝上一代回写。可选专项观察为同机协议交叉读写一致，旧动作不覆盖新动作，单协议退出不影响另一方 |
+| CORE-DOMAIN-003 协议共用状态 | 设备 · 3 | 已实现且已验证 · VirtualDevice.Boot、SharedControls、SharedCamera | VirtualDevice · 用 Mock DevicePort 模拟代际切换 | Onvif-Proxy 0.1.4 / 双协议对端 | TC-CORE-DOMAIN-003 Mock 契约核对双协议共享通道布防、注销互不影响，重启拒绝上一代回写。可选专项观察为同机协议交叉读写一致，旧动作不覆盖新动作，单协议退出不影响另一方 |
 
 ## T-CORE-API
 
@@ -49,7 +49,7 @@ CLI 和 Web 复用本机控制入口、配置与指标快照，先支持无界�
 | CORE-API-005 人工接入其他平台 | 设备 · 1 | 已实现且已验证 · device.html、device.js、Devices | 本地 Web 与配置 · CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 | 沿用现有入口 / 受控测试端 | TC-CORE-API-005 Mock 契约核对未知目标预检拒绝且无协议活动，CLI 和页面使用相同目标配置。可选专项观察为不用 Voglander 接口即可完成接入，校验失败无业务流量，CLI 能复用同一配置 |
 | CORE-API-006 接入与异常指标 | 设备 · 1 | 已实现且已验证 · Metrics.sum、GbBinding、OnvifBinding | 共享快照 · CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 | 沿用现有入口 / 两台设备和两入口 | TC-CORE-API-006 Mock 契约核对在一次采样中区分注册、心跳过期、ONVIF 就绪和零请求，缺测值为 null。可选专项观察为同一采样下注册、心跳、服务就绪和外部访问分开，缺测与过期可辨 |
 | CORE-API-007 出流与回收指标 | 设备 · 2 | 已实现且已验证 · Metrics.sum、DeviceMedia、Stream | 共享快照 · CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 | 沿用现有入口 / 独立媒体接收器 | TC-CORE-API-007 Mock 契约核对预留无包，发包窗口按会话核对字节、包数与速率，停止清零，接收端计数独立。可选专项观察为ACK 前无发送，发送后速率与计数相符，停后速率归零，设备发送和实收独立判定 |
-| CORE-API-008 设备动作与指标 | 设备 · 3 | 已实现且已验证 · OnvifBinding.snapshot、ExtendedStartup、DeviceMedia | 设备动作和共享快照 · 双协议事件、云台、录制及音频方向使用内存适配器 | Onvif-Proxy #8 扩展构建 / 命令与订阅对端 | TC-CORE-API-008 Mock 契约核对跨协议读回云台，重复告警去重并分别通知，检查录制状态和音频方向。可选专项观察为一端操作另一端读回，订阅端核实事件，云台、录制和音频方向按实际状态展示 |
+| CORE-API-008 设备动作与指标 | 设备 · 3 | 已实现且已验证 · OnvifBinding.snapshot、ExtendedStartup、DeviceMedia | 设备动作和共享快照 · 双协议事件、云台、录制及音频方向使用内存适配器 | Onvif-Proxy 0.1.4 / 命令与订阅对端 | TC-CORE-API-008 Mock 契约核对跨协议读回云台，重复告警去重并分别通知，检查录制状态和音频方向。可选专项观察为一端操作另一端读回，订阅端核实事件，云台、录制和音频方向按实际状态展示 |
 | CORE-API-009 批量进度与异常筛选 | 设备 · 4 | 已实现且已验证 · DeviceManager.bulk、Metrics.sum、device.js | 批次与共享快照 · CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 | 沿用现有入口 / 小批混跑 | TC-CORE-API-009 Mock 契约核对暂停一个批次读取进度，按批次号取消，检查失败行、协议筛选、双协议去重、跨实例隔离与未确认数。可选专项观察为部分失败可定位，双协议设备总数去重，取消不影响其他实例，未确认单列 |
 
 ## T-GB-REG
@@ -118,14 +118,14 @@ CLI 和 Web 复用本机控制入口、配置与指标快照，先支持无界�
 | --- | --- | --- | --- | --- | --- |
 | ONVIF-DISCOVERY-001 单播设备发现 | 设备 · 1 | 已实现且已验证 · OnvifBinding.proveDiscovery | 发现适配器 · Mock 发现报文与认证处理，不发组播 | Discovery.unicast 与 OnvifServer.probe / 独立 UDP 客户端 | TC-ONVIF-DISCOVERY-001 Mock 契约核对双机 ProbeMatches 逐项关联请求和唯一地址，移除一机后仅对照机响应。可选专项观察为逐台核对 RelatesTo、唯一 EPR 和正确 XAddr，停一台后仅另一台应答 |
 | ONVIF-DISCOVERY-002 受控组播发现 | 设备 · 1 | 已实现且已验证 · OnvifOptions.requireIsolatedLink 与 SDK Config.multicast | 发现适配器 · Mock 发现报文与认证处理，不发组播 | 单机 Config.multicast 支持，Group 不支持 / 授权隔离链路和客户端 | TC-ONVIF-DISCOVERY-002 Mock 契约核对组播配置指向 239.255.255.250 端口 3702，内存 Probe 命中目标，撤销成员后无响应。可选专项观察为独立客户端发现目标 EPR，销毁后无应答且已退组 |
-| ONVIF-DISCOVERY-003 稳定设备身份 | 设备 · 1 | 已实现且已验证 · ExtendedStartup.identity、OnvifServer.Identity | 身份映射库 · 部署需固定 namespace 和 deviceId | Onvif-Proxy #4 服务端路径复用于 #8 / 稳定命名空间和可注入 SDK | TC-ONVIF-DISCOVERY-003 Mock 契约核对重新绑定后 EPR 和序列号稳定，另一设备和另一命名空间使用不同 EPR。可选专项观察为同一 D7 重绑后 EPR 与序列号不变，D8 不同，跨命名空间无冲突 |
-| ONVIF-DISCOVERY-004 发现范围过滤 | 设备 · 1 | 已实现且已验证 · DiscoveryMetadata、ExtendedStartup.scopes | 发现元数据提供器 · 最多 16 个配置范围，名称过长不附加名称范围 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-DISCOVERY-004 Mock 契约核对按位置过滤 D7，错误匹配规则无响应，更新后旧范围失效且版本递增。可选专项观察为匹配条件仅 D7 返回，非匹配无答，变更后 MetadataVersion 递增 |
-| ONVIF-DISCOVERY-005 上线离线通告 | 设备 · 1 | 已实现且已验证 · DiscoveryMetadata.notice、OnvifServer.announce | 发现生命周期 · 需隔离组播和显式 announce，异常终止无 Bye | Onvif-Proxy #8 扩展构建 / 允许组播的隔离链路 | TC-ONVIF-DISCOVERY-005 Mock 契约核对内存 Hello 和 Bye 共享实例、EPR 和设备地址，消息序号递增。可选专项观察为观察受控启停通告对应同一 EPR，异常终止另以超时判断 |
-| ONVIF-DISCOVERY-006 按身份解析地址 | 设备 · 1 | 已实现且已验证 · Discovery.unicast、DiscoveryMetadata.reply | 发现适配器 · 客户端仅向明确指定的单播地址请求 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-DISCOVERY-006 Mock 契约核对Resolve 仅返回当前 EPR 对应的地址，其他相机和退出后的设备不应答。可选专项观察为目标 EPR 仅解析到当前地址，已移除 EPR 无有效匹配 |
+| ONVIF-DISCOVERY-003 稳定设备身份 | 设备 · 1 | 已实现且已验证 · ExtendedStartup.identity、OnvifServer.Identity | 身份映射库 · 部署需固定 namespace 和 deviceId | Onvif-Proxy 0.1.4 共享监听 / 稳定命名空间和可注入 SDK | TC-ONVIF-DISCOVERY-003 Mock 契约核对重新绑定后 EPR 和序列号稳定，另一设备和另一命名空间使用不同 EPR。可选专项观察为同一 D7 重绑后 EPR 与序列号不变，D8 不同，跨命名空间无冲突 |
+| ONVIF-DISCOVERY-004 发现范围过滤 | 设备 · 1 | 已实现且已验证 · DiscoveryMetadata、ExtendedStartup.scopes | 发现元数据提供器 · 最多 16 个配置范围，名称过长不附加名称范围 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-DISCOVERY-004 Mock 契约核对按位置过滤 D7，错误匹配规则无响应，更新后旧范围失效且版本递增。可选专项观察为匹配条件仅 D7 返回，非匹配无答，变更后 MetadataVersion 递增 |
+| ONVIF-DISCOVERY-005 上线离线通告 | 设备 · 1 | 已实现且已验证 · DiscoveryMetadata.notice、OnvifServer.announce | 发现生命周期 · 需隔离组播和显式 announce，异常终止无 Bye | Onvif-Proxy 0.1.4 / 允许组播的隔离链路 | TC-ONVIF-DISCOVERY-005 Mock 契约核对内存 Hello 和 Bye 共享实例、EPR 和设备地址，消息序号递增。可选专项观察为观察受控启停通告对应同一 EPR，异常终止另以超时判断 |
+| ONVIF-DISCOVERY-006 按身份解析地址 | 设备 · 1 | 已实现且已验证 · Discovery.unicast、DiscoveryMetadata.reply | 发现适配器 · 客户端仅向明确指定的单播地址请求 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-DISCOVERY-006 Mock 契约核对Resolve 仅返回当前 EPR 对应的地址，其他相机和退出后的设备不应答。可选专项观察为目标 EPR 仅解析到当前地址，已移除 EPR 无有效匹配 |
 | ONVIF-DISCOVERY-007 SOAP 凭据认证 | 设备 · 1 | 已实现且已验证 · OnvifOptions.auth 与 SDK Config | 认证配置适配器 · Mock 发现报文与认证处理，不发组播 | OnvifServer.authentic 和 OnvifClient 支持 / 隔离测试凭据 | TC-ONVIF-DISCOVERY-007 Mock 契约核对校时公开，受保护身份在带正确 UsernameToken 时可读，匿名读取不泄露序列号。可选专项观察为核对授权信息成功和未授权拒绝，校时可用不计已认证 |
-| ONVIF-DISCOVERY-008 HTTP 层认证 | 设备 · 1 | 已实现且已验证 · DigestAccess、DigestHeader、OnvifClient | 认证策略 · 显式 SHA-256、qop=auth，公开时钟保持原行为 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-DISCOVERY-008 Mock 契约核对匿名读取获得 SHA-256 Digest 挑战，SDK 客户端按挑战授权后读取正确身份。可选专项观察为独立按声明方式完成授权读取，未授权不返回受保护信息 |
-| ONVIF-DISCOVERY-009 共享传输下设备隔离 | 设备 · 4 | 已实现且已验证 · OnvifServerGroup、ExtendedStartup.release | 共享传输适配器 · 共享 HTTP 仅回环，UDP 独立，使用内存传输替身 | Onvif-Proxy #4 服务端路径复用于 #8 / 配对 SDK | TC-ONVIF-DISCOVERY-009 Mock 契约核对共享 HTTP 端口按 UUID 隔离，发现端口独立，末台移除时释放最后一份 Mock 路由。可选专项观察为共享端口两相机信息不串，移除一个路径后另一台可查，最后监听归零 |
-| ONVIF-DISCOVERY-010 发布地址与监听地址分离 | 设备 · 1 | 已实现且已验证 · OnvifServer.Extensions、localEndpoint | 发布地址策略 · 仅分离 HTTP origin，RTSP 另受设备源约束 | Onvif-Proxy #8 扩展构建 / 同地址受控出口 | TC-ONVIF-DISCOVERY-010 Mock 契约核对声明地址对应服务可路由，缺省保留回环，跨网络边界发布被拒。可选专项观察为获准对端可按声明访问服务，回环模式不对外发布，越界配置被拒 |
+| ONVIF-DISCOVERY-008 HTTP 层认证 | 设备 · 1 | 已实现且已验证 · DigestAccess、DigestHeader、OnvifClient | 认证策略 · 显式 SHA-256、qop=auth，公开时钟保持原行为 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-DISCOVERY-008 Mock 契约核对匿名读取获得 SHA-256 Digest 挑战，SDK 客户端按挑战授权后读取正确身份。可选专项观察为独立按声明方式完成授权读取，未授权不返回受保护信息 |
+| ONVIF-DISCOVERY-009 共享传输下设备隔离 | 设备 · 4 | 已实现且已验证 · OnvifServerGroup、ExtendedStartup.release | 共享传输适配器 · 共享 HTTP 仅回环，UDP 独立，使用内存传输替身 | Onvif-Proxy 0.1.4 共享监听 / 配对 SDK | TC-ONVIF-DISCOVERY-009 Mock 契约核对共享 HTTP 端口按 UUID 隔离，发现端口独立，末台移除时释放最后一份 Mock 路由。可选专项观察为共享端口两相机信息不串，移除一个路径后另一台可查，最后监听归零 |
+| ONVIF-DISCOVERY-010 发布地址与监听地址分离 | 设备 · 1 | 已实现且已验证 · OnvifServer.Extensions、localEndpoint | 发布地址策略 · 仅分离 HTTP origin，RTSP 另受设备源约束 | Onvif-Proxy 0.1.4 / 同地址受控出口 | TC-ONVIF-DISCOVERY-010 Mock 契约核对声明地址对应服务可路由，缺省保留回环，跨网络边界发布被拒。可选专项观察为获准对端可按声明访问服务，回环模式不对外发布，越界配置被拒 |
 
 ## T-ONVIF-DEVICE
 
@@ -142,9 +142,9 @@ CLI 和 Web 复用本机控制入口、配置与指标快照，先支持无界�
 | ONVIF-DEVICE-003 分类能力查询 | 设备 · 1 | 已实现且已验证 · SDK GetCapabilities | 服务注册表 · 扩展 SDK 内存 SOAP 分派 | OnvifClient.mediaCapability 和 OnvifServer.capabilities / 独立 SOAP 客户端 | TC-ONVIF-DEVICE-003 Mock 契约核对Media 与 All 分类对应服务目录，逐个将 SOAP 请求分发到声明地址。可选专项观察为对照 Media 与 All 结果，各服务地址和 GetServices 相符且可访问 |
 | ONVIF-DEVICE-004 UTC 时钟 | 设备 · 1 | 已实现且已验证 · SDK GetSystemDateAndTime | 协议时钟 · 扩展 SDK 内存 SOAP 分派 | OnvifClient.deviceUtcTime / 独立 SOAP 客户端 | TC-ONVIF-DEVICE-004 Mock 契约核对UTC 各字段可解析且偏差小于十秒，退役后校时请求不可达。可选专项观察为UTC 可解析且与测试机偏差小于 10 秒，停机后不再判健康 |
 | ONVIF-DEVICE-005 设备在线状态回读 | 设备 · 1 | 已实现且已验证 · OnvifBinding.observe 和 snapshot | 状态采样器 · 扩展 SDK 内存 SOAP 分派 | SDK 可读取设备身份 / 独立 SOAP 客户端 | TC-ONVIF-DEVICE-005 Mock 契约核对运行、停止及恢复时分别核对身份响应、旧路由失效与新实例身份。可选专项观察为运行时能读身份，设备停机后不可达，恢复后再次读取并核对身份，独立记录外部访问 |
-| ONVIF-DEVICE-006 虚拟网卡读取 | 设备 · 1 | 已实现且已验证 · DeviceManagement、SharedCamera.network | 虚拟网络配置 · 单虚拟网卡，不读取宿主硬件地址 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-DEVICE-006 Mock 契约核对虚拟网卡令牌、启用状态、地址与 MAC 和 Mock 设备模板一致。可选专项观察为读取接口 token、启用状态、地址与模板一致，不泄露宿主网卡 |
-| ONVIF-DEVICE-007 虚拟网卡修改 | 设备 · 3 | 已实现且已验证 · NetworkService、VirtualDevice.Boot.change | 虚拟网络配置 · RebootNeeded=false，不提供 DHCP 或宿主网络变更 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-DEVICE-007 Mock 契约核对合法地址即时生效，错误令牌和非法回环地址均不覆盖已写配置。可选专项观察为合法写后按 RebootNeeded 核对生效时间，拒绝项保持旧配置 |
-| ONVIF-DEVICE-008 设备远程重启 | 设备 · 3 | 已实现且已验证 · NetworkService、OnvifServer.handle、Boot.reboot | 设备生命周期 · 用内存状态模拟重绑和回调 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-DEVICE-008 Mock 契约核对SystemReboot 先应答后回调，Mock 重绑保留网络配置，旧实例失效且对照机不变。可选专项观察为应答后旧代连接失效，新代身份与配置保留，D8 不受影响 |
+| ONVIF-DEVICE-006 虚拟网卡读取 | 设备 · 1 | 已实现且已验证 · DeviceManagement、SharedCamera.network | 虚拟网络配置 · 单虚拟网卡，不读取宿主硬件地址 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-DEVICE-006 Mock 契约核对虚拟网卡令牌、启用状态、地址与 MAC 和 Mock 设备模板一致。可选专项观察为读取接口 token、启用状态、地址与模板一致，不泄露宿主网卡 |
+| ONVIF-DEVICE-007 虚拟网卡修改 | 设备 · 3 | 已实现且已验证 · NetworkService、VirtualDevice.Boot.change | 虚拟网络配置 · RebootNeeded=false，不提供 DHCP 或宿主网络变更 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-DEVICE-007 Mock 契约核对合法地址即时生效，错误令牌和非法回环地址均不覆盖已写配置。可选专项观察为合法写后按 RebootNeeded 核对生效时间，拒绝项保持旧配置 |
+| ONVIF-DEVICE-008 设备远程重启 | 设备 · 3 | 已实现且已验证 · NetworkService、OnvifServer.handle、Boot.reboot | 设备生命周期 · 用内存状态模拟重绑和回调 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-DEVICE-008 Mock 契约核对SystemReboot 先应答后回调，Mock 重绑保留网络配置，旧实例失效且对照机不变。可选专项观察为应答后旧代连接失效，新代身份与配置保留，D8 不受影响 |
 | ONVIF-DEVICE-009 多设备冷启动稳定性 | 设备 · 4 | 已实现且已验证 · OnvifBinding.BOOTSTRAP、proveDiscovery | 启动调度与观测 · 只核对冷启动契约，未测启动耗时或并发容量 | 模拟器本地实现 / 独立端点和资源采样 | TC-ONVIF-DEVICE-009 Mock 契约核对连续两批各构造 32 台内存设备，逐台匹配 Probe 后轮询三次身份，批次结束释放路由。可选专项观察为按相同参数重复冷启动 32 台，全量核身份和持续轮询，首次失败必须留痕并查因 |
 
 ## T-MEDIA-SOURCE
@@ -291,14 +291,14 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 | ONVIF-MEDIA-001 主辅配置读取 | 设备 · 2 | 已实现且已验证 · SDK OnvifServer.profile | 媒体配置目录 · 内存 SOAP、媒体配置和帧计划 | OnvifClient.open 和 profiles / 独立 SOAP 客户端 | TC-ONVIF-MEDIA-001 Mock 契约核对Media1 可逐一读取主辅 Profile 及 C1 来源，隐藏 H.265 主流。可选专项观察为独立读取到两个 Profile，main 和 sub 分别可解析 |
 | ONVIF-MEDIA-002 主辅流地址 | 设备 · 2 | 已实现且已验证 · OnvifOptions.resolve 与 DeviceMedia.rtsp | 媒体配置目录 · 内存 SOAP、媒体配置和帧计划 | OnvifClient.streamUri / 已配置回环源 | TC-ONVIF-MEDIA-002 Mock 契约核对按 main、sub 分别请求 RTSP 地址并核对路径，未知 Profile 拒绝。可选专项观察为分别请求两个 token 并核对准确 URI，不能据此判出流 |
 | ONVIF-MEDIA-003 独立主辅媒体解码 | 设备 · 2 | 已实现且已验证 · DeviceMedia.rtsp 与 RtspServer | 媒体出口 · 内存 SOAP、媒体配置和帧计划 | SDK 只返回地址 / RTSP 服务和独立解码器 | TC-ONVIF-MEDIA-003 Mock 契约核对按返回地址检查两路内存帧计划的素材、编码、尺寸和每秒帧数与 Profile 一致。可选专项观察为从返回地址解出两种目标画面，声明和实测编码、尺寸、帧率一致 |
-| ONVIF-MEDIA-004 多通道配置与独立选流 | 设备 · 2 | 已实现且已验证 · SharedCamera.profiles、OnvifMedia | 按通道的配置目录 · 主选通道保留 main、sub，其他使用通道前缀 | Onvif-Proxy #8 扩展构建 / 可注入媒体 SDK | TC-ONVIF-MEDIA-004 Mock 契约核对两通道各两条 Profile 和地址独立，C1 主流不可用时 C2 可读，错误令牌不回退。可选专项观察为两通道各两流唯一，停 C1 不影响 C2，错误 token 不转默认流 |
-| ONVIF-MEDIA-005 编码参数读取 | 设备 · 2 | 已实现且已验证 · OnvifMedia.encoder、options | 编码配置适配器 · 主辅分辨率和帧率固定 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-MEDIA-005 Mock 契约核对逐个编码配置比对 Profile 和可选分辨率、帧率及码率范围。可选专项观察为读取配置与 Profile 及实际帧匹配，选项未超出编码器能力 |
-| ONVIF-MEDIA-006 编码参数写入 | 设备 · 3 | 已实现且已验证 · SharedCamera.bitrate、DeviceMedia.settings、Video.Block | 编码配置适配器 · 可写项为码率上限 64 至 2048 kbps | Onvif-Proxy #8 扩展构建 / 编码器和 SDK | TC-ONVIF-MEDIA-006 Mock 契约核对主流码率写后回读，拒绝越界值和忙时更改，重新绑定后主辅配置独立保留。可选专项观察为写后回读、重启验证，再独立解码。无效输入不干扰已有流 |
-| ONVIF-MEDIA-007 Media2 配置枚举 | 设备 · 2 | 已实现且已验证 · OnvifMedia.profile、GetProfiles | Media2 适配器 · 支持 All、VideoSource、VideoEncoder 和 PTZ | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-MEDIA-007 Mock 契约核对Media2 联合过滤 Token 和 Type，排除无关来源，旧 Media1 列表保持可读。可选专项观察为按 Type 和 Token 过滤，Media1 旧客户端继续可用 |
-| ONVIF-MEDIA-008 Media2 视频选流 | 设备 · 2 | 已实现且已验证 · OnvifMedia.dispatch、SharedCamera.stream | Media2 适配器 · 单播 RTSP 选流，未进行媒体解码 | Onvif-Proxy #8 扩展构建 / SDK 与 H.265 解码器 | TC-ONVIF-MEDIA-008 Mock 契约核对Media2 返回的 C2 地址对应 H.265 内存源与编码配置，错误协议被拒。可选专项观察为用 Protocol 和 ProfileToken 取得 Uri，实解 H.265，错误协议拒绝 |
-| ONVIF-MEDIA-009 设备快照 | 设备 · 2 | 已实现且已验证 · OnvifMedia.snapshot、SharedCamera.jpeg | 快照出口 · 30 秒一次性授权，使用二进制替身 | Onvif-Proxy #8 扩展构建 / 帧缓存及 HTTP 服务 | TC-ONVIF-MEDIA-009 Mock 契约核对一次性快照地址提供指定来源的 Mock JPEG 字节和采集 UTC，重用与错误令牌均拒绝。可选专项观察为取 JPEG 并解码确认通道和采集时间，错误 token 无图像 |
-| ONVIF-MEDIA-010 成像选项与查询 | 设备 · 3 | 已实现且已验证 · OnvifMedia.image、SharedCamera.image | 成像配置 · 亮度、对比度、饱和度三个整数项 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-MEDIA-010 Mock 契约核对按源核对亮度、对比度和饱和度的当前值及上下限，未知来源拒绝。可选专项观察为按视频源读取当前值和有效范围，未知源拒绝 |
-| ONVIF-MEDIA-011 成像参数调整 | 设备 · 3 | 已实现且已验证 · SharedCamera.image、Video.Picture、Video.Block | 成像配置和滤镜 · 取值 0 至 100，FFmpeg 画面联动未作视觉检测 | Onvif-Proxy #8 扩展构建 / SDK 和媒体引擎 | TC-ONVIF-MEDIA-011 Mock 契约核对亮度写后读回，越界值不生效，未指定的对比度和饱和度保持。可选专项观察为写后读回，超界值不生效，启用画面联动时核对同素材亮度变化 |
+| ONVIF-MEDIA-004 多通道配置与独立选流 | 设备 · 2 | 已实现且已验证 · SharedCamera.profiles、OnvifMedia | 按通道的配置目录 · 主选通道保留 main、sub，其他使用通道前缀 | Onvif-Proxy 0.1.4 / 可注入媒体 SDK | TC-ONVIF-MEDIA-004 Mock 契约核对两通道各两条 Profile 和地址独立，C1 主流不可用时 C2 可读，错误令牌不回退。可选专项观察为两通道各两流唯一，停 C1 不影响 C2，错误 token 不转默认流 |
+| ONVIF-MEDIA-005 编码参数读取 | 设备 · 2 | 已实现且已验证 · OnvifMedia.encoder、options | 编码配置适配器 · 主辅分辨率和帧率固定 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-MEDIA-005 Mock 契约核对逐个编码配置比对 Profile 和可选分辨率、帧率及码率范围。可选专项观察为读取配置与 Profile 及实际帧匹配，选项未超出编码器能力 |
+| ONVIF-MEDIA-006 编码参数写入 | 设备 · 3 | 已实现且已验证 · SharedCamera.bitrate、DeviceMedia.settings、Video.Block | 编码配置适配器 · 可写项为码率上限 64 至 2048 kbps | Onvif-Proxy 0.1.4 / 编码器和 SDK | TC-ONVIF-MEDIA-006 Mock 契约核对主流码率写后回读，拒绝越界值和忙时更改，重新绑定后主辅配置独立保留。可选专项观察为写后回读、重启验证，再独立解码。无效输入不干扰已有流 |
+| ONVIF-MEDIA-007 Media2 配置枚举 | 设备 · 2 | 已实现且已验证 · OnvifMedia.profile、GetProfiles | Media2 适配器 · 支持 All、VideoSource、VideoEncoder 和 PTZ | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-MEDIA-007 Mock 契约核对Media2 联合过滤 Token 和 Type，排除无关来源，旧 Media1 列表保持可读。可选专项观察为按 Type 和 Token 过滤，Media1 旧客户端继续可用 |
+| ONVIF-MEDIA-008 Media2 视频选流 | 设备 · 2 | 已实现且已验证 · OnvifMedia.dispatch、SharedCamera.stream | Media2 适配器 · 单播 RTSP 选流，未进行媒体解码 | Onvif-Proxy 0.1.4 / SDK 与 H.265 解码器 | TC-ONVIF-MEDIA-008 Mock 契约核对Media2 返回的 C2 地址对应 H.265 内存源与编码配置，错误协议被拒。可选专项观察为用 Protocol 和 ProfileToken 取得 Uri，实解 H.265，错误协议拒绝 |
+| ONVIF-MEDIA-009 设备快照 | 设备 · 2 | 已实现且已验证 · OnvifMedia.snapshot、SharedCamera.jpeg | 快照出口 · 30 秒一次性授权，使用二进制替身 | Onvif-Proxy 0.1.4 / 帧缓存及 HTTP 服务 | TC-ONVIF-MEDIA-009 Mock 契约核对一次性快照地址提供指定来源的 Mock JPEG 字节和采集 UTC，重用与错误令牌均拒绝。可选专项观察为取 JPEG 并解码确认通道和采集时间，错误 token 无图像 |
+| ONVIF-MEDIA-010 成像选项与查询 | 设备 · 3 | 已实现且已验证 · OnvifMedia.image、SharedCamera.image | 成像配置 · 亮度、对比度、饱和度三个整数项 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-MEDIA-010 Mock 契约核对按源核对亮度、对比度和饱和度的当前值及上下限，未知来源拒绝。可选专项观察为按视频源读取当前值和有效范围，未知源拒绝 |
+| ONVIF-MEDIA-011 成像参数调整 | 设备 · 3 | 已实现且已验证 · SharedCamera.image、Video.Picture、Video.Block | 成像配置和滤镜 · 取值 0 至 100，FFmpeg 画面联动未作视觉检测 | Onvif-Proxy 0.1.4 / SDK 和媒体引擎 | TC-ONVIF-MEDIA-011 Mock 契约核对亮度写后读回，越界值不生效，未指定的对比度和饱和度保持。可选专项观察为写后读回，超界值不生效，启用画面联动时核对同素材亮度变化 |
 | ONVIF-MEDIA-013 设备源读者隔离 | 设备 · 2 | 已实现且已验证 · RtspServer.Client 和 Stream | 设备 RTSP 出口 · 内存 SOAP、媒体配置和帧计划 | 沿用现有入口 / 两个独立读者 | TC-ONVIF-MEDIA-013 Mock 契约核对直连主流的两个内存读者独立推进，释放一个不影响另一个，重复关闭幂等。可选专项观察为直接连接源，停一个读者时另一路可解，最后关闭只释放本次资源 |
 
 ## T-ONVIF-REPLAY
@@ -315,14 +315,14 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 | ONVIF-REPLAY-002 录像列表与配置 | 设备 · 2 | 已实现且已验证 · SDK OnvifReplay | 录像目录适配器 · 模拟录像提供方与内存回放游标 | SDK 固定 lab-replay / 配对或支持录像的 SDK | TC-ONVIF-REPLAY-002 Mock 契约核对三条设备归档逐项回查来源和轨道，未知记录被拒。可选专项观察为核对返回 token 和来源，按 token 回查同一配置，不存在的记录拒绝 |
 | ONVIF-REPLAY-003 录像覆盖信息 | 设备 · 2 | 已实现且已验证 · DeviceMedia.rtspClip 与 SDK OnvifRecordingSearch | 录像目录适配器 · 模拟录像提供方与内存回放游标 | OnvifRecordingSearch.dispatch / 片段索引 | TC-ONVIF-REPLAY-003 Mock 契约核对相邻片段合并后的最早、最晚 UTC 与视频轨道一致，未封存记录不可见。可选专项观察为按记录读回轨道和最早、最晚时间，与已封存文件比对，暂存文件不可见 |
 | ONVIF-REPLAY-004 开始检索 | 设备 · 2 | 已实现且已验证 · SDK OnvifRecordingSearch | 检索适配器 · 仅支持全量和 token 过滤 | RecordingClient.search 与 OnvifRecordingSearch / 已封存索引 | TC-ONVIF-REPLAY-004 Mock 契约核对有效范围返回独立搜索令牌，非法范围或租期不占用 32 个搜索名额。可选专项观察为合法 Scope 和 KeepAliveTime 获独立 SearchToken，错误参数不占用搜索会话 |
-| ONVIF-REPLAY-005 结果分页与时间过滤 | 设备 · 2 | 已实现且已验证 · OnvifRecordingSearch、SharedRecordings | 检索适配器 · 服务按源和录像过滤，UTC 相交由客户端计算 | Onvif-Proxy #8 扩展构建 / 多段归档及上游扩展 | TC-ONVIF-REPLAY-005 Mock 契约核对按源分页后以半开 UTC 区间比对空洞、相邻边界和跨段结果，完成页无重复。可选专项观察为分页完成后对照半开区间交集，空洞与相邻边界无命中，无重项或遗漏 |
+| ONVIF-REPLAY-005 结果分页与时间过滤 | 设备 · 2 | 已实现且已验证 · OnvifRecordingSearch、SharedRecordings | 检索适配器 · 服务按源和录像过滤，UTC 相交由客户端计算 | Onvif-Proxy 0.1.4 / 多段归档及上游扩展 | TC-ONVIF-REPLAY-005 Mock 契约核对按源分页后以半开 UTC 区间比对空洞、相邻边界和跨段结果，完成页无重复。可选专项观察为分页完成后对照半开区间交集，空洞与相邻边界无命中，无重项或遗漏 |
 | ONVIF-REPLAY-006 结束检索和到期回收 | 设备 · 2 | 已实现且已验证 · SDK OnvifRecordingSearch | 检索会话 · 模拟录像提供方与内存回放游标 | RecordingClient.SearchSession.close 与 OnvifRecordingSearch / 独立 SOAP 客户端 | TC-ONVIF-REPLAY-006 Mock 契约核对搜索完成与中断均可回收，已结束和过期令牌失效，其他查询继续可读。可选专项观察为完成及中断后 EndSearch 释放，过期 token 被拒，其他查询仍可读 |
 | ONVIF-REPLAY-007 映射回放地址 | 设备 · 2 | 已实现且已验证 · OnvifOptions.resolve 与 SDK OnvifReplay | 录像地址解析器 · 模拟录像提供方与内存回放游标 | RecordingClient.replayUri 与 OnvifReplay / 同主机 RTSP 出口 | TC-ONVIF-REPLAY-007 Mock 契约核对指定令牌解析到对应封存轨道地址，未完成录像和错误协议均不回退直播。可选专项观察为仅命中令牌返回对应归档的地址，未完成或无匹配时不打开直播 |
 | ONVIF-REPLAY-008 整段归档解码 | 设备 · 2 | 已实现且已验证 · DeviceMedia.rtspClip 和 RtspServer | 有限归档发布者 · 模拟录像提供方与内存回放游标 | SDK 负责地址发现 / RTSP 服务和独立解码器 | TC-ONVIF-REPLAY-008 Mock 契约核对沿归档地址检查 2400 个内存帧索引的 UTC 与红蓝素材切换，EOF 只回调一次并释放引用。可选专项观察为从实际 URI 解至 EOF，逐帧校验颜色或摘要，读者与发布进程释放 |
-| ONVIF-REPLAY-009 指定 UTC 窗口回放与定位 | 设备 · 2 | 已实现且已验证 · OnvifReplay、ReplayRequest、Stream | 回放会话与媒体出口 · 支持正向连续片段，使用模拟帧时钟 | Onvif-Proxy #8 扩展构建 / 具备定时回放的 RTSP 双端 | TC-ONVIF-REPLAY-009 Mock 契约核对clock 范围及倍速回执正确，Immediate 重定位后从新 UTC 取帧，空洞被拒。可选专项观察为独立核对 Range、响应与解码帧内 UTC，重新定位后旧帧不出现 |
+| ONVIF-REPLAY-009 指定 UTC 窗口回放与定位 | 设备 · 2 | 已实现且已验证 · OnvifReplay、ReplayRequest、Stream | 回放会话与媒体出口 · 支持正向连续片段，使用模拟帧时钟 | Onvif-Proxy 0.1.4 / 具备定时回放的 RTSP 双端 | TC-ONVIF-REPLAY-009 Mock 契约核对clock 范围及倍速回执正确，Immediate 重定位后从新 UTC 取帧，空洞被拒。可选专项观察为独立核对 Range、响应与解码帧内 UTC，重新定位后旧帧不出现 |
 | ONVIF-REPLAY-010 设备录像任务查询 | 设备 · 3 | 已实现且已验证 · OnvifBinding 受管目录与 SDK OnvifRecordingJob | 录像任务适配器 · 实际部署按录像模式配置认证和存储 | OnvifRecordingJob 与 RecordingClient.jobs / 凭据与独立目录 | TC-ONVIF-REPLAY-010 Mock 契约核对录像任务与记录令牌分离，列表及配置关联一致，混用令牌被拒。可选专项观察为列出已配置任务并回查配置，任务和记录令牌分离且正确关联 |
-| ONVIF-REPLAY-011 设备录像控制及回读 | 设备 · 3 | 已实现且已验证 · OnvifRecordingJob、SharedRecordings、Archive | 录像任务适配器 · 需鉴权，验证作业契约和索引，不写实片 | Onvif-Proxy #8 扩展构建 / FFmpeg、FFprobe 和独立目录 | TC-ONVIF-REPLAY-011 Mock 契约核对只读模式拒绝启录，Mock 写入器故障和录制中均隐藏暂存项，转 Idle 封存后可查。可选专项观察为Active 后确认有数据，Idle 后核对封存、可检索及可解码，失败不暴露半文件 |
-| ONVIF-REPLAY-012 同一通道双协议共用录像库 | 设备 · 2 | 已实现且已验证 · RecordingProvider、DeviceMedia.continuous、Archive | 统一录像索引 · 启用 recordings，共用设备本地封片索引 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy 与录像引擎 | TC-ONVIF-REPLAY-012 Mock 契约核对国标与 ONVIF 游标在相同 UTC 定位同帧，空洞一致，关闭一个读者保留另一路引用。可选专项观察为两协议取同一 UTC 秒对应相同画面标记，空洞一致，停止一路不删另一路在读文件 |
+| ONVIF-REPLAY-011 设备录像控制及回读 | 设备 · 3 | 已实现且已验证 · OnvifRecordingJob、SharedRecordings、Archive | 录像任务适配器 · 需鉴权，验证作业契约和索引，不写实片 | Onvif-Proxy 0.1.4 / FFmpeg、FFprobe 和独立目录 | TC-ONVIF-REPLAY-011 Mock 契约核对只读模式拒绝启录，Mock 写入器故障和录制中均隐藏暂存项，转 Idle 封存后可查。可选专项观察为Active 后确认有数据，Idle 后核对封存、可检索及可解码，失败不暴露半文件 |
+| ONVIF-REPLAY-012 同一通道双协议共用录像库 | 设备 · 2 | 已实现且已验证 · RecordingProvider、DeviceMedia.continuous、Archive | 统一录像索引 · 启用 recordings，共用设备本地封片索引 | Onvif-Proxy 0.1.4 / Onvif-Proxy 与录像引擎 | TC-ONVIF-REPLAY-012 Mock 契约核对国标与 ONVIF 游标在相同 UTC 定位同帧，空洞一致，关闭一个读者保留另一路引用。可选专项观察为两协议取同一 UTC 秒对应相同画面标记，空洞一致，停止一路不删另一路在读文件 |
 
 ## T-GB-CONFIG
 
@@ -391,8 +391,8 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 | ONVIF-PTZ-008 调用预置点 | 设备 · 3 | 已实现且已验证 · SDK OnvifPtz.gotoPreset | 预置点映射 · 扩展 SDK 与共享云台状态 | PtzClient.gotoPreset / 独立 SOAP 客户端 | TC-ONVIF-PTZ-008 Mock 契约核对离开后可恢复预置点三轴位置，删除后原令牌不能跳转。可选专项观察为离开预置位置再调用，读回预期水平位置，删除后调用被拒 |
 | ONVIF-PTZ-009 删除预置点 | 设备 · 3 | 已实现且已验证 · SDK OnvifPtz.removePreset | 预置点映射 · 扩展 SDK 与共享云台状态 | PtzClient.removePreset / 独立 SOAP 客户端 | TC-ONVIF-PTZ-009 Mock 契约核对删除后列表为空，错误调用不改变位置，复用编号时旧令牌失效。可选专项观察为读回列表不含原 token，错误调用不改变姿态 |
 | ONVIF-PTZ-010 节点与配置查询 | 设备 · 3 | 已实现且已验证 · SDK OnvifPtz | 云台能力目录 · 扩展 SDK 与共享云台状态 | OnvifPtz.dispatch / 独立 SOAP 客户端 | TC-ONVIF-PTZ-010 Mock 契约核对两组 PTZ 配置均关联有效节点，核对超时及坐标范围并拒绝错误令牌。可选专项观察为令牌、配置、节点一致，核对超时和坐标范围，错误令牌失败 |
-| ONVIF-PTZ-011 缺轴、超时保护与运动中写入 | 设备 · 3 | 已实现且已验证 · OnvifPtz、CameraHead | 云台状态端口 · 独立计时，按模拟时钟验收 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-PTZ-011 Mock 契约核对省略轴继续移动，单轴超时独立停止，显式零停止，运动中保存预置点被拒。可选专项观察为省略轴保留运动，显式零停止，移动中写预置失败，超时自动停 |
-| ONVIF-PTZ-012 双协议共享姿态及预置点 | 设备 · 3 | 已实现且已验证 · PtzPort、SharedControls、CameraHead | 设备云台及持久化 · GB 端使用已解析命令对象 | Onvif-Proxy #8 扩展构建 / 双协议适配器 | TC-ONVIF-PTZ-012 Mock 契约核对模拟国标解码后的移动命令由 SOAP 读回并停止，重建机头后保留数字预置点和令牌映射。可选专项观察为国标移动后 SOAP 读回同一位置，切换协议停住，重启后预置点仍存在 |
+| ONVIF-PTZ-011 缺轴、超时保护与运动中写入 | 设备 · 3 | 已实现且已验证 · OnvifPtz、CameraHead | 云台状态端口 · 独立计时，按模拟时钟验收 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-PTZ-011 Mock 契约核对省略轴继续移动，单轴超时独立停止，显式零停止，运动中保存预置点被拒。可选专项观察为省略轴保留运动，显式零停止，移动中写预置失败，超时自动停 |
+| ONVIF-PTZ-012 双协议共享姿态及预置点 | 设备 · 3 | 已实现且已验证 · PtzPort、SharedControls、CameraHead | 设备云台及持久化 · GB 端使用已解析命令对象 | Onvif-Proxy 0.1.4 / 双协议适配器 | TC-ONVIF-PTZ-012 Mock 契约核对模拟国标解码后的移动命令由 SOAP 读回并停止，重建机头后保留数字预置点和令牌映射。可选专项观察为国标移动后 SOAP 读回同一位置，切换协议停住，重启后预置点仍存在 |
 
 ## T-GB-EVENT
 
@@ -413,7 +413,7 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 | GB-EVENT-007 对话内事件 | 设备 · 3 | 已实现且已验证 · GbEvents.send、GbEngine.notify | 事件适配 · 模拟订阅者、事件分发与定时器 | sendCatalogChangeNotify 用 MESSAGE / Sip-Proxy | TC-GB-EVENT-007 Mock 契约核对NOTIFY 保留对话双标签与 Event 标识，事务重放去重，错标签拒绝，对端 481 释放订阅。可选专项观察为对端实际收到 NOTIFY，误路由拒绝，重发不重复消费 |
 | GB-EVENT-008 主动报警 | 设备 · 3 | 已实现且已验证 · GbEvents.alarm、GbEvents.acknowledge | 报警状态 · 模拟订阅者、事件分发与定时器 | DeviceAlarmNotify / 独立 SIP 上级 | TC-GB-EVENT-008 Mock 契约核对主动告警按事件去重，核对级别、方式和采集时刻，业务回执与未确认分别计数。可选专项观察为独立上级核同一事件的重传关联、级别与时间，设备不重复生成事件 |
 | GB-EVENT-009 报警恢复 | 设备 · 3 | 已实现且已验证 · GbEvents.changed、VirtualDevice.Boot.change | 事件引擎 · 模拟订阅者、事件分发与定时器 | SDK 只处理报文 / 设备告警开关 | TC-GB-EVENT-009 Mock 契约核对视频丢失解除不虚构恢复报警，锁存期间抑制再报，复位后可再次触发。可选专项观察为按类型恢复，设备报警锁存等待复位 |
-| GB-EVENT-010 历史报警查询 | 设备 · 3 | 已实现且已验证 · AlarmHistoryXml、AlarmHistoryRequests、GbAlarmHistory | 报警索引 · 仅双方约定 sip-proxy-1，每绑定每代最近 256 条。旧 Query Alarm 和网关不切换 | Sip-Proxy #82 可选扩展 / Sip-Proxy AlarmHistory 双端约定 | TC-GB-EVENT-010 Mock 契约核对验证告警历史的时间窗、方式过滤、分页、绑定隔离、越界及 256 条保留上限。可选专项观察为取得契约后按时间及方式核对集合 |
+| GB-EVENT-010 历史报警查询 | 设备 · 3 | 已实现且已验证 · AlarmHistoryXml、AlarmHistoryRequests、GbAlarmHistory | 报警索引 · 仅双方约定 sip-proxy-1，每绑定每代最近 256 条。旧 Query Alarm 和网关不切换 | Sip-Proxy 1.8.11 可选方言 / Sip-Proxy AlarmHistory 双端约定 | TC-GB-EVENT-010 Mock 契约核对验证告警历史的时间窗、方式过滤、分页、绑定隔离、越界及 256 条保留上限。可选专项观察为取得契约后按时间及方式核对集合 |
 | GB-EVENT-011 精准位置变化 | 设备 · 3 | 已实现且已验证 · GbEvents.reportPosition | 订阅管理 · 模拟订阅者、事件分发与定时器 | SubscribePtzPositionQueryMessageHandler / 云台状态 | TC-GB-EVENT-011 Mock 契约核对精准位置订阅报告运动增量，静止去重，到期后继续移动不再通知。可选专项观察为订阅中位置可见，到期不再发送 |
 
 ## T-ONVIF-EVENT
@@ -431,10 +431,10 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 | ONVIF-EVENT-003 续订 | 设备 · 3 | 已实现且已验证 · SDK OnvifEvents.renew | 订阅租约 · 扩展 SDK 拉取订阅和模拟属性源 | EventClient.renew / 独立 SOAP 客户端 | TC-ONVIF-EVENT-003 Mock 契约核对同一订阅续期后终止时间推进，原地址仍可用。可选专项观察为同一订阅续期后 TerminationTime 推进，地址保持可用 |
 | ONVIF-EVENT-004 主动退订 | 设备 · 3 | 已实现且已验证 · SDK OnvifEvents.unsubscribe | 订阅租约 · 扩展 SDK 拉取订阅和模拟属性源 | EventClient.unsubscribe / 独立 SOAP 客户端 | TC-ONVIF-EVENT-004 Mock 契约核对退订释放订阅并使旧地址返回 Fault。可选专项观察为退订后原地址拉取被拒，订阅回收 |
 | ONVIF-EVENT-005 自然过期与重新订阅 | 设备 · 3 | 已实现且已验证 · SDK OnvifEvents.active | 订阅租约 · 扩展 SDK 拉取订阅和模拟属性源 | SDK 有到期清理逻辑 / 独立 SOAP 客户端 | TC-ONVIF-EVENT-005 Mock 契约核对订阅自然到期中断长等待，旧地址失效，新建订阅可独立拉取。可选专项观察为不续订至过期，原地址不可用，新建地址可拉取，旧等待者退出 |
-| ONVIF-EVENT-006 事件主题查询与过滤 | 设备 · 3 | 已实现且已验证 · EventFilter、OnvifEvents | 事件主题表 · ConcreteSet 和来源相等过滤子集 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-EVENT-006 Mock 契约核对四个公布主题支持按源及并集订阅，排除不匹配事件，非法过滤器不占名额。可选专项观察为公布主题能被订阅，只收匹配来源，未知主题不建立订阅 |
-| ONVIF-EVENT-007 订阅状态同步 | 设备 · 3 | 已实现且已验证 · EventSource、SharedControls | 属性快照 · 以设备当前属性快照为准 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy | TC-ONVIF-EVENT-007 Mock 契约核对运动激活与恢复后分别同步，收到真实属性值为真及假的 Initialized 消息。可选专项观察为运动进行中同步返回 Initialized=true，结束后重同步为 false |
-| ONVIF-EVENT-008 动态告警和跨协议关联 | 设备 · 3 | 已实现且已验证 · SharedControls、GbEvents、EventClient | 事件总线适配器 · 检查模拟来源和 UTC，不接平台 | Onvif-Proxy #8 扩展构建 / Onvif-Proxy 与国标适配器 | TC-ONVIF-EVENT-008 Mock 契约核对D7 激活与恢复共享告警标识，领域来源、UTC 与序号匹配，重复动作及 D8 无额外消息。可选专项观察为只触发 D7 并恢复，独立客户端按序拉取，两协议核对源和 UTC，D8 不串 |
-| ONVIF-EVENT-009 拉取背压与订阅隔离 | 设备 · 3 | 已实现且已验证 · OnvifEvents、ExtendedStartup.contribute | 事件队列与计量 · 每批上限 16，溢出后可请求重新同步 | Onvif-Proxy #8 扩展构建 / 独立并发消费者 | TC-ONVIF-EVENT-009 Mock 契约核对上限 17 时分 16 和 2 条有序返回，溢出可观测并可同步，取消长拉取不阻塞其他订阅。可选专项观察为请求大于可提供条数时按规范分批返回，取消一端不阻塞其他操作 |
+| ONVIF-EVENT-006 事件主题查询与过滤 | 设备 · 3 | 已实现且已验证 · EventFilter、OnvifEvents | 事件主题表 · ConcreteSet 和来源相等过滤子集 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-EVENT-006 Mock 契约核对四个公布主题支持按源及并集订阅，排除不匹配事件，非法过滤器不占名额。可选专项观察为公布主题能被订阅，只收匹配来源，未知主题不建立订阅 |
+| ONVIF-EVENT-007 订阅状态同步 | 设备 · 3 | 已实现且已验证 · EventSource、SharedControls | 属性快照 · 以设备当前属性快照为准 | Onvif-Proxy 0.1.4 / Onvif-Proxy | TC-ONVIF-EVENT-007 Mock 契约核对运动激活与恢复后分别同步，收到真实属性值为真及假的 Initialized 消息。可选专项观察为运动进行中同步返回 Initialized=true，结束后重同步为 false |
+| ONVIF-EVENT-008 动态告警和跨协议关联 | 设备 · 3 | 已实现且已验证 · SharedControls、GbEvents、EventClient | 事件总线适配器 · 检查模拟来源和 UTC，不接平台 | Onvif-Proxy 0.1.4 / Onvif-Proxy 与国标适配器 | TC-ONVIF-EVENT-008 Mock 契约核对D7 激活与恢复共享告警标识，领域来源、UTC 与序号匹配，重复动作及 D8 无额外消息。可选专项观察为只触发 D7 并恢复，独立客户端按序拉取，两协议核对源和 UTC，D8 不串 |
+| ONVIF-EVENT-009 拉取背压与订阅隔离 | 设备 · 3 | 已实现且已验证 · OnvifEvents、ExtendedStartup.contribute | 事件队列与计量 · 每批上限 16，溢出后可请求重新同步 | Onvif-Proxy 0.1.4 / 独立并发消费者 | TC-ONVIF-EVENT-009 Mock 契约核对上限 17 时分 16 和 2 条有序返回，溢出可观测并可同步，取消长拉取不阻塞其他订阅。可选专项观察为请求大于可提供条数时按规范分批返回，取消一端不阻塞其他操作 |
 
 ## T-GB-GPS
 
@@ -506,7 +506,7 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 
 | 范围 | 归属 · 阶段 | 状态与实现 | 负责模块与改动 | 依赖或复用点 | 独立验收 |
 | --- | --- | --- | --- | --- | --- |
-| CORE-LOAD-001 批量信令 | 设备 · 4 | 已实现且已验证 · Coordinator、DeviceManager.bulk、GbBinding | Coordinator · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | 1.8.10 / 独立上级 | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
+| CORE-LOAD-001 批量信令 | 设备 · 4 | 已实现且已验证 · Coordinator、DeviceManager.bulk、GbBinding | Coordinator · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | 1.8.11 / 独立上级 | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
 | CORE-LOAD-002 原生 TCP | 测试 · 4 | 已实现但未验证 · loadtest/native-sip | NativeRuns · 本轮不发压，不计设备能力 | 专用制品 / Linux | TC-CORE-LOAD-002 单列制品、档位、连接、心跳与零残留 |
 | CORE-LOAD-003 混跑与媒体 | 设备 · 4 | 已实现且已验证 · DeviceManager.bulk、DeviceMedia、Metrics | 批量设备与媒体 · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | PR4 等 / 专用测试机 | TC-CORE-LOAD-003 Mock 契约核对六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收。可选专项观察为选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收 |
 

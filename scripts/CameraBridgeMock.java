@@ -45,6 +45,16 @@ public final class CameraBridgeMock {
         config.setProperty("onvif.local.shared","true");
         config.setProperty("onvif.local.channel","C2");
         OnvifBinding.validate(config,"local");
+        check(OnvifBinding.extension() instanceof ExtendedStartup);
+        check(OnvifBinding.paired() instanceof PairedStartup);
+        var defaults=OnvifOptions.read(new Properties(),"local");
+        check(!defaults.extended && !defaults.shared && defaults.namespace==null);
+        var options=OnvifOptions.read(config,"local");
+        check(options.extended && options.shared && "default".equals(options.namespace));
+        config.remove("onvif.local.extended");
+        config.setProperty("onvif.local.namespace","lab");
+        options=OnvifOptions.read(config,"local");
+        check(!options.extended && options.shared && "lab".equals(options.namespace));
         var state=obj();
         var channels=state.putArray("channels");
         var uuid=ExtendedStartup.identity("lab","D7");

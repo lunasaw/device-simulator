@@ -1,6 +1,6 @@
 # Device Simulator 设备端方案
 
-当前进度见[204 条设备能力全量 Mock 验收](acceptance/full-204.md)和[扩展候选配置](roadmap/extended-build.md)。下方原始设计、默认构建和历史验收结果保留作对照。
+当前进度见[204 条设备能力全量 Mock 验收](acceptance/full-204.md)和[发布版 SDK 配置](roadmap/extended-build.md)。下方原始设计、默认构建和历史验收结果保留作对照。
 
 [当前候选使用说明](../README.md) · [部署选项与运行模型](architecture/runtime.md) · [默认包历史接口报告](acceptance/device-report.md) · [Apifox 步骤追溯](acceptance/apifox-trace.md)。原有调查以 771a18f 为基线，以下设计与验收要求保留。
 
@@ -32,7 +32,7 @@
 | --- | --- |
 | [根 README](../README.md) | 当前打包与既有控制台入口。早期大档描述须结合 SDK 限制阅读 |
 | [早期构建候选](README-candidate.md) · [云机记录](acceptance/cloud.md) | 早期阶段与 20,000 信令试验，不作当前主干能力结论 |
-| [ONVIF 早期引擎](onvif-engine.md) · [PR4 配对](onvif-paired-pr4.md) | 默认 0.1.2 与 b204db9 分开；早期未验 PTZ/事件的范围见基线 B4 补测 |
+| [ONVIF 早期引擎](onvif-engine.md) · [PR4 配对](onvif-paired-pr4.md) | 共享监听现随 0.1.4 提供。早期记录见基线 B4 补测 |
 | [Voglander 接入前说明](voglander-single-device-acceptance.md) | #7 实施前，后续 #8 和 #11 已改变直播兼容行为 |
 | [压力机原案](superpowers/specs/2026-12-08-sip-load-machine-design.md) · [复审](superpowers/specs/2026-12-08-sip-load-machine-review.md) | 2026-12-08 规模假设和交付目标，非验收报告 |
 | [早期计划](superpowers/plans/2026-12-08-pressure-machine.md) · [原生控制台计划](superpowers/plans/2026-12-08-native-pressure-console.md) | 旧实现顺序、非默认档和未完成事项，只作变更历史 |

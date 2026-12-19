@@ -1,5 +1,7 @@
 # 新入口的国标适配记录
 
+> 本文保留历史版本的接口与差异记录。当前 SDK、构建和运行开关见[发布版说明](extended-build.md)。
+
 扩展候选与锁定版本分开维护。最新 [逐项复核](../acceptance/remaining-33.md)、[构建与配置](extended-build.md)、[Onvif-Proxy 开发提示词](onvif-handoff.md)和 [Sip-Proxy 开发提示词](sip-handoff.md)已更新。下文保留此前记录。
 
 基线为 `771a18f724f90403186984019ae6fd2735aa6fe1`。本轮保留 SingleGbMain 的旧参数、SingleGbSession、LabLiveDispatcher 和批量 UDP 入口。新配置入口通过 [GbBinding](../../src/main/java/io/github/lunasaw/devicesimulator/gb/GbBinding.java) 持有一次开机的 DevicePort。以下记录代码可达范围，逐项状态、用例编号和遗留条件以[国标矩阵](../capabilities/gb28181-matrix.md)为准。共 98 条设备项。JDK 17 编译完成。本轮没有执行独立 SIP、RTP、解码、RTSP、容量或平台实验。接口级读数仅证明候选设备返回的状态。

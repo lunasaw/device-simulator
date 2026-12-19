@@ -1,5 +1,7 @@
 # ONVIF 接入和 HTTP 自测记录
 
+> 本文保留历史版本的接口与差异记录。当前 SDK、构建和运行开关见[发布版说明](extended-build.md)。
+
 扩展候选与锁定版本分开维护。最新 [逐项复核](../acceptance/remaining-33.md)、[构建与配置](extended-build.md)、[Onvif-Proxy 开发提示词](onvif-handoff.md)和 [Sip-Proxy 开发提示词](sip-handoff.md)已更新。下文保留此前记录。
 
 基线为 `771a18f724f90403186984019ae6fd2735aa6fe1`。此页记录新增控制入口和 SDK 接线。具体编号、归属和状态由[维护源](../capabilities/capabilities.yaml)生成到[矩阵](../capabilities/onvif-matrix.md)。本轮未独立验收发现报文、RTSP、解码、平台或容量。
@@ -10,7 +12,7 @@
 | --- | --- | --- |
 | 默认 | [OnvifBinding](../../src/main/java/io/github/lunasaw/devicesimulator/onvif/OnvifBinding.java)、[OnvifOptions](../../src/main/java/io/github/lunasaw/devicesimulator/onvif/OnvifOptions.java) 和 0.1.2 实包 | 服务端 SHA-256 `df7ca14226c71e1f47d6b5e86a950cdf86228f053800d426cf125e1a3b47bad1`，客户端 `5be2f2739976f819bdcb735938c54dad01890088849b6ec375eab790ddaf7fa0` |
 | 源码比对 | [0.1.2](https://github.com/lunasaw/Onvif-Proxy/tree/30d10fd30fdb8b3d0b3cb0577e1dececbb6dd2ec) 与 [0.1.3](https://github.com/lunasaw/Onvif-Proxy/tree/60ed21cdf3449266626c40930aebf33888da3172) | 两棵树差异为客户端 DeviceReplaySession。升级到 0.1.3 不会增加设备回调 |
-| 可选配对 | [PairedStartup](../../src/paired/java/io/github/lunasaw/devicesimulator/onvif/PairedStartup.java) 与 [b204db9](https://github.com/lunasaw/Onvif-Proxy/tree/b204db920407cbc37d19b6e90b53a1bb442e4821) | 本机只读提取并单独编译，服务端 SHA-256 `b57556bd20b95003672738117034d0b74c37da0d80803ec06dfeba741aee48dd`，客户端 `052940c0796b31132bf4f39c00ccdc6782590400d8127367edb4b49c270feb16`。只在独立构建中启用 Identity 和 Group |
+| 可选配对 | [PairedStartup](../../src/main/java/io/github/lunasaw/devicesimulator/onvif/PairedStartup.java) 与 [b204db9](https://github.com/lunasaw/Onvif-Proxy/tree/b204db920407cbc37d19b6e90b53a1bb442e4821) | 本机只读提取并单独编译，服务端 SHA-256 `b57556bd20b95003672738117034d0b74c37da0d80803ec06dfeba741aee48dd`，客户端 `052940c0796b31132bf4f39c00ccdc6782590400d8127367edb4b49c270feb16`。只在独立构建中启用 Identity 和 Group |
 
 按[历史提交表](historical-branch-review.md)固定读取 2841346 的无应答重试、c573163 的两路 URI 区分、9f8d16a 的有限区间与空洞验证、b15d7ee 的显式隔离链路约束。分别落实到绑定启动、主辅地址断言、单片查询和组播准入。历史媒体、组播、规模记录不计入本次结果。现有 OnvifEngine、PairedOnvifEngine 和批量基准继续走原入口。
 

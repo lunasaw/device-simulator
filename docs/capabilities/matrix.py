@@ -34,7 +34,7 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
-def check_archive(groups):
+def check_archive(groups, sdk):
     """Cross-check the published full-run evidence, never synthesize results from YAML."""
     devices = {c["id"]: c for g in groups for c in g["capabilities"] if c.get("track", "设备") == "设备"}
     evidence = DOC / "acceptance" / "contracts"
@@ -44,9 +44,16 @@ def check_archive(groups):
         raw = (evidence / f"full-{n}.tsv").read_bytes()
         require(summary[0] == f"Mock contract round {n}" and summary[-1] == "PASS", "回归轮次或状态错误")
         require(hashlib.sha256(raw).hexdigest() in summary, "归档明细摘要不匹配")
+        require(summary[4] == f"SDK sip={sdk['sip']} onvif={sdk['onvif']}", "验收 SDK 与依赖版本不一致")
+        require(re.fullmatch(r"Maven inputs sha256=[0-9a-f]{64}", summary[3]), "缺少构建输入摘要")
+        jars = [f"{a}-{sdk[k]}.jar" for k, names in (
+            ("sip", ["sip-common", "gb28181-common", "gb28181-client", "gb28181-server"]),
+            ("onvif", ["onvif-client", "onvif-server"])) for a in names]
+        require(all(re.fullmatch(r"[0-9a-f]{64} " + re.escape(name), row)
+                    for name, row in zip(jars, summary[6:12])) and len(summary[6:12]) == len(jars), "缺少 SDK 制品摘要")
         if first is not None:
-            require(first == (summary[2:6], raw), "两轮候选或契约结果不同")
-        first = (summary[2:6], raw)
+            require(first == (summary[2:13], raw), "两轮候选或契约结果不同")
+        first = (summary[2:13], raw)
         seen = set()
         for result in csv.DictReader(raw.decode("utf-8").splitlines(), delimiter="\t"):
             key = result["id"]
@@ -192,7 +199,7 @@ def main():
     opts = ap.parse_args()
     data = yaml.load((CAP/"capabilities.yaml").read_text(encoding="utf8"), Loader=Unique)
     check(data)
-    check_archive(data["groups"])
+    check_archive(data["groups"], data["sdk"])
     for path, blocks in render(data["groups"]):
         value = "\n\n".join(blocks)+"\n"
         if opts.write:

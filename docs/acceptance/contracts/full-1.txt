@@ -1,19 +1,24 @@
 Mock contract round 1
-Sat Dec 19 08:53:17 UTC 2026
-. 32cb3b56f1988bb663fd38b5046994d10bd193b7
-Onvif-Proxy cc0804912356c72dcef64c0ae94303e2ed763395
-Sip-Proxy f3e4d48faf0697040ffa494df6c54e1a10310131
-3cdbf4cc8c3d5d135e381df2f35f6c9e40cc05a43f0c17ce2dca6acc5812a1b1  target/extended/device-simulator.jar
+Sat Dec 19 10:08:35 UTC 2026
+device-simulator base=1c120c4ce84db34fa07dd3422404d0379e5c9c6e
+Maven inputs sha256=826f1dc0a8e408a7dc83942ebb7934c543b025b213c00f06c8bd605227acb8d9
+SDK sip=1.8.11 onvif=0.1.4
+4a3b2947a4adb69714cfceb798b28f0218dd1f7dd2c88a6f673c953627088e34 device-simulator-0.1.0-SNAPSHOT.jar
+d8d392da9ae9378b5a1267d450f78cbb03d66a3f2783dbf5d44e779b80ce2239 sip-common-1.8.11.jar
+639f7952fed2142de87f8543223264e2d5265627afabe52b566b86d72dee0d1c gb28181-common-1.8.11.jar
+4629b77b9e56e70b38f86389bb093ffbb42fe6ca7fd0f7d71d84ba15271d3bfd gb28181-client-1.8.11.jar
+3dffbfbfdc648aab903c9aa96bae261b3393c99da1f41dd64a665e7cb1493abc gb28181-server-1.8.11.jar
+1fcacdb9274c3fdbe810ba8fa70685f1ae00ab98d71b98db14ea74c1db8c4827 onvif-client-0.1.4.jar
+01f2063b74a8eb7c56e8f9abae481246d20c717d181b2ceaf1272668d9bde891 onvif-server-0.1.4.jar
 Apifox Mock endpoints=15 rules=29 skipped=0 sha256=7cfb1a43def1cfd647eb8dd9c6edcbe5026c397651f11e6dfb2563d5ba9b22fb
 CameraContract checks=770 mockColdBoots=64 skipped=0
 {"mock":true,"cases":["motion","properties","backpressure","leases"],"failed":0,"skipped":0}
 RecordingProvider Mock SOAP contracts passed=36 skipped=0
-CameraBridgeMock checks=11 skipped=0
+CameraBridgeMock checks=16 skipped=0
 {"mock":true,"cases":["profiles","sharedMotion","mapping","alarms"],"failed":0,"skipped":0}
 Replay window Mock contracts passed=37 skipped=0
-PASS GB-EVENT-010 baseline without candidate SDK
 Sip-Proxy Mock suites=4 tests=9 failures=0 errors=0 skipped=0
 Device Mock CORE=14 GB=98 ONVIF=64 MEDIA=28 passed=204 failed=0 skipped=0 duplicates=0
 2328fbcdc9df6a15181f0529704341f127222f4ef7464271a6bee090785b4ffd
-Sat Dec 19 08:53:39 UTC 2026
+Sat Dec 19 10:08:48 UTC 2026
 PASS

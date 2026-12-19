@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-/** Explicitly selected b204db9 adapter. Last camera closes its shared transport. */
+/** Namespace-only SDK adapter. Last camera closes its shared transport. */
 public final class PairedStartup implements OnvifBinding.PairedFactory {
     private record Key(String namespace, int httpPort) {}
     private static final class Shared {

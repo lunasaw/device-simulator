@@ -16,7 +16,6 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Properties;
-import java.util.ServiceLoader;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -38,7 +37,7 @@ public final class OnvifBinding implements Binding {
     private Listener listener;
     private FileChannel archiveLease;
 
-    /** Loaded only from the pinned paired build and only with an explicit namespace. */
+    /** Shared listener selected by an explicit namespace. */
     public interface PairedFactory {
         Listener start(OnvifServer.Config config, String namespace, String deviceId, String serial,
                        boolean shared, int httpPort, Consumer<String> events) throws IOException;
@@ -53,8 +52,7 @@ public final class OnvifBinding implements Binding {
     }
 
     static ExtendedFactory extension() {
-        return ServiceLoader.load(ExtendedFactory.class).findFirst()
-            .orElseThrow(() -> new IllegalArgumentException("ONVIF extended requires the extended SDK build"));
+        return new ExtendedStartup();
     }
 
     @Override public void changed(String kind, String channelId) {
@@ -73,8 +71,7 @@ public final class OnvifBinding implements Binding {
     }
 
     static PairedFactory paired() {
-        return ServiceLoader.load(PairedFactory.class).findFirst()
-            .orElseThrow(() -> new IllegalArgumentException("ONVIF namespace requires the paired SDK build"));
+        return new PairedStartup();
     }
 
     public static void validate(Properties config, String target) {
