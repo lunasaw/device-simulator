@@ -1,6 +1,6 @@
 # device-simulator
 
-[扩展候选构建与配置](docs/roadmap/extended-build.md) · [204 条设备能力全量 Mock 验收](docs/acceptance/full-204.md)。默认打包仍使用已发布的 SDK。
+默认 Maven 构建使用 Sip-Proxy 1.8.11 和 Onvif-Proxy 0.1.4。运行 `scripts/mock-contracts.sh` 即可连续执行两轮 204 条设备契约，不需要上游工作树。参阅[构建和协议开关](docs/roadmap/extended-build.md)及[验收报告](docs/acceptance/full-204.md)。
 
 ## 独立运行 IPC 和 NVR
 

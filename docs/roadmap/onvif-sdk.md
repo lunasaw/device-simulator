@@ -1,5 +1,7 @@
 # Onvif-Proxy 的版本证据和扩展边界
 
+> 本文保留历史版本的接口与差异记录。当前 SDK、构建和运行开关见[发布版说明](extended-build.md)。
+
 按[四阶段计划](implementation-phases.md)依次推进身份和服务、媒体与回放、控制与事件、规模验证。依赖清单见 [模拟器 POM](../../pom.xml)，线级行为见 [ONVIF 专项](../protocols/onvif/README.md)。以下建议未批准。所有外部仓库仅作源码比对。
 
 ## 版本来源
@@ -15,7 +17,7 @@
 
 1. `OnvifClient.call` 负责 SOAP 传输，`Xml` 读取 XML。SDK 服务端 `OnvifServer.handle` 解析请求并分派，`OnvifWire` 封装 XML 及 Fault。服务端传给 `Consumer<String>` 的操作摘要适合计数，当前引擎传空回调。它不传递可控设备物理状态，不能用于向 SDK 注入事件。保留 SDK 做协议解析和序列化，领域状态由模拟器持有。
 2. `OnvifEngineTest` → `OnvifEngineCheck` 的两台回环实测有 UDP、SOAP、主辅 URI、停启隔离，未解码 RTSP。另在主干同提交 `771a18f` 使用独立客户端临时运行上游 `scripts/ControlCheck.java` 的无认证适配，验证位移、预置和 motion PullPoint。矩阵的“控制补测”指这一记录。复验时在临时夹具创建默认引擎，以其已启动 `endpoint(id).soap()` 作为测试输入，认证对象置空。不得将此作为仓内现成测试命令。
-3. 上游另有 `scripts/ReplayCheck.java`、`RecordingSearchCheck.java`、`RecordingJobCheck.java` 及 `scripts/smoke.py`、`control-smoke.py`。用作接口语义和负例参考，不等同当前项目验收。配对检查见 [PairedOnvifEngineCheck](../../src/paired-test/java/io/github/lunasaw/devicesimulator/onvif/PairedOnvifEngineCheck.java)。
+3. 上游另有 `scripts/ReplayCheck.java`、`RecordingSearchCheck.java`、`RecordingJobCheck.java` 及 `scripts/smoke.py`、`control-smoke.py`。用作接口语义和负例参考，不等同当前项目验收。配对检查见 [PairedOnvifEngineCheck](../../src/test/java/io/github/lunasaw/devicesimulator/onvif/PairedOnvifEngineCheck.java)。
 4. `OnvifScaleCheck` 在上述主干、macOS、JDK 17 曾两次启动失败，另一次单独运行 32 台，完成 960 次轮询，观测 379 个活动 Java 线程，退出后相关监听工作线程清空。前两次与 Maven 集成测试并行，原因未确定。先补分段耗时和失败码，分别记录 UDP 首个响应、EPR 匹配、SOAP 响应、队列、FD、调度延迟和 JVM 暂停。对照冷启动和预热、不同并发及单独运行，保留首轮失败，禁止通过扩大超时事后抹去样本。默认每相机一个 HTTP 服务、UDP 监听和 8 工作线程的池，非全部立即创建。默认容量 16，构造上限 32，探测并发上限 4。
 
 ## 拟议接口和交接次序

@@ -14,7 +14,7 @@
 
 ## 工程规范
 
-[设计入口](docs/README.md)、[能力唯一源](docs/capabilities/capabilities.yaml)和[平台操作映射](docs/capabilities/voglander-mapping.md)供核实版本、能力和消费者。源码在 src/main/java，页面在 src/main/resources，测试在 src/test/java，可选配对在 src/paired 与 src/paired-test，脚本在 scripts，独立基准在 loadtest。
+[设计入口](docs/README.md)、[能力唯一源](docs/capabilities/capabilities.yaml)和[平台操作映射](docs/capabilities/voglander-mapping.md)供核实版本、能力和消费者。源码在 src/main/java，页面在 src/main/resources，测试在 src/test/java，共享监听及 ONVIF 适配器随默认 Maven 构建交付，脚本在 scripts，独立基准在 loadtest。
 
 1. 从现有 Java 17 入口演进，保留单机、批量与配对边界。协议依据明确到版本、方向与实包。先核锁定 SDK 的设备端能力，缺失时给上游最小复现与兼容建议，不在仓内复制协议栈。
 2. 逻辑设备、协议身份和通道分别寻址。同一物理状态单写，旧代回调只释放自身。共享只读素材，会话独占游标、SSRC 和端口。默认回环与合成数据，目标按部署授权，不接受报文任意改写。

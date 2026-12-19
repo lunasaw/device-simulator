@@ -1,6 +1,6 @@
 # 多片设备录像与回放
 
-扩展候选通过 `OnvifServer.Extensions.recordings` 注入 [SharedRecordings](../../src/extended/java/io/github/lunasaw/devicesimulator/onvif/SharedRecordings.java)。默认构建继续使用锁定 SDK。扩展候选需要包含 `RecordingProvider` 的 Onvif-Proxy 源码。构建见 [build-extended.sh](../../scripts/build-extended.sh)。
+默认构建通过 `OnvifServer.Extensions.recordings` 注入 [SharedRecordings](../../src/main/java/io/github/lunasaw/devicesimulator/onvif/SharedRecordings.java)，使用 Onvif-Proxy 0.1.4 的 RecordingProvider。见[配置手册](extended-build.md)。
 
 ## 启用条件与数据边界
 

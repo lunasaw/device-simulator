@@ -82,9 +82,11 @@
 | ONVIF-EVENT-008 动态告警和跨协议关联 | 依赖上游扩展 | 模拟器 + ONVIF | SharedControls、GbEvents、EventClient | SharedControlsContract / SharedControlsMock · 通知含来源、UTC 和事件标识，恢复可关联且设备隔离 | 检查模拟来源和 UTC，不接平台 |
 | ONVIF-EVENT-009 拉取背压与订阅隔离 | 部分实现 | 模拟器 + ONVIF | OnvifEvents、ExtendedStartup.contribute | SharedControlsContract / SharedControlsMock · 请求 17 条分批返回，拥塞计数、退订及等待者隔离 | 每批上限 16，溢出后可请求重新同步 |
 
-## 重跑方法
+## 当时的复跑方法（历史）
 
-需要 JDK 17、Maven、Python 3、jsonschema 和已缓存的构建依赖。使用上述提交的两个工作树。以下命令以模拟器根目录为起点，编译默认包和扩展包，再运行两轮，旧日志在 `target/ds-33/round-*`，当前脚本扩展为全量并写入 `target/ds-204/round-*`。本次 Maven 的中央仓库镜像通过单独的 settings 文件指定，未改用户全局设置。已有相同缓存的环境可省略最后两个参数。
+当前版本直接运行 `scripts/mock-contracts.sh`，无需 SDK 工作树。下面保留旧候选命令，仅适用于对应历史提交。
+
+需要 JDK 17、Maven、Python 3、jsonschema 和已缓存的构建依赖。使用上述提交的两个工作树。以下命令以模拟器根目录为起点，编译默认包和扩展包，再运行两轮，历史日志在 `target/ds-33/round-*`。本次 Maven 的中央仓库镜像通过单独的 settings 文件指定，未改用户全局设置。已有相同缓存的环境可省略最后两个参数。
 
 ```bash
 onvif=../.worktrees/ds-upstream-33/Onvif-Proxy

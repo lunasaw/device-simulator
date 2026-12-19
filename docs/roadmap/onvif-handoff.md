@@ -1,6 +1,6 @@
 # Onvif-Proxy 开发提示词
 
-以下内容可直接交给 Onvif-Proxy 的 Codex 会话。已有候选时从该候选继续，避免与正在评审的分支重复开发。
+[Onvif-Proxy #8](https://github.com/lunasaw/Onvif-Proxy/pull/8) 已合入 master。当前使用 0.1.4 的[默认 Maven 构建](extended-build.md)，下文保留原开发提示词。
 
 > 在 ../Onvif-Proxy 核对父级工作区和仓库规范、工作树状态、dev 基线及开放 PR。使用单独的工作树。基线为 43520abedf5d00b52124468ab7dce5f80100a729，候选分支为 codex/device-simulator-capabilities。先比对该分支与 dev。候选已存在时直接复核和补缺，保留 PR #4 的设备身份与共享监听 API 兼容性，避免重复移植。不得覆盖他人工作、修改模拟器或 Sip-Proxy、切换默认发布版、合并、发布、部署或改 CI。在已有开发授权内更新本分支与指向 dev 的草稿 PR。
 >

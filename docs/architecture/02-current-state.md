@@ -38,7 +38,7 @@
 | gb/media/LabLiveNegotiation、RtpReceiverPolicy | 只接受指定 IPv4 回环、单 video、Play、UDP、PS；兼容模式接受有界动态端口及多格式 | 先按对端选兼容策略，再预留传输。策略外拒绝 |
 | gb/media/LocalPsFixtureProvider | FFmpeg 20 秒 H.264、160×90、10fps、静音，VOB pack 2048，载荷最多 1200，单租约，MP4 本地预览 | 保留基线实现，引入只读素材及独立时钟游标 |
 | onvif/OnvifEngine | 两路显式回环 URI，默认 16，构造上限 32，四个并发探测，单播 500ms。每台 SDK Server 独立，重启身份变化 | 稳定标识与命令状态桥，按设备发布实际可用服务 |
-| [PairedOnvifEngine](../../src/paired/java/io/github/lunasaw/devicesimulator/onvif/PairedOnvifEngine.java) | b204db9 专用 group、namespace 身份与 250ms 探测，仍限制 32 | 对照 [配对测试](../../src/paired-test/java/io/github/lunasaw/devicesimulator/onvif)，先完成上游兼容与制品验收 |
+| [PairedOnvifEngine](../../src/main/java/io/github/lunasaw/devicesimulator/onvif/PairedOnvifEngine.java) | b204db9 专用 group、namespace 身份与 250ms 探测，仍限制 32 | 对照 [配对测试](../../src/test/java/io/github/lunasaw/devicesimulator/onvif)，先完成上游兼容与制品验收 |
 | web/Main、ConsoleServer | DS_GB_LAB_PORT 选择 UDP，无媒体；两个 DS_ONVIF_RTSP_* 同时存在才构造 ONVIF。配置文件优先于 DS_SINGLE_DEMO | 保留原挂载与互斥，两个入口调用同一设备操作，展示共用指标 |
 | web/NativeRuns | 固定档、独立子进程与报告白名单，状态与普通任务互斥 | 共享预算和报告元数据，隔离 runner 与被测 JVM |
 | peer/SipLabPeer、LabSessions | 独立注册、保活及清理观察者 | 验证结果不能由发压侧自己补齐 |

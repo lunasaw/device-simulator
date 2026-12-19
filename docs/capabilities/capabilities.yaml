@@ -1,7 +1,7 @@
 baseline: 771a18f724f90403186984019ae6fd2735aa6fe1
 sdk:
-  sip: 1.8.10
-  onvif: 0.1.2
+  sip: 1.8.11
+  onvif: 0.1.4
 groups:
 - protocol: CORE
   category: BASE
@@ -77,7 +77,7 @@ groups:
     version: 内部
     business: 双协议设备
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "VirtualDevice.Boot、SharedControls、SharedCamera"
     evidence: "两轮 Mock · CoreContracts · TC-CORE-DOMAIN-003"
     gap: "用 Mock DevicePort 模拟代际切换"
@@ -211,7 +211,7 @@ groups:
     version: 本仓设计
     business: 人工与脚本控制
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifBinding.snapshot、ExtendedStartup、DeviceMedia"
     evidence: "两轮 Mock · CoreContracts · TC-CORE-API-008"
     gap: "双协议事件、云台、录制及音频方向使用内存适配器"
@@ -641,7 +641,7 @@ groups:
     version: Core 7、8
     business: 受信登记及重启重识别
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #4 服务端路径复用于 #8"
+    sdk: "Onvif-Proxy 0.1.4 共享监听"
     implementation: "ExtendedStartup.identity、OnvifServer.Identity"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-003"
     gap: "部署需固定 namespace 和 deviceId"
@@ -656,7 +656,7 @@ groups:
     version: Core 7
     business: 发现结果筛选，平台具体过滤待确认
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "DiscoveryMetadata、ExtendedStartup.scopes"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-004"
     gap: "最多 16 个配置范围，名称过长不附加名称范围"
@@ -671,7 +671,7 @@ groups:
     version: Core 7
     business: 发现变化，现平台监听待确认
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "DiscoveryMetadata.notice、OnvifServer.announce"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-005"
     gap: "需隔离组播和显式 announce，异常终止无 Bye"
@@ -686,7 +686,7 @@ groups:
     version: Core 7
     business: 地址重绑，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "Discovery.unicast、DiscoveryMetadata.reply"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-006"
     gap: "客户端仅向明确指定的单播地址请求"
@@ -716,7 +716,7 @@ groups:
     version: Core 认证
     business: 厂商设备兼容，平台适用性待确认
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "DigestAccess、DigestHeader、OnvifClient"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-008"
     gap: "显式 SHA-256、qop=auth，公开时钟保持原行为"
@@ -731,7 +731,7 @@ groups:
     version: PR4 扩展
     business: 多台设备同时登记
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #4 服务端路径复用于 #8"
+    sdk: "Onvif-Proxy 0.1.4 共享监听"
     implementation: "OnvifServerGroup、ExtendedStartup.release"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-009"
     gap: "共享 HTTP 仅回环，UDP 独立，使用内存传输替身"
@@ -747,7 +747,7 @@ groups:
     version: Core 7、8
     business: 跨容器手动添加
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifServer.Extensions、localEndpoint"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-010"
     gap: "仅分离 HTTP origin，RTSP 另受设备源约束"
@@ -849,7 +849,7 @@ groups:
     version: Device ver10
     business: 设备参数，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "DeviceManagement、SharedCamera.network"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-006"
     gap: "单虚拟网卡，不读取宿主硬件地址"
@@ -864,7 +864,7 @@ groups:
     version: Device ver10
     business: 设备参数，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "NetworkService、VirtualDevice.Boot.change"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-007"
     gap: "RebootNeeded=false，不提供 DHCP 或宿主网络变更"
@@ -880,7 +880,7 @@ groups:
     version: Device ver10
     business: 设备维护，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "NetworkService、OnvifServer.handle、Boot.reboot"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-008"
     gap: "用内存状态模拟重绑和回调"
@@ -1900,7 +1900,7 @@ groups:
     version: Media1 ver10
     business: NVR 主辅路由
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "SharedCamera.profiles、OnvifMedia"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-004"
     gap: "主选通道保留 main、sub，其他使用通道前缀"
@@ -1915,7 +1915,7 @@ groups:
     version: Media1 ver10
     business: 编码参数，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifMedia.encoder、options"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-005"
     gap: "主辅分辨率和帧率固定"
@@ -1930,7 +1930,7 @@ groups:
     version: Media1 ver10
     business: 设备配置，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "SharedCamera.bitrate、DeviceMedia.settings、Video.Block"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-006"
     gap: "可写项为码率上限 64 至 2048 kbps"
@@ -1946,7 +1946,7 @@ groups:
     version: Media2 ver20
     business: 进阶视频，平台路径待确认
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifMedia.profile、GetProfiles"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-007"
     gap: "支持 All、VideoSource、VideoEncoder 和 PTZ"
@@ -1961,7 +1961,7 @@ groups:
     version: Media2 ver20
     business: H.265 兼容，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifMedia.dispatch、SharedCamera.stream"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-008"
     gap: "单播 RTSP 选流，未进行媒体解码"
@@ -1976,7 +1976,7 @@ groups:
     version: Media1 或 Media2
     business: 快照，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifMedia.snapshot、SharedCamera.jpeg"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-009"
     gap: "30 秒一次性授权，使用二进制替身"
@@ -1991,7 +1991,7 @@ groups:
     version: Imaging ver20
     business: 图像控制，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifMedia.image、SharedCamera.image"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-010"
     gap: "亮度、对比度、饱和度三个整数项"
@@ -2007,7 +2007,7 @@ groups:
     version: Imaging ver20
     business: 画面参数，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "SharedCamera.image、Video.Picture、Video.Block"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-011"
     gap: "取值 0 至 100，FFmpeg 画面联动未作视觉检测"
@@ -2126,7 +2126,7 @@ groups:
     version: Search ver10
     business: 设备录像查询结果
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifRecordingSearch、SharedRecordings"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-005"
     gap: "服务按源和录像过滤，UTC 相交由客户端计算"
@@ -2186,7 +2186,7 @@ groups:
     version: Streaming 6
     business: 设备录像播放与重定位
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifReplay、ReplayRequest、Stream"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-009"
     gap: "支持正向连续片段，使用模拟帧时钟"
@@ -2217,7 +2217,7 @@ groups:
     version: Recording ver10
     business: OnvifDeviceRecording.mode
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifRecordingJob、SharedRecordings、Archive"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-011"
     gap: "需鉴权，验证作业契约和索引，不写实片"
@@ -2233,7 +2233,7 @@ groups:
     version: Recording ver10 与 GB
     business: 国标与 ONVIF 交叉核验
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "RecordingProvider、DeviceMedia.continuous、Archive"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-012"
     gap: "启用 recordings，共用设备本地封片索引"
@@ -2825,7 +2825,7 @@ groups:
     version: PTZ ver20
     business: 厂商兼容和异常控制
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifPtz、CameraHead"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-011"
     gap: "独立计时，按模拟时钟验收"
@@ -2840,7 +2840,7 @@ groups:
     version: PTZ ver20 与 GB
     business: 同一设备多入口控制
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "PtzPort、SharedControls、CameraHead"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-012"
     gap: "GB 端使用已解析命令对象"
@@ -3002,7 +3002,7 @@ groups:
     version: "sip-proxy-1 可选方言"
     business: "双方显式接入的历史查询"
     status: "已实现且已验证"
-    sdk: "Sip-Proxy #82 可选扩展"
+    sdk: "Sip-Proxy 1.8.11 可选方言"
     implementation: "AlarmHistoryXml、AlarmHistoryRequests、GbAlarmHistory"
     evidence: "两轮 Mock · GbAlarmHistoryMock · TC-GB-EVENT-010"
     gap: "仅双方约定 sip-proxy-1，每绑定每代最近 256 条。旧 Query Alarm 和网关不切换"
@@ -3119,7 +3119,7 @@ groups:
     version: Events ver10
     business: 过滤订阅，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "EventFilter、OnvifEvents"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-006"
     gap: "ConcreteSet 和来源相等过滤子集"
@@ -3134,7 +3134,7 @@ groups:
     version: Events ver10
     business: 重连补状态，独立客户端
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "EventSource、SharedControls"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-007"
     gap: "以设备当前属性快照为准"
@@ -3149,7 +3149,7 @@ groups:
     version: Events ver10
     business: 运动、遮挡与故障恢复
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "SharedControls、GbEvents、EventClient"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-008"
     gap: "检查模拟来源和 UTC，不接平台"
@@ -3164,7 +3164,7 @@ groups:
     version: Core 9
     business: 并发订阅管理
     status: "已实现且已验证"
-    sdk: "Onvif-Proxy #8 扩展构建"
+    sdk: "Onvif-Proxy 0.1.4"
     implementation: "OnvifEvents、ExtendedStartup.contribute"
     evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-009"
     gap: "每批上限 16，溢出后可请求重新同步"
@@ -3481,7 +3481,7 @@ groups:
     version: 本仓
     business: 批量验收
     status: "已实现且已验证"
-    sdk: 1.8.10
+    sdk: 1.8.11
     implementation: "Coordinator、DeviceManager.bulk、GbBinding"
     evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-001"
     gap: "六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离"

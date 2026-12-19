@@ -1,35 +1,15 @@
-# Opt-in ONVIF shared-transport pair (unpublished upstream source)
+# ONVIF shared transport with the released SDK
 
-The regular simulator build stays on Maven Central `onvif-client:0.1.2` and
-`onvif-server:0.1.2`, with its original Main and lifecycle. This candidate pairs
-the simulator with exactly [Onvif-Proxy PR #4 at b204db9](https://github.com/lunasaw/Onvif-Proxy/tree/b204db920407cbc37d19b6e90b53a1bb442e4821).
-It is opt-in and not the stock Compose image. The paired entry point is
-`io.github.lunasaw.devicesimulator.web.PairedMain`; there is no runtime
-reflection, fallback to the released backend, or assumption that group symbols
-are available in 0.1.2.
-
-## Local build
-
-With Java 17 and Maven, prepare the unpublished dependencies in a private Maven
-repository. The script builds only source from the pinned Git tree (not changes
-in the supplied checkout), sorts class entries and fixes archive timestamps.
-The opt-in Maven profile sets a distinct candidate artifact version and includes
-paired source and tests only.
+The normal Maven build uses Onvif-Proxy 0.1.4. Shared transport and stable identity from [PR #4](https://github.com/lunasaw/Onvif-Proxy/pull/4) are available through [PR #8](https://github.com/lunasaw/Onvif-Proxy/pull/8). No local SDK build or Maven profile is needed. For the main simulator see the [runtime configuration](roadmap/extended-build.md). The separate coordinator entry point remains available.
 
 ```sh
-git clone https://github.com/lunasaw/Onvif-Proxy.git /tmp/onvif-proxy-pr4
-git -C /tmp/onvif-proxy-pr4 fetch origin refs/pull/4/head
-scripts/build-onvif-pr4-local.sh /tmp/onvif-proxy-pr4 "$PWD/.local-m2"
-mvn -Dmaven.repo.local="$PWD/.local-m2" -Ponvif-paired-pr4 clean verify dependency:copy-dependencies
+mvn -DskipTests package
 DS_ONVIF_NAMESPACE=my-stable-unique-lab \
 DS_ONVIF_PAIRED_CAP=2 \
 DS_ONVIF_RTSP_MAIN=rtsp://127.0.0.1:8554/main \
 DS_ONVIF_RTSP_SUB=rtsp://127.0.0.1:8554/sub \
-java -cp 'target/classes:target/dependency/*' io.github.lunasaw.devicesimulator.web.PairedMain
+java -cp 'target/classes:target/lib/*' io.github.lunasaw.devicesimulator.web.PairedMain
 ```
-
-For the default path, run `mvn clean verify` without the profile. Clean before
-switching build profiles so classes from the previous build do not remain.
 
 ## Behavior and acceptance scope
 
