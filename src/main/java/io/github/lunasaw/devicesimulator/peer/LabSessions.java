@@ -2,6 +2,7 @@ package io.github.lunasaw.devicesimulator.peer;
 
 import io.github.lunasaw.sip.common.entity.ToDevice;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -11,11 +12,27 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.function.LongSupplier;
 
 /** The peer's observations only; no simulator-side counters are consulted. */
 final class LabSessions {
+    private static final String STACK = "Sip-Proxy " + sipVersion();
+
+    private static String sipVersion() {
+        try (var input = ToDevice.class.getResourceAsStream("/META-INF/maven/io.github.lunasaw/sip-common/pom.properties")) {
+            if (input == null) return "unknown";
+            Properties sdk = new Properties();
+            sdk.load(input);
+            String version = sdk.getProperty("version", "").strip();
+            return version.isEmpty() ? "unknown" : version;
+        } catch (IOException | IllegalArgumentException | SecurityException e) {
+            // Missing or malformed build metadata must not prevent session tracking.
+            return "unknown";
+        }
+    }
+
     private record Session(String host, int port, String transport, long registerAt, long registerNanos,
                            boolean hasHeartbeat, long heartbeatAt) {
         boolean sameEndpoint(String ip, int sourcePort, String protocol) {
@@ -100,7 +117,7 @@ final class LabSessions {
         });
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("protocol", "GB28181");
-        result.put("stack", "Sip-Proxy 1.8.10");
+        result.put("stack", STACK);
         result.put("challenges", challenges);
         result.put("authFailures", authFailures);
         result.put("registerAccepted", registerAccepted);
