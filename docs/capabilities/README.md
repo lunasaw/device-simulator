@@ -1,6 +1,6 @@
 # 能力登记和追溯
 
-本项目验收以 Mock 契约为准。最新的[33 条扩展候选逐项报告](../acceptance/remaining-33.md)与[默认制品的历史回归](../acceptance/device-report.md)分别记账。未纳入本次复核的行沿用原状态。
+本项目验收以 Mock 契约为准。[204 条设备能力全量回归](../acceptance/full-204.md)两轮全部通过，包含此前待验的 139 条。另列 3 条测试工具和 4 条外部观察。[33 条逐项复核](../acceptance/remaining-33.md)与[默认制品回归](../acceptance/device-report.md)保留为历史记录。
 
 [capabilities.yaml](capabilities.yaml) 是唯一维护源。选择[国标](gb28181-matrix.md)、[ONVIF](onvif-matrix.md)、[媒体](media-matrix.md)或[公共能力](core-matrix.md)查看生成表。按平台反查从 [Voglander 业务映射](voglander-mapping.md) 的 V 编号和 T 键进入，跨协议同一业务不能把行数相加当覆盖率。
 
@@ -37,4 +37,4 @@ python3 docs/capabilities/matrix.py --write
 python3 docs/capabilities/matrix.py
 ```
 
-生成[设备状态清单](device-list.md)、四份矩阵和一份任务明细，默认只检查。脚本校验默认 POM 版本、协议分类、编号、任务依赖顺序、四阶段及行级归属、CLI 与 Web 用例覆盖、专项用例与国标和 ONVIF 平台映射中的任务键。若升级 SDK，保留旧版证据的适用范围，复核实现和状态后再更新基线。脚本不能核实协议包、视频或历史证据本身。禁止通过手改派生表提升状态。新证据应附环境、执行数和适用范围，历史基线另存。
+生成[设备状态清单](device-list.md)、四份矩阵和一份任务明细，默认只检查。脚本校验默认 POM 版本、协议分类、编号、任务依赖顺序、四阶段及行级归属、CLI 与 Web 用例覆盖、专项用例与国标和 ONVIF 平台映射中的任务键。若升级 SDK，保留旧版证据的适用范围，复核实现和状态后再更新基线。脚本同时比对两轮归档 TSV 的摘要、编号、TC、入口与验收断言。实际执行须使用验收报告的回归命令。禁止通过手改派生表提升状态。新证据应附环境、执行数和适用范围，历史基线另存。

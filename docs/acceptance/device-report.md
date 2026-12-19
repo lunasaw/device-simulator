@@ -1,6 +1,6 @@
 # Device Simulator 开发与接口自测报告
 
-> 这是上轮默认 SDK 的历史记录。当前 [33 条扩展候选及 Mock 验收](remaining-33.md)采用独立制品与契约，原有报告及其场景数不计入本轮。
+> 这是上轮默认 SDK 的历史记录。当前 [204 条设备能力全量 Mock 验收](full-204.md)采用独立制品与契约，原有报告及其场景数不计入本轮。
 
 2026-12-19 · [操作入口](../../README.md) · [设备能力逐项清单](../capabilities/device-list.md) · [全部任务](../roadmap/development-backlog.md) · [Apifox 接口、场景和步骤](apifox-trace.md)
 

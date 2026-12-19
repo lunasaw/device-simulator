@@ -1,6 +1,6 @@
 # device-simulator
 
-[扩展候选构建与配置](docs/roadmap/extended-build.md) · [剩余 33 条能力逐项复核及两轮 Mock 回归](docs/acceptance/remaining-33.md)。默认打包仍使用已发布的 SDK。
+[扩展候选构建与配置](docs/roadmap/extended-build.md) · [204 条设备能力全量 Mock 验收](docs/acceptance/full-204.md)。默认打包仍使用已发布的 SDK。
 
 ## 独立运行 IPC 和 NVR
 
@@ -32,7 +32,7 @@ wait "$SIM_PID"
 
 再次使用同一路径启动会从实例旁的状态目录恢复设备配置。部署目标、文件路径、凭据引用和素材由 [UTF-8 配置文件](examples/local.properties)提供。首次启动后设备变化通过页面或 CLI 保存。接入自己的获准平台请看[配置映射](docs/architecture/runtime.md)，旧参数和既有控制台用法见下文。
 
-[常用命令与退出码](docs/platform/cli.md) · [设备端能力](docs/capabilities/README.md) · [候选版本、接口回归及未验范围](docs/acceptance/device-report.md) · [Apifox 场景和步骤](docs/acceptance/apifox-trace.md)
+[常用命令与退出码](docs/platform/cli.md) · [设备端能力](docs/capabilities/README.md) · [两轮契约回归及适用范围](docs/acceptance/full-204.md) · [Apifox 场景和步骤](docs/acceptance/apifox-trace.md)
 
 ## Native Sip-Proxy console
 

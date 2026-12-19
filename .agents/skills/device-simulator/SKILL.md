@@ -11,7 +11,7 @@ description: "你有一套可用的虚拟摄像机和协议压测设备。验收
 
 本项目及其配套 SDK 改动以 Mock 契约测试为验收依据。覆盖约定的成功、错误、状态变化和隔离行为，契约通过即验收通过。默认不启动真实设备、服务、联调、媒体收发或压测。真实环境验证仅在用户另行明确要求时执行。记录契约版本、执行轮次、通过、失败与跳过项，空选和未执行不计通过。报告标明 Mock 范围，避免将契约结果写成实机、性能或平台兼容性结论。
 
-本轮扩展候选的验收命令为 `scripts/mock-contracts.sh <Onvif-Proxy工作树> <Sip-Proxy工作树>`。按仓库 docs/acceptance/remaining-33.md 核对 SDK 提交、Apifox 导出和两轮报告。默认包和扩展包的能力需分开回答。以下是用户明确要求专项实测或咨询时可用的资源。
+本轮扩展候选的验收命令为 `scripts/mock-contracts.sh <Onvif-Proxy工作树> <Sip-Proxy工作树>`。按仓库 docs/acceptance/full-204.md 核对 SDK 提交、Apifox 导出和两轮报告。逐轮比对设备编号、TC 与实际断言，拒绝重复、漏项和跳过。用 python3 docs/capabilities/matrix.py 复核归档与矩阵。默认包和扩展包的能力需分开回答。以下是用户明确要求专项实测或咨询时可用的资源。
 
 ## 我能用它测什么
 

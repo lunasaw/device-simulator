@@ -1,6 +1,6 @@
 # 从第一台可联调的设备开始
 
-扩展候选与锁定版本分开维护。最新 [逐项复核](../acceptance/remaining-33.md)、[构建与配置](extended-build.md)、[Onvif-Proxy 开发提示词](onvif-handoff.md)和 [Sip-Proxy 开发提示词](sip-handoff.md)已更新。下文保留此前记录。
+扩展候选与锁定版本分开维护。最新 [204 条全量验收](../acceptance/full-204.md)、[33 条开发复核](../acceptance/remaining-33.md)、[构建与配置](extended-build.md)、[Onvif-Proxy 开发提示词](onvif-handoff.md)和 [Sip-Proxy 开发提示词](sip-handoff.md)已更新。下文保留此前记录。
 
 四阶段执行记录见[工作账本](device-progress.md)，协议适配与上游最小复现分别见[国标](gb-progress.md)、[ONVIF](onvif-progress.md)和[媒体](media-progress.md)。下文为原计划和准入条件。
 

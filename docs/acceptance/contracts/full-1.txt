@@ -1,0 +1,19 @@
+Mock contract round 1
+Sat Dec 19 08:53:17 UTC 2026
+. 32cb3b56f1988bb663fd38b5046994d10bd193b7
+Onvif-Proxy cc0804912356c72dcef64c0ae94303e2ed763395
+Sip-Proxy f3e4d48faf0697040ffa494df6c54e1a10310131
+3cdbf4cc8c3d5d135e381df2f35f6c9e40cc05a43f0c17ce2dca6acc5812a1b1  target/extended/device-simulator.jar
+Apifox Mock endpoints=15 rules=29 skipped=0 sha256=7cfb1a43def1cfd647eb8dd9c6edcbe5026c397651f11e6dfb2563d5ba9b22fb
+CameraContract checks=770 mockColdBoots=64 skipped=0
+{"mock":true,"cases":["motion","properties","backpressure","leases"],"failed":0,"skipped":0}
+RecordingProvider Mock SOAP contracts passed=36 skipped=0
+CameraBridgeMock checks=11 skipped=0
+{"mock":true,"cases":["profiles","sharedMotion","mapping","alarms"],"failed":0,"skipped":0}
+Replay window Mock contracts passed=37 skipped=0
+PASS GB-EVENT-010 baseline without candidate SDK
+Sip-Proxy Mock suites=4 tests=9 failures=0 errors=0 skipped=0
+Device Mock CORE=14 GB=98 ONVIF=64 MEDIA=28 passed=204 failed=0 skipped=0 duplicates=0
+2328fbcdc9df6a15181f0529704341f127222f4ef7464271a6bee090785b4ffd
+Sat Dec 19 08:53:39 UTC 2026
+PASS

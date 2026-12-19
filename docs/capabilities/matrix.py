@@ -1,5 +1,7 @@
 """Validate the repository capability graph and rebuild its read-only views."""
 import argparse
+import csv
+import hashlib
 from collections import Counter
 from pathlib import Path
 import re
@@ -30,6 +32,32 @@ class Unique(yaml.SafeLoader):
 def require(ok, msg):
     if not ok:
         raise ValueError(msg)
+
+
+def check_archive(groups):
+    """Cross-check the published full-run evidence, never synthesize results from YAML."""
+    devices = {c["id"]: c for g in groups for c in g["capabilities"] if c.get("track", "设备") == "设备"}
+    evidence = DOC / "acceptance" / "contracts"
+    first = None
+    for n in (1, 2):
+        summary = (evidence / f"full-{n}.txt").read_text(encoding="utf-8").splitlines()
+        raw = (evidence / f"full-{n}.tsv").read_bytes()
+        require(summary[0] == f"Mock contract round {n}" and summary[-1] == "PASS", "回归轮次或状态错误")
+        require(hashlib.sha256(raw).hexdigest() in summary, "归档明细摘要不匹配")
+        if first is not None:
+            require(first == (summary[2:6], raw), "两轮候选或契约结果不同")
+        first = (summary[2:6], raw)
+        seen = set()
+        for result in csv.DictReader(raw.decode("utf-8").splitlines(), delimiter="\t"):
+            key = result["id"]
+            require(key in devices and key not in seen, f"第 {n} 轮编号错误 {key}")
+            seen.add(key)
+            c = devices[key]
+            require(result["result"] == "PASS" and result["case"] == c["case"]
+                    and c["status"] == STATES[0] and result["runner"] in c["evidence"]
+                    and c.get("mock_contract") == result["observation"], f"第 {n} 轮证据不一致 {key}")
+        require(seen == set(devices), f"第 {n} 轮设备集合不匹配")
+    print(f"Mock archive: {len(devices)} devices x 2 rounds")
 
 
 def check(data):
@@ -97,7 +125,7 @@ def check(data):
 
 def criterion(c):
     if "mock_contract" in c:
-        return c["mock_contract"]+"。原专项观察项为"+c["acceptance"]
+        return "Mock 契约核对"+c["mock_contract"]+"。可选专项观察为"+c["acceptance"]
     return c["acceptance"]
 
 
@@ -113,12 +141,12 @@ def render(groups):
     counts = Counter(c["status"] for _,c in devices)
     by_status = ["# 设备能力交付清单", intro,
                  f"共 {len(devices)} 条设备能力，按实际状态列出。测试夹具和外部观察在各协议矩阵单列。"
-                 "每个编号对应同名 TC，验收条件见相应矩阵。参阅[扩展候选 Mock 报告](../acceptance/remaining-33.md)及[默认版本历史报告](../acceptance/device-report.md)。",
+                 "每个编号对应同名 TC，验收条件见相应矩阵。参阅[两轮全量 Mock 报告](../acceptance/full-204.md)及[默认版本历史报告](../acceptance/device-report.md)。",
                  table(["设备状态","条数"],[(s,counts[s]) for s in STATES if s!="不适用"])]
     for state in STATES:
         if counts[state]:
             by_status.extend([f"## {state} · {counts[state]}",
-                table(["能力与名称","阶段","代码或阻断处","证据","限制与缺口"],
+                table(["能力与名称","阶段","代码或阻断处","证据","适用边界"],
                       [(f"[{c['id']}](../roadmap/development-backlog.md#{g['task'].lower()}) "+c["name"],
                         c.get("phase",g["phase"]),c["implementation"],c["evidence"],c["gap"])
                        for g,c in devices if c["status"]==state])])
@@ -128,7 +156,7 @@ def render(groups):
         counts = Counter(c["status"] for g in selected for c in g["capabilities"])
         print(kind, sum(counts.values()), dict(counts))
         blocks = [f"# {kind} 能力与验收索引", intro,
-                  "状态范围见[扩展候选 Mock 报告](../acceptance/remaining-33.md)、[默认版本历史报告](../acceptance/device-report.md)和[历史基线](../acceptance/baseline.md)。按行查看归属和[开发阶段](../roadmap/implementation-phases.md)，测试与外部行单列。用例按[前置与清理](../acceptance/"+slug+"-cases.md)执行。",
+                  "状态范围见[两轮全量 Mock 报告](../acceptance/full-204.md)、[默认版本历史报告](../acceptance/device-report.md)和[历史基线](../acceptance/baseline.md)。按行查看归属和[开发阶段](../roadmap/implementation-phases.md)，测试与外部行单列。用例按[前置与清理](../acceptance/"+slug+"-cases.md)执行。",
                   table(["当前状态","条数"],[(s,counts[s]) for s in STATES])]
         for g in selected:
             blocks.extend([f"## {g['task']} · {g['name']}",
@@ -164,6 +192,7 @@ def main():
     opts = ap.parse_args()
     data = yaml.load((CAP/"capabilities.yaml").read_text(encoding="utf8"), Loader=Unique)
     check(data)
+    check_archive(data["groups"])
     for path, blocks in render(data["groups"]):
         value = "\n\n".join(blocks)+"\n"
         if opts.write:

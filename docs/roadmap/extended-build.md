@@ -1,6 +1,6 @@
 # 扩展候选的构建与配置
 
-默认构建使用 Maven 锁定的两个 SDK。扩展候选从两个独立工作树取源码，仅影响 `target/extended`。使用与[验收报告](../acceptance/remaining-33.md)相同的提交。无需向本机 Maven 仓库安装开发版。
+默认构建使用 Maven 锁定的两个 SDK。扩展候选从两个独立工作树取源码，仅影响 `target/extended`。使用与[验收报告](../acceptance/full-204.md)相同的提交。无需向本机 Maven 仓库安装开发版。
 
 ```bash
 mvn -Dmaven.compiler.release=17 -DskipTests package

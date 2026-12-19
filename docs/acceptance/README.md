@@ -1,6 +1,6 @@
 # 验收入口
 
-本项目按 [Mock 契约](acceptance-standard.md)验收。当前执行结果、脚本和边界见[33 条逐项报告](remaining-33.md)。以下为历史与可选专项入口。
+本项目按 [Mock 契约](acceptance-standard.md)验收。当前执行结果、脚本和边界见[204 条全量验收](full-204.md)。[此前 33 条复核](remaining-33.md)保留上游依赖与开关说明。以下为历史与可选专项入口。
 
 先从[矩阵](../capabilities/README.md)选能力及 TC 编号，再按[分层标准](acceptance-standard.md)选环境和最小用例。执行结果分别查[本轮接口报告](device-report.md)、[接口与测试步骤追溯](apifox-trace.md)及[历史基线](baseline.md)。
 
