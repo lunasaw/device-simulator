@@ -64,8 +64,12 @@ public final class SingleGbMain {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length>0 && args[0].matches("[a-z][a-z-]*")) {
+            System.exit(io.github.lunasaw.devicesimulator.web.SimulatorCli.execute(args));
+            return;
+        }
         if (args.length == 1 && "--help".equals(args[0])) {
-            System.out.println(USAGE+"\nWeb mode: insert --web HTTP_PORT before DEVICE_ID");
+            System.out.println(USAGE+"\nWeb mode: insert --web HTTP_PORT before DEVICE_ID\nSimulator: run --config FILE --instance FILE [--web] | check --config FILE | status|metrics|wait|start|stop|shutdown --instance FILE [--json]");
             return;
         }
         int webPort=0;

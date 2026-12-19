@@ -1,0 +1,3522 @@
+baseline: 771a18f724f90403186984019ae6fd2735aa6fe1
+sdk:
+  sip: 1.8.10
+  onvif: 0.1.2
+groups:
+- protocol: CORE
+  category: BASE
+  task: T-CORE-BASE
+  phase: 1
+  priority: P0
+  name: 独立回归基线
+  design: acceptance/baseline.md
+  requires: []
+  scope: 把现有 UDP、SOAP 和直播正反例固定为独立测试，记录冷启动失败阶段
+  done: 按改动选取基线，保留实际执行数、跳过数、第一轮失败和清理结果
+  capabilities:
+  - id: CORE-BASE-001
+    name: 回归基线
+    operation: 独立取证
+    version: 本仓
+    business: 开发自测
+    status: 部分实现
+    sdk: 两 SDK
+    implementation: "ds-http.py、ds-onvif-http.py、ds-soap.py"
+    evidence: "两轮管理与 SOAP 正反例，含清理"
+    gap: "未复验旧 UDP、直播、32 台冷启动"
+    module: 测试夹具
+    dependency: JDK17
+    acceptance: 固化正反例且报告跳过数与实际观察
+    case: TC-CORE-BASE-001
+    track: 测试
+- protocol: CORE
+  category: DOMAIN
+  task: T-CORE-DOMAIN
+  phase: 1
+  priority: P0
+  name: 设备、通道与本地配置
+  design: architecture/04-device-domain-model.md
+  requires:
+  - T-CORE-BASE
+  scope: 将旧配置读入 DeviceManager、VirtualDevice 和通道表，静态身份从文件恢复，状态在内存维护
+  done: 相同配置重启身份稳定，D7 与 D8 的同名通道不串，旧会话不复活。共享写入在阶段 3 另验
+  capabilities:
+  - id: CORE-DOMAIN-001
+    name: 统一身份
+    operation: 设备与通道映射
+    version: 内部
+    business: NVR
+    status: "已实现且已验证"
+    sdk: 本地映射
+    implementation: "Devices.normalize / DeviceManager / VirtualDevice"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-DOMAIN-001"
+    gap: "配置快照与启动代际使用内存存储"
+    module: DeviceManager
+    dependency: 本地配置
+    mock_contract: "重复设备号、通道国标号和序列号均拒绝，同名通道独立，重启保留身份"
+    acceptance: 重启后 ID 稳定，重复身份拒绝，同名通道不串
+    case: TC-CORE-DOMAIN-001
+  - id: CORE-DOMAIN-002
+    name: 配置文件与恢复
+    operation: 校验与重载
+    version: 内部
+    business: 配置
+    status: "已实现且已验证"
+    sdk: 自有围栏
+    implementation: "Devices、DeviceManager、ManagedSipBundle"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-DOMAIN-002"
+    gap: "配置快照与启动代际使用内存存储"
+    module: 设备配置
+    dependency: 临时目录
+    mock_contract: "导入 properties，模拟持久化失败保留旧值，重新加载快照不继承媒体会话"
+    acceptance: 旧配置可导入，写失败保留旧值，重启不恢复旧会话
+    case: TC-CORE-DOMAIN-002
+  - id: CORE-DOMAIN-003
+    name: 协议共用状态
+    operation: 同一状态有序修改
+    version: 内部
+    business: 双协议设备
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "VirtualDevice.Boot、SharedControls、SharedCamera"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-DOMAIN-003"
+    gap: "用 Mock DevicePort 模拟代际切换"
+    module: VirtualDevice
+    dependency: 双协议对端
+    mock_contract: "双协议共享通道布防、注销互不影响，重启拒绝上一代回写"
+    acceptance: 同机协议交叉读写一致，旧动作不覆盖新动作，单协议退出不影响另一方
+    case: TC-CORE-DOMAIN-003
+    phase: 3
+- protocol: CORE
+  category: API
+  task: T-CORE-API
+  phase: 1
+  priority: P0
+  name: CLI、Web 与共享指标
+  design: platform/management-api.md
+  requires:
+  - T-CORE-DOMAIN
+  scope: CLI 和 Web 复用本机控制入口、配置与指标快照，先支持无界面联调和人工接入，再随设备能力增加动作和指标
+  done: 同一实例可跨入口读写，不启动第二台设备，脚本有明确失败与清理结果，页面能定位目标和异常
+  capabilities:
+  - id: CORE-API-001
+    name: 共用本地设备操作
+    operation: CLI 与 Web
+    version: 本仓
+    business: 联调控制
+    status: "已实现且已验证"
+    sdk: JDK HttpServer
+    implementation: "SimulatorCli、ControlServer、device.js → DeviceManager"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-001"
+    gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
+    module: DeviceManager 与本地入口
+    dependency: 同一实例
+    mock_contract: "CLI 发起启动、页面读取并停机、CLI 再查，重复启动返回冲突"
+    acceptance: CLI 启动后页面可读，页面停机后 CLI 可查，重复操作无重复设备或流
+    case: TC-CORE-API-001
+  - id: CORE-API-002
+    name: 外部场景与报告
+    operation: 脚本收集结果
+    version: 内部
+    business: 验收
+    status: 已实现但未验证
+    sdk: 自有脚本
+    implementation: "scripts/ds-http.py、ds-onvif-http.py"
+    evidence: "接口报告和退出清理分列"
+    gap: "未强制中断自动化脚本验证首错保留"
+    module: 外部测试工具
+    dependency: 独立采集器
+    acceptance: 脚本能分别记录原失败与退出清理结果，不要求设备导出报告
+    case: TC-CORE-API-002
+    track: 测试
+  - id: CORE-API-003
+    name: 无界面启动与退出
+    operation: check、run、shutdown
+    version: 本仓设计
+    business: 脚本管理进程
+    status: "已实现且已验证"
+    sdk: 沿用现有入口
+    implementation: "SimulatorCli.serve、ControlServer、DeviceManager.shutdown"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-003"
+    gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
+    module: CLI
+    dependency: 独立进程
+    mock_contract: "无界面预检不落状态，启动与关闭可达，旧 runId 不能关闭新实例"
+    acceptance: 无浏览器完成预检、启动和清理，旧实例标识不能关闭新实例
+    case: TC-CORE-API-003
+  - id: CORE-API-004
+    name: 脚本等待与机器输出
+    operation: status、wait、metrics
+    version: 本仓设计
+    business: 端到端联调
+    status: "已实现且已验证"
+    sdk: 沿用现有入口
+    implementation: "SimulatorCli.remote、DeviceManager.snapshot"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-004"
+    gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
+    module: CLI
+    dependency: 独立上级或客户端
+    mock_contract: "就绪、拒绝、超时、未确认、空选退出码分别为 0、4、5、6、2，标准输出单行可解析"
+    acceptance: 就绪、拒绝、超时和未确认可区分，输出与诊断分离，空集合不成功
+    case: TC-CORE-API-004
+  - id: CORE-API-005
+    name: 人工接入其他平台
+    operation: 目标配置与预检
+    version: 本仓设计
+    business: 国标上级或 ONVIF 客户端
+    status: "已实现且已验证"
+    sdk: 沿用现有入口
+    implementation: "device.html、device.js、Devices"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-005"
+    gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
+    module: 本地 Web 与配置
+    dependency: 受控测试端
+    mock_contract: "未知目标预检拒绝且无协议活动，CLI 和页面使用相同目标配置"
+    acceptance: 不用 Voglander 接口即可完成接入，校验失败无业务流量，CLI 能复用同一配置
+    case: TC-CORE-API-005
+  - id: CORE-API-006
+    name: 接入与异常指标
+    operation: 按协议展示和筛选
+    version: 本仓设计
+    business: 运行首页
+    status: "已实现且已验证"
+    sdk: 沿用现有入口
+    implementation: "Metrics.sum、GbBinding、OnvifBinding"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-006"
+    gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
+    module: 共享快照
+    dependency: 两台设备和两入口
+    mock_contract: "在一次采样中区分注册、心跳过期、ONVIF 就绪和零请求，缺测值为 null"
+    acceptance: 同一采样下注册、心跳、服务就绪和外部访问分开，缺测与过期可辨
+    case: TC-CORE-API-006
+  - id: CORE-API-007
+    name: 出流与回收指标
+    operation: 按通道及会话观察
+    version: 本仓设计
+    business: 媒体联调
+    status: "已实现且已验证"
+    sdk: 沿用现有入口
+    implementation: "Metrics.sum、DeviceMedia、Stream"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-007"
+    gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
+    module: 共享快照
+    dependency: 独立媒体接收器
+    mock_contract: "预留无包，发包窗口按会话核对字节、包数与速率，停止清零，接收端计数独立"
+    acceptance: ACK 前无发送，发送后速率与计数相符，停后速率归零，设备发送和实收独立判定
+    case: TC-CORE-API-007
+    phase: 2
+  - id: CORE-API-008
+    name: 设备动作与指标
+    operation: 通道、素材、告警、位置与状态
+    version: 本仓设计
+    business: 人工与脚本控制
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifBinding.snapshot、ExtendedStartup、DeviceMedia"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-008"
+    gap: "双协议事件、云台、录制及音频方向使用内存适配器"
+    module: 设备动作和共享快照
+    dependency: 命令与订阅对端
+    mock_contract: "跨协议读回云台，重复告警去重并分别通知，检查录制状态和音频方向"
+    acceptance: 一端操作另一端读回，订阅端核实事件，云台、录制和音频方向按实际状态展示
+    case: TC-CORE-API-008
+    phase: 3
+  - id: CORE-API-009
+    name: 批量进度与异常筛选
+    operation: 批量启停与逐台结果
+    version: 本仓设计
+    business: 批量联调
+    status: "已实现且已验证"
+    sdk: 沿用现有入口
+    implementation: "DeviceManager.bulk、Metrics.sum、device.js"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-API-009"
+    gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
+    module: 批次与共享快照
+    dependency: 小批混跑
+    mock_contract: "暂停一个批次读取进度，按批次号取消，检查失败行、协议筛选、双协议去重、跨实例隔离与未确认数"
+    acceptance: 部分失败可定位，双协议设备总数去重，取消不影响其他实例，未确认单列
+    case: TC-CORE-API-009
+    phase: 4
+- protocol: GB
+  category: REG
+  task: T-GB-REG
+  phase: 1
+  priority: P0
+  name: 国标接入
+  design: protocols/gb28181/registration.md
+  requires:
+  - T-CORE-DOMAIN
+  scope: 拆分上级绑定与租期，保留 UDP 独立事务；添加编码和版本策略；TCP 信令独立开关与路由验证
+  done: 独立端记录两台不同挑战、过期、注销和重连，拒错地址
+  capabilities:
+  - id: GB-REG-001
+    name: UDP 注册
+    operation: REGISTER
+    version: 2016/2022
+    business: 设备上线
+    status: "已实现且已验证"
+    sdk: SipRequestBuilderFactory
+    implementation: "GbBinding、GbEngine.manualRegister"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-001"
+    gap: "模拟注册上级、传输与时钟"
+    module: 绑定管理
+    dependency: SIP 上级
+    mock_contract: "UDP 注册核对 Contact、租期、事务完成与唯一在线身份"
+    acceptance: 对端确认 D7 Contact 和正租期且仅一条绑定
+    case: TC-GB-REG-001
+  - id: GB-REG-002
+    name: 摘要认证
+    operation: 401 Digest
+    version: 2016/2022
+    business: 设备注册
+    status: "已实现且已验证"
+    sdk: SipDigestUtils
+    implementation: "GbEngine.authorization"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-002"
+    gap: "模拟注册上级、传输与时钟"
+    module: 认证适配
+    dependency: SIP 上级
+    mock_contract: "两设备独立挑战与认证，拒绝不污染已注册设备"
+    acceptance: 双设备独立挑战及凭据，拒绝后不上线
+    case: TC-GB-REG-002
+  - id: GB-REG-003
+    name: 续期
+    operation: REGISTER refresh
+    version: 2016/2022
+    business: 设备保活
+    status: "已实现且已验证"
+    sdk: 注册构造器
+    implementation: "GbBinding.maintain、GbEngine.untilRenewalNanos"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-003"
+    gap: "模拟注册上级、传输与时钟"
+    module: 租期调度
+    dependency: SIP 上级
+    mock_contract: "心跳不推迟协商续期点，续期新事务完成后重新计算截止时间"
+    acceptance: 短租前发新事务，心跳不推迟续期
+    case: TC-GB-REG-003
+  - id: GB-REG-004
+    name: 心跳
+    operation: MESSAGE Keepalive
+    version: 2016/2022
+    business: 在线时间
+    status: "已实现且已验证"
+    sdk: DeviceKeepLiveNotify 可用
+    implementation: "GbBinding.pauseHeartbeat、GbEngine.tick"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-004"
+    gap: "模拟注册上级、传输与时钟"
+    module: 保活调度
+    dependency: SIP 上级
+    mock_contract: "三次心跳的身份、状态、递增序号和逐笔成功回执"
+    acceptance: 对端连续匹配至少三次身份和状态
+    case: TC-GB-REG-004
+  - id: GB-REG-005
+    name: 主动注销
+    operation: REGISTER expires=0
+    version: 2016/2022
+    business: 设备离线
+    status: "已实现且已验证"
+    sdk: 注册构造器
+    implementation: "GbBinding.logout、GbEngine.manualUnregister"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-005"
+    gap: "模拟注册上级、传输与时钟"
+    module: 绑定管理
+    dependency: SIP 上级
+    mock_contract: "注销挑战前后均为零租期，成功后停止心跳并释放绑定"
+    acceptance: 注销挑战后仍为零，对端绑定消失
+    case: TC-GB-REG-005
+  - id: GB-REG-006
+    name: 过期离线
+    operation: 租期与保活计时
+    version: 2016/2022
+    business: 设备离线
+    status: "已实现且已验证"
+    sdk: 本地计时
+    implementation: "GbEngine.registered、GbService.withdraw"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-REG-006"
+    gap: "模拟注册上级、传输与时钟"
+    module: 状态中心
+    dependency: SIP 上级
+    mock_contract: "模拟租期到期使身份离线并清退原有媒体租约"
+    acceptance: 租期后查询不报在线，旧媒体停止
+    case: TC-GB-REG-006
+  - id: GB-REG-007
+    name: 网络恢复重连
+    operation: REGISTER
+    version: 2016/2022
+    business: 恢复在线
+    status: "已实现且已验证"
+    sdk: 注册构造器
+    implementation: "GbBinding.lost、GbBinding.maintain"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-007"
+    gap: "模拟注册上级、传输与时钟"
+    module: 生命周期
+    dependency: SIP 上级
+    mock_contract: "断线重连，显式注销后取消重试，再次注册分配新连接"
+    acceptance: 恢复后新注册，注销取消重试
+    case: TC-GB-REG-007
+  - id: GB-REG-008
+    name: 重复注册
+    operation: REGISTER CSeq
+    version: SIP 2.0
+    business: 去重
+    status: "已实现且已验证"
+    sdk: 注册构造器
+    implementation: "GbBinding.register、Devices.uniqueGb"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-008"
+    gap: "模拟注册上级、传输与时钟"
+    module: 绑定管理
+    dependency: SIP 上级
+    mock_contract: "并行重复注册、旧 CSeq 和重复成功响应不产生第二绑定"
+    acceptance: 重放旧 CSeq 不生成第二绑定
+    case: TC-GB-REG-008
+  - id: GB-REG-009
+    name: TCP 信令
+    operation: REGISTER over TCP
+    version: 2022 §9.1
+    business: 持久连接
+    status: "已实现且已验证"
+    sdk: JAIN NIO
+    implementation: "GbTcp、GbEngine.acceptFrame"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-009"
+    gap: "持久连接按绑定管理，模拟分段与重连"
+    module: TCP 传输
+    dependency: SDK 对端
+    mock_contract: "TCP 分段、粘包、截断和重复长度校验，断线回收旧连接后重新注册"
+    acceptance: 分段信令正确重组，断线重注册旧连接回收
+    case: TC-GB-REG-009
+  - id: GB-REG-010
+    name: 版本互认
+    operation: X-GB-Ver
+    version: 2022 附录 I
+    business: 设备兼容
+    status: "已实现且已验证"
+    sdk: GbExtensionHeaderDecorator
+    implementation: "GbEngine.registrationRequest、GbEngine.acceptFrame"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-010"
+    gap: "按配置选择版本，不自动降级"
+    module: 协商表
+    dependency: SIP 上级
+    mock_contract: "区分挑战和最终版本，缺失时保持 unknown"
+    acceptance: 401 和成功响应分别记录，缺失不猜
+    case: TC-GB-REG-010
+  - id: GB-REG-011
+    name: 中文信令
+    operation: GB18030 或 GB2312
+    version: 2016/2022 §6.10
+    business: 中文设备名
+    status: "已实现且已验证"
+    sdk: XmlUtils 部分支持
+    implementation: "GbXml.read、GbEngine.encodeXml"
+    evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-011"
+    gap: "模拟注册上级、传输与时钟"
+    module: 字节编解码
+    dependency: SIP 上级
+    mock_contract: "2016 和 2022 中文消息按字节计长并由接收端解析还原"
+    acceptance: 中文名跨包读回，长度按字节
+    case: TC-GB-REG-011
+- protocol: GB
+  category: QUERY
+  task: T-GB-QUERY
+  phase: 1
+  priority: P0
+  name: 设备信息与状态
+  design: protocols/gb28181/query-and-catalog.md
+  requires:
+  - T-CORE-DOMAIN
+  scope: 补 DeviceInfo 和基本状态，核对 SN 与 XML。依赖动作的查询在阶段 3 验证
+  done: 独立上级按同设备同 SN 读回名称、型号和状态，未知项不假成功
+  capabilities:
+  - id: GB-QUERY-001
+    name: 设备信息
+    operation: DeviceInfo
+    version: 2016/2022
+    business: query-info
+    status: "已实现且已验证"
+    sdk: DeviceInfo
+    implementation: "GbCommands.query、DeviceInfo"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-QUERY-001"
+    gap: "内存 SIP 对端和设备快照"
+    module: 设备查询
+    dependency: 独立 SIP 上级
+    mock_contract: "按 GB18030 回读中文名称、型号、通道数，拒绝未知编号与重复 SN"
+    acceptance: SN、型号、中文名和通道数一致
+    case: TC-GB-QUERY-001
+  - id: GB-QUERY-002
+    name: 基本状态
+    operation: DeviceStatus
+    version: 2016/2022
+    business: query-status
+    status: "已实现且已验证"
+    sdk: DeviceStatus 可用
+    implementation: "GbCommands.query"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-QUERY-002"
+    gap: "内存 SIP 对端和设备快照"
+    module: 状态快照
+    dependency: SIP 上级
+    mock_contract: "通道离线时状态变为 OFFLINE 和 ERROR，未知通道无业务应答"
+    acceptance: 在线取回同 SN 和状态，掉线不误报
+    case: TC-GB-QUERY-002
+  - id: GB-QUERY-003
+    name: 动态状态
+    operation: DeviceStatus
+    version: 2016/2022
+    business: 布防故障状态
+    status: "已实现且已验证"
+    sdk: DeviceStatus
+    implementation: "GbCommands.query、DeviceMedia.recording"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-QUERY-003"
+    gap: "内存 SIP 对端和设备快照"
+    module: 状态快照
+    dependency: 模拟事件
+    mock_contract: "录制、撤防和报警后读回动态状态，录像不串通道"
+    acceptance: 录像和布防改变后反查对应字段
+    case: TC-GB-QUERY-003
+    phase: 3
+  - id: GB-QUERY-004
+    name: 看守位查询
+    operation: HomePositionQuery
+    version: '2022'
+    business: 设备扩展日志
+    status: "已实现且已验证"
+    sdk: HomePositionResponse
+    implementation: "GbPtz.read、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-QUERY-004"
+    gap: "内存 SIP 对端和设备快照"
+    module: 云台查询
+    dependency: 独立上级
+    mock_contract: "拒绝未定义的看守点，启用后回读目标与间隔，到期回位"
+    acceptance: 读回启用、间隔与目标位
+    case: TC-GB-QUERY-004
+    phase: 3
+  - id: GB-QUERY-005
+    name: 存储卡状态
+    operation: SDCardStatus
+    version: '2022'
+    business: 存储状态日志
+    status: "已实现且已验证"
+    sdk: SDCardStatusResponse
+    implementation: "GbCommands.query、DeviceMedia.storage"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-QUERY-005"
+    gap: "内存 SIP 对端和设备快照"
+    module: 存储查询
+    dependency: 录像索引
+    mock_contract: "模拟缺卡、占用和满盘故障，核对容量、非负余量和错误状态"
+    acceptance: 写入后余量变化，故障状态可见
+    case: TC-GB-QUERY-005
+    phase: 3
+- protocol: GB
+  category: CATALOG
+  task: T-GB-CATALOG
+  phase: 1
+  priority: P0
+  name: 多通道目录
+  design: protocols/gb28181/query-and-catalog.md
+  requires:
+  - T-CORE-DOMAIN
+  scope: 按父设备查显式通道表，冻结本次目录并按字节分批。阶段 3 接通变更通知
+  done: 空、单、多批的父子关系和总数准确，同序号不同设备隔离
+  capabilities:
+  - id: GB-CATALOG-001
+    name: 单通道目录
+    operation: Catalog
+    version: 2016/2022
+    business: query-catalog
+    status: "已实现且已验证"
+    sdk: DeviceResponse 可用
+    implementation: "GbCommands.catalogItem"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CATALOG-001"
+    gap: "模拟目录查询和通知事务，已移除编号在同一代内保留"
+    module: 目录快照
+    dependency: SIP 上级
+    mock_contract: "独立目录核对通道和父设备编号，缺失通道返回 404"
+    acceptance: D7 独立返回 C1 及正确 ParentID
+    case: TC-GB-CATALOG-001
+  - id: GB-CATALOG-002
+    name: 多通道 NVR
+    operation: Catalog DeviceList
+    version: 2016/2022
+    business: 通道管理
+    status: "已实现且已验证"
+    sdk: DeviceItem
+    implementation: "GbCommands.query、GbCommands.catalogItem"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CATALOG-002"
+    gap: "模拟目录查询和通知事务，已移除编号在同一代内保留"
+    module: 目录快照
+    dependency: SIP 上级
+    mock_contract: "NVR 按目标与全量查询交叉核对父子归属、在线状态和码流列表"
+    acceptance: 多通道父子及 ON/OFF 与设备台账一致
+    case: TC-GB-CATALOG-002
+  - id: GB-CATALOG-003
+    name: 目录分批
+    operation: Catalog SumNum/Num
+    version: 2022 附录 M
+    business: 目录同步
+    status: "已实现且已验证"
+    sdk: sendCatalogCommandBatched
+    implementation: "GbCommands.pages、GbService.batch"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CATALOG-003"
+    gap: "模拟目录查询和通知事务，已移除编号在同一代内保留"
+    module: 批次发送
+    dependency: SIP 上级
+    mock_contract: "冻结三批同 SN 目录，逐批确认才续发，拒绝时中止并计数，空集不带列表"
+    acceptance: 逐批收到 SIP 200 后发送且同 SN，空集无列表
+    case: TC-GB-CATALOG-003
+  - id: GB-CATALOG-004
+    name: 目录变更
+    operation: ADD/DEL/UPDATE
+    version: 2022 附录 N
+    business: 通道增删改
+    status: "已实现且已验证"
+    sdk: DeviceOtherUpdateNotify
+    implementation: "VirtualDevice.update、GbEvents"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CATALOG-004"
+    gap: "模拟目录查询和通知事务，已移除编号在同一代内保留"
+    module: 目录事件
+    dependency: 订阅租约
+    mock_contract: "目录增删改与单通道回读一致，重复状态无新增通知"
+    acceptance: 增删改回读差异，重复消息不多增
+    case: TC-GB-CATALOG-004
+    phase: 3
+  - id: GB-CATALOG-005
+    name: 通道状态通知
+    operation: ON/OFF/VLOST/DEFECT
+    version: 2022 附录 N
+    business: 通道在线
+    status: "已实现且已验证"
+    sdk: CatalogNotifyHandler
+    implementation: "GbEvents.catalog"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CATALOG-005"
+    gap: "模拟目录查询和通知事务，已移除编号在同一代内保留"
+    module: 目录事件
+    dependency: 订阅租约
+    mock_contract: "视频丢失、存储故障和上下线按通道生成 VLOST、DEFECT、OFF、ON 差量"
+    acceptance: 视频丢失与恢复更新目标通道
+    case: TC-GB-CATALOG-005
+    phase: 3
+- protocol: ONVIF
+  category: DISCOVERY
+  task: T-ONVIF-DISCOVERY
+  phase: 1
+  priority: P1
+  name: 稳定发现与认证
+  design: protocols/onvif/discovery-and-auth.md
+  requires:
+  - T-CORE-DOMAIN
+  scope: 先接通独立设备发现、身份、认证和地址发布。组播须有获准链路，配对共享传输单独评估
+  done: 区分设备身份、授权结果与停机后释放。稳定 EPR 按实际 SDK 单验
+  capabilities:
+  - id: ONVIF-DISCOVERY-001
+    name: 单播设备发现
+    operation: Probe / ProbeMatches
+    version: WS-Discovery 2005/04
+    business: 手工接入前独立校验
+    status: "已实现且已验证"
+    sdk: Discovery.unicast 与 OnvifServer.probe
+    implementation: "OnvifBinding.proveDiscovery"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-001"
+    gap: "Mock 发现报文与认证处理，不发组播"
+    module: 发现适配器
+    dependency: 独立 UDP 客户端
+    mock_contract: "双机 ProbeMatches 逐项关联请求和唯一地址，移除一机后仅对照机响应"
+    acceptance: 逐台核对 RelatesTo、唯一 EPR 和正确 XAddr，停一台后仅另一台应答
+    case: TC-ONVIF-DISCOVERY-001
+  - id: ONVIF-DISCOVERY-002
+    name: 受控组播发现
+    operation: Probe / ProbeMatch
+    version: WS-Discovery IPv4
+    business: OnvifMedia.discover 经 ZLM
+    status: "已实现且已验证"
+    sdk: 单机 Config.multicast 支持，Group 不支持
+    implementation: "OnvifOptions.requireIsolatedLink 与 SDK Config.multicast"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-002"
+    gap: "Mock 发现报文与认证处理，不发组播"
+    module: 发现适配器
+    dependency: 授权隔离链路和客户端
+    mock_contract: "组播配置指向 239.255.255.250 端口 3702，内存 Probe 命中目标，撤销成员后无响应"
+    acceptance: 独立客户端发现目标 EPR，销毁后无应答且已退组
+    case: TC-ONVIF-DISCOVERY-002
+  - id: ONVIF-DISCOVERY-003
+    name: 稳定设备身份
+    operation: EndpointReference / SerialNumber
+    version: Core 7、8
+    business: 受信登记及重启重识别
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #4 服务端路径复用于 #8"
+    implementation: "ExtendedStartup.identity、OnvifServer.Identity"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-003"
+    gap: "部署需固定 namespace 和 deviceId"
+    module: 身份映射库
+    dependency: 稳定命名空间和可注入 SDK
+    mock_contract: "重新绑定后 EPR 和序列号稳定，另一设备和另一命名空间使用不同 EPR"
+    acceptance: 同一 D7 重绑后 EPR 与序列号不变，D8 不同，跨命名空间无冲突
+    case: TC-ONVIF-DISCOVERY-003
+  - id: ONVIF-DISCOVERY-004
+    name: 发现范围过滤
+    operation: Probe.Scopes / MatchBy
+    version: Core 7
+    business: 发现结果筛选，平台具体过滤待确认
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "DiscoveryMetadata、ExtendedStartup.scopes"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-004"
+    gap: "最多 16 个配置范围，名称过长不附加名称范围"
+    module: 发现元数据提供器
+    dependency: Onvif-Proxy
+    mock_contract: "按位置过滤 D7，错误匹配规则无响应，更新后旧范围失效且版本递增"
+    acceptance: 匹配条件仅 D7 返回，非匹配无答，变更后 MetadataVersion 递增
+    case: TC-ONVIF-DISCOVERY-004
+  - id: ONVIF-DISCOVERY-005
+    name: 上线离线通告
+    operation: Hello / Bye
+    version: Core 7
+    business: 发现变化，现平台监听待确认
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "DiscoveryMetadata.notice、OnvifServer.announce"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-005"
+    gap: "需隔离组播和显式 announce，异常终止无 Bye"
+    module: 发现生命周期
+    dependency: 允许组播的隔离链路
+    mock_contract: "内存 Hello 和 Bye 共享实例、EPR 和设备地址，消息序号递增"
+    acceptance: 观察受控启停通告对应同一 EPR，异常终止另以超时判断
+    case: TC-ONVIF-DISCOVERY-005
+  - id: ONVIF-DISCOVERY-006
+    name: 按身份解析地址
+    operation: Resolve / ResolveMatches
+    version: Core 7
+    business: 地址重绑，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "Discovery.unicast、DiscoveryMetadata.reply"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-006"
+    gap: "客户端仅向明确指定的单播地址请求"
+    module: 发现适配器
+    dependency: Onvif-Proxy
+    mock_contract: "Resolve 仅返回当前 EPR 对应的地址，其他相机和退出后的设备不应答"
+    acceptance: 目标 EPR 仅解析到当前地址，已移除 EPR 无有效匹配
+    case: TC-ONVIF-DISCOVERY-006
+  - id: ONVIF-DISCOVERY-007
+    name: SOAP 凭据认证
+    operation: UsernameToken / PasswordDigest
+    version: WS-Security
+    business: 凭据登记与带认证探测
+    status: "已实现且已验证"
+    sdk: OnvifServer.authentic 和 OnvifClient 支持
+    implementation: "OnvifOptions.auth 与 SDK Config"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-007"
+    gap: "Mock 发现报文与认证处理，不发组播"
+    module: 认证配置适配器
+    dependency: 隔离测试凭据
+    mock_contract: "校时公开，受保护身份在带正确 UsernameToken 时可读，匿名读取不泄露序列号"
+    acceptance: 核对授权信息成功和未授权拒绝，校时可用不计已认证
+    case: TC-ONVIF-DISCOVERY-007
+  - id: ONVIF-DISCOVERY-008
+    name: HTTP 层认证
+    operation: HTTP Digest
+    version: Core 认证
+    business: 厂商设备兼容，平台适用性待确认
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "DigestAccess、DigestHeader、OnvifClient"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-008"
+    gap: "显式 SHA-256、qop=auth，公开时钟保持原行为"
+    module: 认证策略
+    dependency: Onvif-Proxy
+    mock_contract: "匿名读取获得 SHA-256 Digest 挑战，SDK 客户端按挑战授权后读取正确身份"
+    acceptance: 独立按声明方式完成授权读取，未授权不返回受保护信息
+    case: TC-ONVIF-DISCOVERY-008
+  - id: ONVIF-DISCOVERY-009
+    name: 共享传输下设备隔离
+    operation: 按 UUID 路由和独立 UDP 端口
+    version: PR4 扩展
+    business: 多台设备同时登记
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #4 服务端路径复用于 #8"
+    implementation: "OnvifServerGroup、ExtendedStartup.release"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-009"
+    gap: "共享 HTTP 仅回环，UDP 独立，使用内存传输替身"
+    module: 共享传输适配器
+    dependency: 配对 SDK
+    mock_contract: "共享 HTTP 端口按 UUID 隔离，发现端口独立，末台移除时释放最后一份 Mock 路由"
+    acceptance: 共享端口两相机信息不串，移除一个路径后另一台可查，最后监听归零
+    case: TC-ONVIF-DISCOVERY-009
+    phase: 4
+  - id: ONVIF-DISCOVERY-010
+    name: 发布地址与监听地址分离
+    operation: XAddrs / XAddr
+    version: Core 7、8
+    business: 跨容器手动添加
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifServer.Extensions、localEndpoint"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DISCOVERY-010"
+    gap: "仅分离 HTTP origin，RTSP 另受设备源约束"
+    module: 发布地址策略
+    dependency: 同地址受控出口
+    mock_contract: "声明地址对应服务可路由，缺省保留回环，跨网络边界发布被拒"
+    acceptance: 获准对端可按声明访问服务，回环模式不对外发布，越界配置被拒
+    case: TC-ONVIF-DISCOVERY-010
+- protocol: ONVIF
+  category: DEVICE
+  task: T-ONVIF-DEVICE
+  phase: 1
+  priority: P1
+  name: 设备服务
+  design: protocols/onvif/device-service.md
+  requires:
+  - T-ONVIF-DISCOVERY
+  scope: 按实际能力公布服务，读身份、时钟和虚拟参数。写入与重启在阶段 3 验证
+  done: 独立客户端读回声明和身份，停一台不影响另一台
+  capabilities:
+  - id: ONVIF-DEVICE-001
+    name: 读取设备信息
+    operation: GetDeviceInformation
+    version: Device ver10
+    business: 设备详情和 presence 探测
+    status: "已实现且已验证"
+    sdk: OnvifClient.deviceInformation
+    implementation: "OnvifBinding 与 SDK GetDeviceInformation"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-001"
+    gap: "厂商、固件、硬件由 SDK 固定"
+    module: 设备元数据
+    dependency: 独立 SOAP 客户端
+    mock_contract: "双机设备信息按型号及序列号区分"
+    acceptance: 实收型号等于预期身份，序列号非空且同批不重复
+    case: TC-ONVIF-DEVICE-001
+  - id: ONVIF-DEVICE-002
+    name: 服务目录
+    operation: GetServices
+    version: Device ver10
+    business: 预览、控制和事件服务定位
+    status: "已实现且已验证"
+    sdk: OnvifClient.services
+    implementation: "SDK GetServices"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-002"
+    gap: "扩展 SDK 内存 SOAP 分派"
+    module: 服务注册表
+    dependency: 独立 SOAP 客户端
+    mock_contract: "GetServices 返回相互独立的六条扩展服务地址，未启用录像服务"
+    acceptance: false 请求含 Device、Media1、PTZ、Events 地址，未配置录像时无录像服务
+    case: TC-ONVIF-DEVICE-002
+  - id: ONVIF-DEVICE-003
+    name: 分类能力查询
+    operation: GetCapabilities
+    version: Device ver10
+    business: 媒体兼容性检查，独立客户端
+    status: "已实现且已验证"
+    sdk: OnvifClient.mediaCapability 和 OnvifServer.capabilities
+    implementation: "SDK GetCapabilities"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-003"
+    gap: "扩展 SDK 内存 SOAP 分派"
+    module: 服务注册表
+    dependency: 独立 SOAP 客户端
+    mock_contract: "Media 与 All 分类对应服务目录，逐个将 SOAP 请求分发到声明地址"
+    acceptance: 对照 Media 与 All 结果，各服务地址和 GetServices 相符且可访问
+    case: TC-ONVIF-DEVICE-003
+  - id: ONVIF-DEVICE-004
+    name: UTC 时钟
+    operation: GetSystemDateAndTime
+    version: Device ver10
+    business: 校时及模拟器自检
+    status: "已实现且已验证"
+    sdk: OnvifClient.deviceUtcTime
+    implementation: "SDK GetSystemDateAndTime"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-004"
+    gap: "扩展 SDK 内存 SOAP 分派"
+    module: 协议时钟
+    dependency: 独立 SOAP 客户端
+    mock_contract: "UTC 各字段可解析且偏差小于十秒，退役后校时请求不可达"
+    acceptance: UTC 可解析且与测试机偏差小于 10 秒，停机后不再判健康
+    case: TC-ONVIF-DEVICE-004
+  - id: ONVIF-DEVICE-005
+    name: 设备在线状态回读
+    operation: GetDeviceInformation 与启停
+    version: Device ver10
+    business: OnvifPresence.probe
+    status: "已实现且已验证"
+    sdk: SDK 可读取设备身份
+    implementation: "OnvifBinding.observe 和 snapshot"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-005"
+    gap: "扩展 SDK 内存 SOAP 分派"
+    module: 状态采样器
+    dependency: 独立 SOAP 客户端
+    mock_contract: "运行、停止及恢复时分别核对身份响应、旧路由失效与新实例身份"
+    acceptance: 运行时能读身份，设备停机后不可达，恢复后再次读取并核对身份，独立记录外部访问
+    case: TC-ONVIF-DEVICE-005
+  - id: ONVIF-DEVICE-006
+    name: 虚拟网卡读取
+    operation: GetNetworkInterfaces
+    version: Device ver10
+    business: 设备参数，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "DeviceManagement、SharedCamera.network"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-006"
+    gap: "单虚拟网卡，不读取宿主硬件地址"
+    module: 虚拟网络配置
+    dependency: Onvif-Proxy
+    mock_contract: "虚拟网卡令牌、启用状态、地址与 MAC 和 Mock 设备模板一致"
+    acceptance: 读取接口 token、启用状态、地址与模板一致，不泄露宿主网卡
+    case: TC-ONVIF-DEVICE-006
+  - id: ONVIF-DEVICE-007
+    name: 虚拟网卡修改
+    operation: SetNetworkInterfaces
+    version: Device ver10
+    business: 设备参数，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "NetworkService、VirtualDevice.Boot.change"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-007"
+    gap: "RebootNeeded=false，不提供 DHCP 或宿主网络变更"
+    module: 虚拟网络配置
+    dependency: Onvif-Proxy
+    mock_contract: "合法地址即时生效，错误令牌和非法回环地址均不覆盖已写配置"
+    acceptance: 合法写后按 RebootNeeded 核对生效时间，拒绝项保持旧配置
+    case: TC-ONVIF-DEVICE-007
+    phase: 3
+  - id: ONVIF-DEVICE-008
+    name: 设备远程重启
+    operation: SystemReboot
+    version: Device ver10
+    business: 设备维护，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "NetworkService、OnvifServer.handle、Boot.reboot"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-008"
+    gap: "用内存状态模拟重绑和回调"
+    module: 设备生命周期
+    dependency: Onvif-Proxy
+    mock_contract: "SystemReboot 先应答后回调，Mock 重绑保留网络配置，旧实例失效且对照机不变"
+    acceptance: 应答后旧代连接失效，新代身份与配置保留，D8 不受影响
+    case: TC-ONVIF-DEVICE-008
+    phase: 3
+  - id: ONVIF-DEVICE-009
+    name: 多设备冷启动稳定性
+    operation: Probe 加设备身份探测
+    version: Core 7、8
+    business: 多相机接入
+    status: "已实现且已验证"
+    sdk: "模拟器本地实现"
+    implementation: "OnvifBinding.BOOTSTRAP、proveDiscovery"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-DEVICE-009"
+    gap: "只核对冷启动契约，未测启动耗时或并发容量"
+    module: 启动调度与观测
+    dependency: 独立端点和资源采样
+    mock_contract: "连续两批各构造 32 台内存设备，逐台匹配 Probe 后轮询三次身份，批次结束释放路由"
+    acceptance: 按相同参数重复冷启动 32 台，全量核身份和持续轮询，首次失败必须留痕并查因
+    case: TC-ONVIF-DEVICE-009
+    phase: 4
+  - id: ONVIF-DEVICE-010
+    name: 平台网段访问策略
+    operation: OnvifNetwork 平台策略
+    version: 平台内部
+    business: 业务设置中的 ONVIF 网络
+    status: 不适用
+    sdk: 设备 SDK 不负责管理平台网段
+    implementation: "OnvifEngine 仅控制自身监听"
+    evidence: "OnvifNetworkSettingsController 源码"
+    gap: "避免将平台策略写入虚拟设备"
+    module: 平台集成验证
+    dependency: 隔离 Voglander
+    acceptance: 受控修改平台策略后对照允许与拒绝，设备参数保持不变
+    case: TC-ONVIF-DEVICE-010
+    track: 外部
+- protocol: MEDIA
+  category: SOURCE
+  task: T-MEDIA-SOURCE
+  phase: 2
+  priority: P0
+  name: 素材目录
+  design: media/media-source.md
+  requires:
+  - T-CORE-DOMAIN
+  scope: 抽象准备、探测和游标；缓存同源只读 GOP；加入主辅、文件、编码选择与特征图
+  done: 用不同画面证明选流正确，探测规格且共享源引用可归零
+  capabilities:
+  - id: MEDIA-SOURCE-001
+    name: 合成 H.264
+    operation: lavfi testsrc2
+    version: FFmpeg
+    business: 国标直播
+    status: "已实现且已验证"
+    sdk: FFmpeg libx264
+    implementation: "LocalPsFixtureProvider / Video.Block"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-001"
+    gap: "核对编码计划及内存访问单元"
+    module: 素材准备
+    dependency: FFmpeg
+    mock_contract: "检查 H.264 编码参数、两周期访问单元和缺帧拒绝"
+    acceptance: 跨周期解出 160×90 变化帧且无子进程遗留
+    case: TC-MEDIA-SOURCE-001
+  - id: MEDIA-SOURCE-002
+    name: 预编码共享
+    operation: 只读 GOP 缓存
+    version: 内部
+    business: 多设备压测
+    status: "已实现且已验证"
+    sdk: 无需协议 SDK
+    implementation: "Video.Read / Video.Job"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-002"
+    gap: "核对编码计划及内存访问单元"
+    module: SourceCatalog
+    dependency: 素材预算
+    mock_contract: "十读者只提交一次编码，提前退出不影响同伴，最后退出取消待编码任务"
+    acceptance: 十个读者共一份编码，关闭其一不影响其他
+    case: TC-MEDIA-SOURCE-002
+  - id: MEDIA-SOURCE-003
+    name: 文件循环
+    operation: 关键帧重入
+    version: 内部
+    business: 长时直播
+    status: "已实现且已验证"
+    sdk: "FFmpeg 文件循环计划"
+    implementation: "Video.Source.local / Block.encode"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-003"
+    gap: "核对编码计划及内存访问单元"
+    module: SourceCatalog
+    dependency: 合成文件
+    mock_contract: "三轮非整块文件游标按时长回绕，检查转码与关键帧重入参数"
+    acceptance: 非闭合 GOP 输入受控规范化，三轮连续播放
+    case: TC-MEDIA-SOURCE-003
+  - id: MEDIA-SOURCE-004
+    name: 独立通道与主辅
+    operation: 双规格编码
+    version: 内部
+    business: 选流
+    status: "已实现且已验证"
+    sdk: 外部合成与中继
+    implementation: "DeviceMedia.source / Video.Block"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004"
+    gap: "核对编码计划及内存访问单元"
+    module: Rendition
+    dependency: FFmpeg
+    mock_contract: "主辅流和第二通道独立选源，错误绑定保留原素材及规格"
+    acceptance: 选 C1 主辅与 C2 可区分标记和规格
+    case: TC-MEDIA-SOURCE-004
+  - id: MEDIA-SOURCE-005
+    name: H.265
+    operation: HEVC
+    version: 编码
+    business: 高清预览
+    status: "已实现且已验证"
+    sdk: 需编码器和解码器
+    implementation: "Video.Block / Packets.ps / Packets.video"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-005"
+    gap: "核对编码计划及内存访问单元"
+    module: SourceCatalog
+    dependency: HEVC 工具链
+    mock_contract: "核对 HEVC 选择、PS 映射、FU 重组及编码失败回收"
+    acceptance: 首个 GOP 可解且 probe 为 HEVC，缺依赖拒绝
+    case: TC-MEDIA-SOURCE-005
+  - id: MEDIA-SOURCE-006
+    name: 图像联动
+    operation: 裁切与缩放
+    version: 内部
+    business: PTZ 可视化
+    status: "已实现且已验证"
+    sdk: 需受控滤镜
+    implementation: "VirtualDevice.Boot.tick / Stream.frame / Video.Block"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-006"
+    gap: "核对编码计划及内存访问单元"
+    module: 画面变换
+    dependency: 特征图
+    mock_contract: "云台方向和变焦改变裁切参数，姿态稳定且非法设置不污染配置"
+    acceptance: 移动后特征点偏移符合方向，停止后保持
+    case: TC-MEDIA-SOURCE-006
+    phase: 3
+- protocol: MEDIA
+  category: SESSION
+  task: T-MEDIA-SESSION
+  phase: 2
+  priority: P0
+  name: 多路会话
+  design: media/media-session.md
+  requires:
+  - T-MEDIA-SOURCE
+  scope: 沿用原媒体提供器，逐步增加有界的独立会话和超时关闭
+  done: 双读者停一路、延迟释放、旧 BYE 与立即重开均互不干扰
+  capabilities:
+  - id: MEDIA-SESSION-001
+    name: 单租约
+    operation: reserve/start/release
+    version: 内部
+    business: 直播启停
+    status: "已实现且已验证"
+    sdk: MediaLeaseProvider
+    implementation: "DeviceMedia.reserve / Stream.start / Stream.finish"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SESSION-001"
+    gap: "内存传输、租约与模拟时钟"
+    module: MediaLease
+    dependency: 合成源
+    mock_contract: "预留至启动前静默，停止释放且旧会话不能再次发送"
+    acceptance: ACK 前无包，BYE 后可绑端口，重开旧包无效
+    case: TC-MEDIA-SESSION-001
+  - id: MEDIA-SESSION-002
+    name: 并发多路
+    operation: 独立游标与端口
+    version: 内部
+    business: 多通道
+    status: "已实现且已验证"
+    sdk: 独立运行器
+    implementation: "DeviceMedia.open / Stream / Transport"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SESSION-002"
+    gap: "内存传输、租约与模拟时钟"
+    module: MediaLease
+    dependency: 资源池
+    mock_contract: "并行主辅租约端口和 SSRC 独立，冲突与超额拒绝，单路释放无串流"
+    acceptance: 两路以上独立解码，单路停播不串流
+    case: TC-MEDIA-SESSION-002
+  - id: MEDIA-SESSION-003
+    name: 断流恢复
+    operation: 源替换与重建
+    version: 内部
+    business: 播放恢复
+    status: "已实现且已验证"
+    sdk: 自有重连
+    implementation: "DeviceMedia.interrupt / DeviceMedia.offline"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SESSION-003"
+    gap: "内存传输、租约与模拟时钟"
+    module: Sender
+    dependency: 健康源
+    mock_contract: "断流记录终止原因，离线拒绝新会话，恢复换源仅新租约可用"
+    acceptance: 断流可观测，源恢复仅新合法会话出流
+    case: TC-MEDIA-SESSION-003
+  - id: MEDIA-SESSION-004
+    name: 背压
+    operation: 限时队列
+    version: 内部
+    business: 慢读者
+    status: "已实现且已验证"
+    sdk: 自有调度
+    implementation: "Stream.watch / Video.Read"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SESSION-004"
+    gap: "内存传输、租约与模拟时钟"
+    module: Sender
+    dependency: 限速读者
+    mock_contract: "模拟阻塞写触发慢读者回收，正常旁路持续发包，满队列可重试"
+    acceptance: 拥塞时队列有界，旁路帧连续
+    case: TC-MEDIA-SESSION-004
+  - id: MEDIA-SESSION-005
+    name: 本地预览
+    operation: fragmented MP4
+    version: HTTP
+    business: 手动调试
+    status: "已实现且已验证"
+    sdk: FFmpeg setts
+    implementation: "LocalPsFixtureProvider.previewMp4、DeviceManager.snapshotJpeg"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SESSION-005"
+    gap: "内存传输、租约与模拟时钟"
+    module: Preview
+    dependency: FFmpeg
+    mock_contract: "核对 MP4 活跃租约门控、惰性缓存和退订隔离，快照离线及编码异常拒绝"
+    acceptance: 只能在活动租约读到可解 MP4，关闭预览不停流
+    case: TC-MEDIA-SESSION-005
+- protocol: MEDIA
+  category: RTP
+  task: T-MEDIA-RTP
+  phase: 2
+  priority: P0
+  name: 传输与时钟
+  design: media/ps-rtp.md
+  requires:
+  - T-MEDIA-SOURCE
+  scope: 封装 PS 时钟，建立受控地址及端口池；拆分 UDP 和两种 TCP；独立核验 RTCP
+  done: 跨周期解码，检查分片、回绕、写超时、连接关闭
+  capabilities:
+  - id: MEDIA-RTP-001
+    name: 跨循环 PS 时钟
+    operation: SCR PTS DTS
+    version: PS/90000
+    business: 长时点播
+    status: "已实现且已验证"
+    sdk: 自有合成源时钟
+    implementation: "Stream.video / Packets.ps"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTP-001"
+    gap: "内存包序列与虚拟时钟"
+    module: PS 时钟
+    dependency: FFprobe
+    mock_contract: "解析 PS 的 SCR 和 PTS，验证跨二十秒边界及三十三位回绕连续"
+    acceptance: 20 秒边界前后无时间倒退且持续解码
+    case: TC-MEDIA-RTP-001
+  - id: MEDIA-RTP-002
+    name: 分片发送
+    operation: PS over UDP
+    version: RFC2250
+    business: 实时播放
+    status: "已实现且已验证"
+    sdk: Java DatagramSocket
+    implementation: "Packets.ps / Transport.Udp"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTP-002"
+    gap: "内存包序列与虚拟时钟"
+    module: Sender
+    dependency: UDP 对端
+    mock_contract: "逐包核对 SSRC、序号和时戳，按 PES 长度重组并检查数据与缺包"
+    acceptance: 按 SSRC 拼回 PS，序号连续、帧独立可解
+    case: TC-MEDIA-RTP-002
+  - id: MEDIA-RTP-003
+    name: 主动 TCP
+    operation: setup active
+    version: RFC4145/4571
+    business: TCP 点播
+    status: "已实现且已验证"
+    sdk: 须新增传输适配
+    implementation: "Transport.Tcp.start / send"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTP-003"
+    gap: "内存包序列与虚拟时钟"
+    module: Transport
+    dependency: TCP 接收器
+    mock_contract: "主动连接适配器只走拨号，校验 RFC4571 连续帧与超长拒绝"
+    acceptance: 独立监听端能解分帧并正常回收
+    case: TC-MEDIA-RTP-003
+  - id: MEDIA-RTP-004
+    name: 被动 TCP
+    operation: setup passive
+    version: RFC4145/4571
+    business: TCP 点播
+    status: "已实现且已验证"
+    sdk: 须新增传输适配
+    implementation: "Transport.Tcp.start / send"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTP-004"
+    gap: "内存包序列与虚拟时钟"
+    module: Transport
+    dependency: TCP 客户端
+    mock_contract: "被动连接适配器只走接收，拒绝异源并核对分帧及回收"
+    acceptance: 合法对端连接后才发，断开释放监听
+    case: TC-MEDIA-RTP-004
+  - id: MEDIA-RTP-005
+    name: 接收反馈
+    operation: SR/RR
+    version: RFC3550
+    business: 收流质量
+    status: "已实现且已验证"
+    sdk: 需要媒体实现
+    implementation: "Packets.senderReport、Rtcp、Stream、Transport"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTP-005"
+    gap: "反向广播不协商反馈"
+    module: RTCP
+    dependency: 独立接收器
+    mock_contract: "解析 SR 时间和计数，RR 回绕、重排、异源和停机后反馈不串流"
+    acceptance: 比对双方计数和 NTP 映射，结束无反馈残留
+    case: TC-MEDIA-RTP-005
+- protocol: GB
+  category: LIVE
+  task: T-GB-LIVE
+  phase: 2
+  priority: P0
+  name: 直播协商
+  design: protocols/gb28181/live-stream.md
+  requires:
+  - T-GB-CATALOG
+  - T-MEDIA-RTP
+  - T-MEDIA-SESSION
+  scope: 基于现有调度器加对话键、协商策略和取消路径；启用安全网络映射、主辅及多路
+  done: ACK 前无包，错配拒绝，实际解码、停止和端口回收
+  capabilities:
+  - id: GB-LIVE-001
+    name: 实时邀请
+    operation: INVITE Play
+    version: 2016/2022
+    business: live/start
+    status: "已实现且已验证"
+    sdk: Gb28181SdpParser
+    implementation: "GbOffer.parse、GbDialogs.handle"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-001"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 实时协商
+    dependency: SIP 上级
+    mock_contract: "合法 INVITE 获得设备 tag 和匹配 SDP，协商本地动态端口"
+    acceptance: 合法请求获得 SDP 及设备 tag
+    case: TC-GB-LIVE-001
+  - id: GB-LIVE-002
+    name: 确认开流
+    operation: ACK
+    version: SIP 2.0
+    business: 播放会话
+    status: "已实现且已验证"
+    sdk: JAIN Request
+    implementation: "GbDialogs.answer、GbDialogs.handle"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-002"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 对话管理
+    dependency: RTP 接收器
+    mock_contract: "错误 tag 的 ACK 无效，匹配和重复 ACK 只提交一个发送者"
+    acceptance: ACK 前静默，匹配后仅一个发送者
+    case: TC-GB-LIVE-002
+  - id: GB-LIVE-003
+    name: 主动停播
+    operation: BYE
+    version: SIP 2.0
+    business: live/stop
+    status: "已实现且已验证"
+    sdk: SipRequestUtils
+    implementation: "GbDialogs.remove、Stream.finish"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-003"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 对话管理
+    dependency: RTP 接收器
+    mock_contract: "BYE 后会话与输出端口释放、发送速率清零"
+    acceptance: 停流静默且源端口可重绑
+    case: TC-GB-LIVE-003
+  - id: GB-LIVE-004
+    name: 早期取消
+    operation: CANCEL
+    version: SIP 2.0
+    business: 撤销点播
+    status: "已实现且已验证"
+    sdk: CancelRequestProcessor 可参考
+    implementation: "GbDialogs.reserve、GbDialogs.fail"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-004"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 对话管理
+    dependency: 独立上级
+    mock_contract: "预留期间 CANCEL 返回 200 和 487，迟到的端口分配立即回收"
+    acceptance: 预留中撤销返回 200 与 INVITE 487，迟到分配回收
+    case: TC-GB-LIVE-004
+  - id: GB-LIVE-005
+    name: 媒体标识
+    operation: SDP y= SSRC
+    version: 2022 附录 G
+    business: ZLM 收流
+    status: "已实现且已验证"
+    sdk: YFieldParser
+    implementation: "GbOffer.parse、DeviceMedia.open"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-005"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 媒体分配
+    dependency: RTP 接收器
+    mock_contract: "RTP 包头 SSRC 与十进制协商值一致，零值、错位、错误历史位拒绝"
+    acceptance: 包头 SSRC 等于协商数值且拒绝异常值
+    case: TC-GB-LIVE-005
+  - id: GB-LIVE-006
+    name: 动态端口和分端口
+    operation: SDP m=、Via
+    version: Voglander 兼容
+    business: 媒体节点
+    status: "已实现且已验证"
+    sdk: SDP 解析器
+    implementation: "GbSettings、GbEngine.acceptFrame"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-006"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 网络策略
+    dependency: SIP 上级
+    mock_contract: "动态端口严格限制目标地址与范围，注册事务拒绝独立命令端口回执"
+    acceptance: 范围外拒绝，命令端口不能确认注册
+    case: TC-GB-LIVE-006
+  - id: GB-LIVE-007
+    name: UDP 直播
+    operation: PS/90000 H.264
+    version: 2016/2022
+    business: 实时预览
+    status: "已实现且已验证"
+    sdk: SDP 解析器
+    implementation: "GbOffer、Transport.Udp"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-007"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 媒体会话
+    dependency: FFmpeg
+    mock_contract: "UDP 模拟接收端重组跨编码块的 PS 帧，序号与 90 kHz 时钟连续"
+    acceptance: 跨循环顺序和钟连续，独立解码变化帧
+    case: TC-GB-LIVE-007
+  - id: GB-LIVE-008
+    name: 设备主动 TCP
+    operation: setup:active
+    version: 2022 附录 D
+    business: TCP 收流
+    status: "已实现且已验证"
+    sdk: InviteEntity 可构造邀约
+    implementation: "GbOffer、Transport.Tcp"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-008"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 媒体传输
+    dependency: TCP 接收器
+    mock_contract: "上级 passive 对应设备主动 TCP，核对目标、媒体帧和释放"
+    acceptance: 设备连接获准被动端并解码
+    case: TC-GB-LIVE-008
+  - id: GB-LIVE-009
+    name: 设备被动 TCP
+    operation: setup:passive
+    version: 2022 附录 D
+    business: TCP 收流
+    status: "已实现且已验证"
+    sdk: InviteEntity 可构造邀约
+    implementation: "GbOffer、Transport.Tcp"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-009"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 媒体传输
+    dependency: TCP 接收器
+    mock_contract: "上级 active 对应设备被动 TCP，核对 SDP、媒体帧和释放"
+    acceptance: 上级主动连接授权端口，结束可重绑
+    case: TC-GB-LIVE-009
+  - id: GB-LIVE-010
+    name: 传输质量反馈
+    operation: RTCP SR/RR
+    version: RFC 3550
+    business: 媒体监控
+    status: "已实现且已验证"
+    sdk: 需媒体实现
+    implementation: "GbOffer、Transport、Rtcp、Stream"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-010"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: RTCP 会话
+    dependency: 独立接收器
+    mock_contract: "协商 RTCP 端口，发送报告映射原包时间戳，接收报告读回丢包与抖动"
+    acceptance: 发送时钟映射正确，丢包可观测
+    case: TC-GB-LIVE-010
+  - id: GB-LIVE-011
+    name: 主辅切换
+    operation: streamnumber 或 streamprofile
+    version: 2022/兼容
+    business: 预览选择
+    status: "已实现且已验证"
+    sdk: InviteEntity
+    implementation: "GbOffer、DeviceMedia.source"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-011"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 码流选择
+    dependency: 双源
+    mock_contract: "同一通道默认主流与 streamnumber 子流映射至各自编码源"
+    acceptance: 两档分别解出正确画面和分辨率
+    case: TC-GB-LIVE-011
+  - id: GB-LIVE-012
+    name: HEVC 视频
+    operation: PS 内 H.265
+    version: 2022 附录 C
+    business: 高效视频
+    status: "已实现且已验证"
+    sdk: 协商层部分支持
+    implementation: "Video、Packets.ps"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-012"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 媒体源
+    dependency: HEVC 解码器
+    mock_contract: "HEVC 主流经 PS 封装由 Mock 接收端识别关键帧"
+    acceptance: 独立解码确认 HEVC 和参数集
+    case: TC-GB-LIVE-012
+  - id: GB-LIVE-013
+    name: 多路并发
+    operation: 多 INVITE
+    version: 2016/2022
+    business: 并发预览
+    status: "已实现且已验证"
+    sdk: 对话抽象可用
+    implementation: "GbDialogs、DeviceMedia.open"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-013"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 对话池
+    dependency: 多接收器
+    mock_contract: "双会话端口、SSRC 和发送游标隔离，停止一路后另一路继续输出"
+    acceptance: 两路同时解码，停一路另一路连续
+    case: TC-GB-LIVE-013
+  - id: GB-LIVE-014
+    name: 重播与去重
+    operation: 新旧 Call-ID
+    version: SIP 2.0
+    business: 立即重播
+    status: "已实现且已验证"
+    sdk: JAIN Request
+    implementation: "GbService.tx、GbDialogs.handle"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-014"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 对话管理
+    dependency: 独立上级
+    mock_contract: "重复邀请复用回执，重开后旧 ACK 与 BYE 不影响新会话"
+    acceptance: 迟到 ACK 和 BYE 不影响新流
+    case: TC-GB-LIVE-014
+  - id: GB-LIVE-015
+    name: 握手超时
+    operation: INVITE 无 ACK
+    version: SIP 2.0/实验室
+    business: 失败回收
+    status: "已实现且已验证"
+    sdk: 自有调度
+    implementation: "GbDialogs.tick、Stream.watch"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-015"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 对话管理
+    dependency: 独立上级
+    mock_contract: "ACK 截止后释放名额与端口，迟到 ACK 不再开流"
+    acceptance: 超时后名额及端口均释放
+    case: TC-GB-LIVE-015
+  - id: GB-LIVE-016
+    name: 断流恢复
+    operation: BYE 或重邀
+    version: 业务策略
+    business: 播放恢复
+    status: "已实现且已验证"
+    sdk: 需要状态编排
+    implementation: "GbDialogs.tick、Stream.watch"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-016"
+    gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
+    module: 媒体看护
+    dependency: 媒体节点
+    mock_contract: "断源后原租约失效，恢复后仅新邀请拥有会话"
+    acceptance: 断源可见，旧流清理后新邀请可解码
+    case: TC-GB-LIVE-016
+- protocol: MEDIA
+  category: ARCHIVE
+  task: T-MEDIA-ARCHIVE
+  phase: 2
+  priority: P0
+  name: 设备归档
+  design: media/recording-engine.md
+  requires:
+  - T-MEDIA-SESSION
+  scope: 先用预制带时码的素材建立通道内存索引，支持检索、控制和下载。阶段 3 单独增加设备写入与覆盖
+  done: A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直播
+  capabilities:
+  - id: MEDIA-ARCHIVE-001
+    name: 按时检索
+    operation: UTC 区间
+    version: 内部
+    business: 设备录像查询
+    status: "已实现且已验证"
+    sdk: 领域索引
+    implementation: "Archive.query / DeviceMedia.query"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-001"
+    gap: "内存存储与合成录像片段"
+    module: Archive
+    dependency: 合成录像
+    mock_contract: "跨日、半开边界、空洞和分页快照集合一致，重复或重叠片段拒绝"
+    acceptance: 跨天、边界、空洞与分页集合一致
+    case: TC-MEDIA-ARCHIVE-001
+  - id: MEDIA-ARCHIVE-002
+    name: 实时录制
+    operation: 关键帧封片
+    version: 内部
+    business: 设备录像
+    status: "已实现且已验证"
+    sdk: FFmpeg 可分段
+    implementation: "Archive.Recorder / Archive.seal"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-002"
+    gap: "内存存储与合成录像片段"
+    module: SegmentWriter
+    dependency: 临时卷
+    mock_contract: "模拟写入、封存发布和失败，未封口不可查，失败不发布半片"
+    acceptance: 停录后片可解，未封口不展示
+    case: TC-MEDIA-ARCHIVE-002
+    phase: 3
+  - id: MEDIA-ARCHIVE-003
+    name: 循环覆盖
+    operation: 配额回收
+    version: 内部
+    business: 存储管理
+    status: "已实现且已验证"
+    sdk: 领域逻辑
+    implementation: "Archive.retain / Archive.release / Archive.seal"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-003"
+    gap: "内存存储与合成录像片段"
+    module: Archive
+    dependency: 限额卷
+    mock_contract: "配额耗尽保护在读和预置片，释放后重试按最早自有片回收"
+    acceptance: 读中片不删，满盘失败后可恢复
+    case: TC-MEDIA-ARCHIVE-003
+    phase: 3
+  - id: MEDIA-ARCHIVE-004
+    name: 历史预生成
+    operation: 带时码分段
+    version: 内部
+    business: 合成取证
+    status: "已实现且已验证"
+    sdk: FFmpeg
+    implementation: "ArchiveFixture、Archive.mux、Video.Block"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-004"
+    gap: "内存存储与合成录像片段"
+    module: Archive
+    dependency: 合成素材
+    mock_contract: "预生成计划绑定 UTC、颜色和机位，拒绝越界帧和无效片名"
+    acceptance: 按时间命中正确色块和机位
+    case: TC-MEDIA-ARCHIVE-004
+  - id: MEDIA-ARCHIVE-005
+    name: 回放控制
+    operation: seek pause scale
+    version: 内部
+    business: 历史播放
+    status: "已实现且已验证"
+    sdk: "Stream 回放游标"
+    implementation: "Stream.control / Stream.frame"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-005"
+    gap: "内存存储与合成录像片段"
+    module: ReplayCursor
+    dependency: 独立解码
+    mock_contract: "虚拟时钟核对暂停冻结、跳转第二片、倍速间隔与非法操作不改状态"
+    acceptance: 暂停冻结，跳转到 B，倍速按标记验算
+    case: TC-MEDIA-ARCHIVE-005
+  - id: MEDIA-ARCHIVE-006
+    name: 下载与结束
+    operation: EOF、区间导出
+    version: 内部
+    business: 录像下载
+    status: "已实现且已验证"
+    sdk: "Stream 与 Transport"
+    implementation: "Stream.video / GbDialogs.end"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-006"
+    gap: "内存存储与合成录像片段"
+    module: Archive
+    dependency: 接收落盘
+    mock_contract: "按下载窗口核对首尾包、时长与单次 EOF，提前关闭不触发完成回调"
+    acceptance: 首尾和时长命中，早停不能报完成
+    case: TC-MEDIA-ARCHIVE-006
+- protocol: MEDIA
+  category: RTSP
+  task: T-MEDIA-RTSP
+  phase: 2
+  priority: P1
+  name: 受控流入口
+  design: media/rtsp.md
+  requires:
+  - T-MEDIA-SESSION
+  scope: 复用受控 RTSP 出口，分别验证主辅流和按 UTC 播放
+  done: 独立读者实际解码和关闭，整段与指定 Range 分测
+  capabilities:
+  - id: MEDIA-RTSP-001
+    name: 主辅流发布
+    operation: DESCRIBE/SETUP/PLAY
+    version: RTSP/1.0
+    business: ONVIF 预览
+    status: "已实现且已验证"
+    sdk: SDK 仅报地址
+    implementation: "RtspServer.Client / Packets.video"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTSP-001"
+    gap: "内存 RTSP 对端和媒体适配器"
+    module: RTSP 入口
+    dependency: 受控 RTSP 出口和独立读者
+    mock_contract: "内存 DESCRIBE、SETUP、PLAY 核对主辅规格及会话隔离，停一路不影响另一路"
+    acceptance: 主辅读者均收到正确像素，最后读者退出可回收
+    case: TC-MEDIA-RTSP-001
+  - id: MEDIA-RTSP-002
+    name: 外部输入
+    operation: 受控拉流
+    version: RTSP/1.0
+    business: 转送
+    status: "已实现且已验证"
+    sdk: "RtspPull"
+    implementation: "RtspPull / LiveInput / Video.Block"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTSP-002"
+    gap: "内存 RTSP 对端和媒体适配器"
+    module: SourceCatalog
+    dependency: 授权源
+    mock_contract: "内存拉流检查授权轨道、断流重建、跨源和错误编码拒绝"
+    acceptance: 拉流中断可见，恢复不越出原授权目标
+    case: TC-MEDIA-RTSP-002
+  - id: MEDIA-RTSP-003
+    name: 按时回放
+    operation: PLAY Range clock
+    version: ONVIF Streaming
+    business: 历史定位
+    status: "已实现且已验证"
+    sdk: "模拟器本地实现"
+    implementation: "ReplayRequest、Stream.replayWindow"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-RTSP-003"
+    gap: "按模拟帧时间检查，正向连续区间"
+    module: 回放出口
+    dependency: 独立 RTSP 客户端
+    mock_contract: "双回放租约时间窗独立，立即定位、时戳、CSeq 和越界拒绝"
+    acceptance: 两读者不同时间窗首帧均命中
+    case: TC-MEDIA-RTSP-003
+  - id: MEDIA-RTSP-004
+    name: 平台代理回收
+    operation: 代理源和输出流
+    version: ZLM
+    business: 播放代理
+    status: 不适用
+    sdk: 平台职责
+    implementation: "外部平台代理"
+    evidence: "见 V 场景"
+    gap: "设备只提供源，平台管理代理"
+    module: 平台对照
+    dependency: ZLM
+    acceptance: 核对代理关闭且源按归属保留
+    case: TC-MEDIA-RTSP-004
+    track: 外部
+- protocol: GB
+  category: PLAYBACK
+  task: T-GB-PLAYBACK
+  phase: 2
+  priority: P0
+  name: 国标回放
+  design: protocols/gb28181/recording-and-playback.md
+  requires:
+  - T-MEDIA-ARCHIVE
+  - T-GB-LIVE
+  scope: 按通道和时区检索并分批发送 RecordInfo，实现回放、下载与 INFO
+  done: 上级收到同 SN 目录，实际画面和速率正确，结束不影响并存直播
+  capabilities:
+  - id: GB-PLAYBACK-001
+    name: 录像检索
+    operation: RecordInfo
+    version: 2016/2022
+    business: playback/records
+    status: "已实现且已验证"
+    sdk: DeviceRecordQuery、DeviceRecord
+    implementation: "GbCommands.query、DeviceMedia.query"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-001"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 录像查询
+    dependency: 录像索引
+    mock_contract: "通道地址校验，同 SN 返回时间窗内相交的两段录像"
+    acceptance: 按通道和时间交集回同 SN
+    case: TC-GB-PLAYBACK-001
+  - id: GB-PLAYBACK-002
+    name: 录像分页
+    operation: RecordList Num
+    version: 2022 附录 M
+    business: 录像列表
+    status: "已实现且已验证"
+    sdk: sendDeviceRecordCommandBatched
+    implementation: "GbCommands.pages、GbService.batch"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-002"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 批次发送
+    dependency: 独立 SIP 上级
+    mock_contract: "逐页核对总数、条数、顺序和重传一致性，失败回执中断后续分页并计数"
+    acceptance: 核同 SN、总数及各批条目，重传内容一致，缺批或超时留未完成结果
+    case: TC-GB-PLAYBACK-002
+  - id: GB-PLAYBACK-003
+    name: 空洞与跨日
+    operation: RecordInfo 时间窗
+    version: 2016/2022
+    business: 录像时间轴
+    status: "已实现且已验证"
+    sdk: DeviceRecord
+    implementation: "GbCommands.millis、Archive.select"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-003"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 时间索引
+    dependency: 合成录像
+    mock_contract: "跨 UTC 日期区间可检索，紧邻末段右边界的空窗返回零条"
+    acceptance: 空窗 SumNum=0，跨日两段内容正确
+    case: TC-GB-PLAYBACK-003
+  - id: GB-PLAYBACK-004
+    name: 录像回放
+    operation: INVITE Playback
+    version: 2022 §9.8
+    business: playback/start
+    status: "已实现且已验证"
+    sdk: InviteEntity 和 SDP 解析
+    implementation: "GbOffer、GbDialogs、Archive.retain"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-004"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 历史会话
+    dependency: RTP 接收器
+    mock_contract: "核对回放时间窗、每帧 PS 结构、时钟、末帧内容时间"
+    acceptance: 指定窗口解码时间标记正确
+    case: TC-GB-PLAYBACK-004
+  - id: GB-PLAYBACK-005
+    name: 文件下载
+    operation: INVITE Download
+    version: 2022 §9.9
+    business: 独立下载验收
+    status: "已实现且已验证"
+    sdk: deviceInviteDownload
+    implementation: "GbOffer、Stream.video"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-005"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 下载会话
+    dependency: RTP 文件接收器
+    mock_contract: "跨片段下载重组 320 个模拟访问单元，核对总字节和末帧"
+    acceptance: 文件可完整解码，大小和末帧可核验
+    case: TC-GB-PLAYBACK-005
+  - id: GB-PLAYBACK-006
+    name: 暂停
+    operation: INFO PAUSE
+    version: 2022 附录 B
+    business: PLAY_RESUME
+    status: "已实现且已验证"
+    sdk: ManSrtspParser
+    implementation: "GbDialogs.control、Stream.control"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-006"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 回放控制
+    dependency: 历史会话
+    mock_contract: "INFO 暂停期间推进虚拟时钟 500 毫秒，时标不前进且无包"
+    acceptance: 暂停后无新媒体且时标冻结
+    case: TC-GB-PLAYBACK-006
+  - id: GB-PLAYBACK-007
+    name: 续播
+    operation: INFO PLAY now
+    version: 2022 附录 B
+    business: PLAY_NOW
+    status: "已实现且已验证"
+    sdk: ManSrtspParser
+    implementation: "GbDialogs.control、Stream.control"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-007"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 回放控制
+    dependency: 历史会话
+    mock_contract: "原位置续播保留倍速，未跳过首帧"
+    acceptance: 首帧承接暂停点，原速率不丢
+    case: TC-GB-PLAYBACK-007
+  - id: GB-PLAYBACK-008
+    name: 快放
+    operation: PLAY Scale
+    version: 2022 附录 B
+    business: PLAY_SPEED
+    status: "已实现且已验证"
+    sdk: InviteEntity.playSpeed
+    implementation: "GbDialogs.control、Stream.video"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-008"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 回放控制
+    dependency: 解码端
+    mock_contract: "两倍速下 20 帧的首末包间隔为 950 毫秒"
+    acceptance: 2 倍下内容推进与墙钟比约 2
+    case: TC-GB-PLAYBACK-008
+  - id: GB-PLAYBACK-009
+    name: 慢放
+    operation: PLAY Scale
+    version: 2022 附录 B
+    business: PLAY_SPEED
+    status: "已实现且已验证"
+    sdk: ManSrtspParser
+    implementation: "GbDialogs.control、Stream.video"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-009"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 回放控制
+    dependency: 解码端
+    mock_contract: "半速下 20 帧的首末包间隔为 3800 毫秒"
+    acceptance: 0.5 倍下内容推进与墙钟比约 0.5
+    case: TC-GB-PLAYBACK-009
+  - id: GB-PLAYBACK-010
+    name: 拖动定位
+    operation: PLAY Range
+    version: 2022 附录 B
+    business: PLAY_RANGE
+    status: "已实现且已验证"
+    sdk: InviteEntity.playRange
+    implementation: "GbDialogs.control、Stream.control"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-010"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 回放控制
+    dependency: 录像索引
+    mock_contract: "拖动至第 60 秒，越界请求返回 400，保留末段 20 帧"
+    acceptance: 偏移 60 秒命中目标画面，越界不移动
+    case: TC-GB-PLAYBACK-010
+  - id: GB-PLAYBACK-011
+    name: 回放结束
+    operation: MediaStatus 121
+    version: 2022 A.2.5.4
+    business: 历史会话关闭
+    status: "已实现且已验证"
+    sdk: sendMediaStatusCommand
+    implementation: "GbDialogs.end、Stream.video"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-011"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 历史会话
+    dependency: 独立 SIP 上级
+    mock_contract: "自然结束只发送一次 121 通知，同通道直播继续"
+    acceptance: 仅自然结束一次，旁路直播不受影响
+    case: TC-GB-PLAYBACK-011
+  - id: GB-PLAYBACK-012
+    name: 下载结束
+    operation: MediaStatus 121
+    version: 2022 A.2.5.4
+    business: 独立下载验收
+    status: "已实现且已验证"
+    sdk: MediaStatusNotify
+    implementation: "GbDialogs.end、Stream.video"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-012"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 下载会话
+    dependency: 文件接收器
+    mock_contract: "完整下载仅末段完成后发出 121 通知，中断下载无完成回执"
+    acceptance: 仅最后一段完成后通知，残缺文件失败
+    case: TC-GB-PLAYBACK-012
+  - id: GB-PLAYBACK-013
+    name: 主动停止
+    operation: INFO TEARDOWN 或 BYE
+    version: 2022 附录 B
+    business: playback/stop
+    status: "已实现且已验证"
+    sdk: ManSrtspParser
+    implementation: "GbDialogs.control、GbDialogs.remove"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-013"
+    gap: "预置跨日片段、模拟时钟与内存接收端"
+    module: 历史会话
+    dependency: SIP 上级
+    mock_contract: "BYE 先于 EOF，迟到回调不会生成完成通知"
+    acceptance: 先停后到 EOF 回调不重复通知
+    case: TC-GB-PLAYBACK-013
+- protocol: ONVIF
+  category: MEDIA
+  task: T-ONVIF-MEDIA
+  phase: 2
+  priority: P1
+  name: ONVIF 主辅流
+  design: protocols/onvif/media-service.md
+  requires:
+  - T-ONVIF-DEVICE
+  - T-MEDIA-RTSP
+  scope: 将 Profile 绑定真实轨道，分别验证 Media1、Media2、快照和读者隔离，阶段 3 接通配置写入与 Imaging
+  done: 阶段 2 按 token 解码并独立停播，阶段 3 写后读回，缺失服务不宣告
+  capabilities:
+  - id: ONVIF-MEDIA-001
+    name: 主辅配置读取
+    operation: GetProfiles
+    version: Media1 ver10
+    business: 详情选择码流
+    status: "已实现且已验证"
+    sdk: OnvifClient.open 和 profiles
+    implementation: "SDK OnvifServer.profile"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-001"
+    gap: "内存 SOAP、媒体配置和帧计划"
+    module: 媒体配置目录
+    dependency: 独立 SOAP 客户端
+    mock_contract: "Media1 可逐一读取主辅 Profile 及 C1 来源，隐藏 H.265 主流"
+    acceptance: 独立读取到两个 Profile，main 和 sub 分别可解析
+    case: TC-ONVIF-MEDIA-001
+  - id: ONVIF-MEDIA-002
+    name: 主辅流地址
+    operation: GetStreamUri
+    version: Media1 ver10
+    business: OnvifSoap.stream 和预览
+    status: "已实现且已验证"
+    sdk: OnvifClient.streamUri
+    implementation: "OnvifOptions.resolve 与 DeviceMedia.rtsp"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-002"
+    gap: "内存 SOAP、媒体配置和帧计划"
+    module: 媒体配置目录
+    dependency: 已配置回环源
+    mock_contract: "按 main、sub 分别请求 RTSP 地址并核对路径，未知 Profile 拒绝"
+    acceptance: 分别请求两个 token 并核对准确 URI，不能据此判出流
+    case: TC-ONVIF-MEDIA-002
+  - id: ONVIF-MEDIA-003
+    name: 独立主辅媒体解码
+    operation: GetStreamUri 后 RTSP PLAY
+    version: Media1 与 RTSP/1.0
+    business: 主辅预览
+    status: "已实现且已验证"
+    sdk: SDK 只返回地址
+    implementation: "DeviceMedia.rtsp 与 RtspServer"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-003"
+    gap: "内存 SOAP、媒体配置和帧计划"
+    module: 媒体出口
+    dependency: RTSP 服务和独立解码器
+    mock_contract: "按返回地址检查两路内存帧计划的素材、编码、尺寸和每秒帧数与 Profile 一致"
+    acceptance: 从返回地址解出两种目标画面，声明和实测编码、尺寸、帧率一致
+    case: TC-ONVIF-MEDIA-003
+  - id: ONVIF-MEDIA-004
+    name: 多通道配置与独立选流
+    operation: ProfileToken / SourceToken
+    version: Media1 ver10
+    business: NVR 主辅路由
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "SharedCamera.profiles、OnvifMedia"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-004"
+    gap: "主选通道保留 main、sub，其他使用通道前缀"
+    module: 按通道的配置目录
+    dependency: 可注入媒体 SDK
+    mock_contract: "两通道各两条 Profile 和地址独立，C1 主流不可用时 C2 可读，错误令牌不回退"
+    acceptance: 两通道各两流唯一，停 C1 不影响 C2，错误 token 不转默认流
+    case: TC-ONVIF-MEDIA-004
+  - id: ONVIF-MEDIA-005
+    name: 编码参数读取
+    operation: GetVideoEncoderConfigurations / GetVideoEncoderConfigurationOptions
+    version: Media1 ver10
+    business: 编码参数，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifMedia.encoder、options"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-005"
+    gap: "主辅分辨率和帧率固定"
+    module: 编码配置适配器
+    dependency: Onvif-Proxy
+    mock_contract: "逐个编码配置比对 Profile 和可选分辨率、帧率及码率范围"
+    acceptance: 读取配置与 Profile 及实际帧匹配，选项未超出编码器能力
+    case: TC-ONVIF-MEDIA-005
+  - id: ONVIF-MEDIA-006
+    name: 编码参数写入
+    operation: SetVideoEncoderConfiguration
+    version: Media1 ver10
+    business: 设备配置，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "SharedCamera.bitrate、DeviceMedia.settings、Video.Block"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-006"
+    gap: "可写项为码率上限 64 至 2048 kbps"
+    module: 编码配置适配器
+    dependency: 编码器和 SDK
+    mock_contract: "主流码率写后回读，拒绝越界值和忙时更改，重新绑定后主辅配置独立保留"
+    acceptance: 写后回读、重启验证，再独立解码。无效输入不干扰已有流
+    case: TC-ONVIF-MEDIA-006
+    phase: 3
+  - id: ONVIF-MEDIA-007
+    name: Media2 配置枚举
+    operation: GetProfiles
+    version: Media2 ver20
+    business: 进阶视频，平台路径待确认
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifMedia.profile、GetProfiles"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-007"
+    gap: "支持 All、VideoSource、VideoEncoder 和 PTZ"
+    module: Media2 适配器
+    dependency: Onvif-Proxy
+    mock_contract: "Media2 联合过滤 Token 和 Type，排除无关来源，旧 Media1 列表保持可读"
+    acceptance: 按 Type 和 Token 过滤，Media1 旧客户端继续可用
+    case: TC-ONVIF-MEDIA-007
+  - id: ONVIF-MEDIA-008
+    name: Media2 视频选流
+    operation: GetStreamUri
+    version: Media2 ver20
+    business: H.265 兼容，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifMedia.dispatch、SharedCamera.stream"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-008"
+    gap: "单播 RTSP 选流，未进行媒体解码"
+    module: Media2 适配器
+    dependency: SDK 与 H.265 解码器
+    mock_contract: "Media2 返回的 C2 地址对应 H.265 内存源与编码配置，错误协议被拒"
+    acceptance: 用 Protocol 和 ProfileToken 取得 Uri，实解 H.265，错误协议拒绝
+    case: TC-ONVIF-MEDIA-008
+  - id: ONVIF-MEDIA-009
+    name: 设备快照
+    operation: GetSnapshotUri / HTTP GET
+    version: Media1 或 Media2
+    business: 快照，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifMedia.snapshot、SharedCamera.jpeg"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-009"
+    gap: "30 秒一次性授权，使用二进制替身"
+    module: 快照出口
+    dependency: 帧缓存及 HTTP 服务
+    mock_contract: "一次性快照地址提供指定来源的 Mock JPEG 字节和采集 UTC，重用与错误令牌均拒绝"
+    acceptance: 取 JPEG 并解码确认通道和采集时间，错误 token 无图像
+    case: TC-ONVIF-MEDIA-009
+  - id: ONVIF-MEDIA-010
+    name: 成像选项与查询
+    operation: GetOptions / GetImagingSettings
+    version: Imaging ver20
+    business: 图像控制，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifMedia.image、SharedCamera.image"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-010"
+    gap: "亮度、对比度、饱和度三个整数项"
+    module: 成像配置
+    dependency: Onvif-Proxy
+    mock_contract: "按源核对亮度、对比度和饱和度的当前值及上下限，未知来源拒绝"
+    acceptance: 按视频源读取当前值和有效范围，未知源拒绝
+    case: TC-ONVIF-MEDIA-010
+    phase: 3
+  - id: ONVIF-MEDIA-011
+    name: 成像参数调整
+    operation: SetImagingSettings
+    version: Imaging ver20
+    business: 画面参数，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "SharedCamera.image、Video.Picture、Video.Block"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-011"
+    gap: "取值 0 至 100，FFmpeg 画面联动未作视觉检测"
+    module: 成像配置和滤镜
+    dependency: SDK 和媒体引擎
+    mock_contract: "亮度写后读回，越界值不生效，未指定的对比度和饱和度保持"
+    acceptance: 写后读回，超界值不生效，启用画面联动时核对同素材亮度变化
+    case: TC-ONVIF-MEDIA-011
+    phase: 3
+  - id: ONVIF-MEDIA-012
+    name: 平台代理与停播清理
+    operation: RTSP SETUP / PLAY / TEARDOWN
+    version: RTSP/1.0
+    business: OnvifMedia.start 和 stop
+    status: 不适用
+    sdk: SDK 提供媒体地址，ZLM 持有代理
+    implementation: "OnvifEngine.start 仅广告源"
+    evidence: "OnvifMedia 源码和配对流实验"
+    gap: "未以默认引擎证明平台完整接入"
+    module: 媒体租约与平台观察
+    dependency: Voglander、ZLM、独立解码器
+    acceptance: 从 ZLM 输出解码后仅停本次 stream，代理和读者回收，其他读者继续
+    case: TC-ONVIF-MEDIA-012
+    track: 外部
+  - id: ONVIF-MEDIA-013
+    name: 设备源读者隔离
+    operation: RTSP PLAY / TEARDOWN
+    version: 本仓设计
+    business: 独立双读者
+    status: "已实现且已验证"
+    sdk: 沿用现有入口
+    implementation: "RtspServer.Client 和 Stream"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-MEDIA-013"
+    gap: "内存 SOAP、媒体配置和帧计划"
+    module: 设备 RTSP 出口
+    dependency: 两个独立读者
+    mock_contract: "直连主流的两个内存读者独立推进，释放一个不影响另一个，重复关闭幂等"
+    acceptance: 直接连接源，停一个读者时另一路可解，最后关闭只释放本次资源
+    case: TC-ONVIF-MEDIA-013
+- protocol: ONVIF
+  category: REPLAY
+  task: T-ONVIF-REPLAY
+  phase: 2
+  priority: P1
+  name: 录像与回放服务
+  design: protocols/onvif/recording-and-replay.md
+  requires:
+  - T-ONVIF-MEDIA
+  - T-MEDIA-ARCHIVE
+  scope: 将 Search 和 Replay 映射到同一通道索引，区分整段和按 UTC 定位，阶段 3 再接实际录像任务
+  done: 检索与独立 PLAY 窗口命中正确片段，两个读者进度隔离。双协议另验
+  capabilities:
+  - id: ONVIF-REPLAY-001
+    name: 录像服务发现
+    operation: GetServices / GetServiceCapabilities
+    version: Recording、Search、Replay ver10
+    business: 设备录像 capabilities
+    status: "已实现且已验证"
+    sdk: 按 OnvifServer.Config 动态启用
+    implementation: "OnvifOptions.resolve 和 SDK Config"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-001"
+    gap: "模拟录像提供方与内存回放游标"
+    module: 录像能力适配器
+    dependency: 授权归档源
+    mock_contract: "未启用、固定回放、带时段回放三种目录逐级增开服务，逐一读取能力"
+    acceptance: 未配置时不声明，配置固定 URI 后仅 Recording 和 Replay，再加区间才有 Search
+    case: TC-ONVIF-REPLAY-001
+  - id: ONVIF-REPLAY-002
+    name: 录像列表与配置
+    operation: GetRecordings / GetRecordingConfiguration
+    version: Recording ver10
+    business: 独立核验设备录像目录
+    status: "已实现且已验证"
+    sdk: SDK 固定 lab-replay
+    implementation: "SDK OnvifReplay"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-002"
+    gap: "模拟录像提供方与内存回放游标"
+    module: 录像目录适配器
+    dependency: 配对或支持录像的 SDK
+    mock_contract: "三条设备归档逐项回查来源和轨道，未知记录被拒"
+    acceptance: 核对返回 token 和来源，按 token 回查同一配置，不存在的记录拒绝
+    case: TC-ONVIF-REPLAY-002
+  - id: ONVIF-REPLAY-003
+    name: 录像覆盖信息
+    operation: GetRecordingInformation
+    version: Search ver10
+    business: 独立核验设备时段
+    status: "已实现且已验证"
+    sdk: OnvifRecordingSearch.dispatch
+    implementation: "DeviceMedia.rtspClip 与 SDK OnvifRecordingSearch"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-003"
+    gap: "模拟录像提供方与内存回放游标"
+    module: 录像目录适配器
+    dependency: 片段索引
+    mock_contract: "相邻片段合并后的最早、最晚 UTC 与视频轨道一致，未封存记录不可见"
+    acceptance: 按记录读回轨道和最早、最晚时间，与已封存文件比对，暂存文件不可见
+    case: TC-ONVIF-REPLAY-003
+  - id: ONVIF-REPLAY-004
+    name: 开始检索
+    operation: FindRecordings
+    version: Search ver10
+    business: OnvifDeviceRecording.search
+    status: "已实现且已验证"
+    sdk: RecordingClient.search 与 OnvifRecordingSearch
+    implementation: "SDK OnvifRecordingSearch"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-004"
+    gap: "仅支持全量和 token 过滤"
+    module: 检索适配器
+    dependency: 已封存索引
+    mock_contract: "有效范围返回独立搜索令牌，非法范围或租期不占用 32 个搜索名额"
+    acceptance: 合法 Scope 和 KeepAliveTime 获独立 SearchToken，错误参数不占用搜索会话
+    case: TC-ONVIF-REPLAY-004
+  - id: ONVIF-REPLAY-005
+    name: 结果分页与时间过滤
+    operation: GetRecordingSearchResults
+    version: Search ver10
+    business: 设备录像查询结果
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifRecordingSearch、SharedRecordings"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-005"
+    gap: "服务按源和录像过滤，UTC 相交由客户端计算"
+    module: 检索适配器
+    dependency: 多段归档及上游扩展
+    mock_contract: "按源分页后以半开 UTC 区间比对空洞、相邻边界和跨段结果，完成页无重复"
+    acceptance: 分页完成后对照半开区间交集，空洞与相邻边界无命中，无重项或遗漏
+    case: TC-ONVIF-REPLAY-005
+  - id: ONVIF-REPLAY-006
+    name: 结束检索和到期回收
+    operation: GetSearchState / EndSearch
+    version: Search ver10
+    business: 设备录像检索清理
+    status: "已实现且已验证"
+    sdk: RecordingClient.SearchSession.close 与 OnvifRecordingSearch
+    implementation: "SDK OnvifRecordingSearch"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-006"
+    gap: "模拟录像提供方与内存回放游标"
+    module: 检索会话
+    dependency: 独立 SOAP 客户端
+    mock_contract: "搜索完成与中断均可回收，已结束和过期令牌失效，其他查询继续可读"
+    acceptance: 完成及中断后 EndSearch 释放，过期 token 被拒，其他查询仍可读
+    case: TC-ONVIF-REPLAY-006
+  - id: ONVIF-REPLAY-007
+    name: 映射回放地址
+    operation: GetReplayUri
+    version: Replay ver10
+    business: OnvifDeviceRecording.play
+    status: "已实现且已验证"
+    sdk: RecordingClient.replayUri 与 OnvifReplay
+    implementation: "OnvifOptions.resolve 与 SDK OnvifReplay"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-007"
+    gap: "模拟录像提供方与内存回放游标"
+    module: 录像地址解析器
+    dependency: 同主机 RTSP 出口
+    mock_contract: "指定令牌解析到对应封存轨道地址，未完成录像和错误协议均不回退直播"
+    acceptance: 仅命中令牌返回对应归档的地址，未完成或无匹配时不打开直播
+    case: TC-ONVIF-REPLAY-007
+  - id: ONVIF-REPLAY-008
+    name: 整段归档解码
+    operation: RTSP PLAY 到 EOF
+    version: RTSP/1.0
+    business: 设备录像基础播放
+    status: "已实现且已验证"
+    sdk: SDK 负责地址发现
+    implementation: "DeviceMedia.rtspClip 和 RtspServer"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-008"
+    gap: "模拟录像提供方与内存回放游标"
+    module: 有限归档发布者
+    dependency: RTSP 服务和独立解码器
+    mock_contract: "沿归档地址检查 2400 个内存帧索引的 UTC 与红蓝素材切换，EOF 只回调一次并释放引用"
+    acceptance: 从实际 URI 解至 EOF，逐帧校验颜色或摘要，读者与发布进程释放
+    case: TC-ONVIF-REPLAY-008
+  - id: ONVIF-REPLAY-009
+    name: 指定 UTC 窗口回放与定位
+    operation: PLAY Range clock / Immediate
+    version: Streaming 6
+    business: 设备录像播放与重定位
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifReplay、ReplayRequest、Stream"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-009"
+    gap: "支持正向连续片段，使用模拟帧时钟"
+    module: 回放会话与媒体出口
+    dependency: 具备定时回放的 RTSP 双端
+    mock_contract: "clock 范围及倍速回执正确，Immediate 重定位后从新 UTC 取帧，空洞被拒"
+    acceptance: 独立核对 Range、响应与解码帧内 UTC，重新定位后旧帧不出现
+    case: TC-ONVIF-REPLAY-009
+  - id: ONVIF-REPLAY-010
+    name: 设备录像任务查询
+    operation: GetRecordingJobs / GetRecordingJobConfiguration
+    version: Recording ver10
+    business: 设备录像任务面板
+    status: "已实现且已验证"
+    sdk: OnvifRecordingJob 与 RecordingClient.jobs
+    implementation: "OnvifBinding 受管目录与 SDK OnvifRecordingJob"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-010"
+    gap: "实际部署按录像模式配置认证和存储"
+    module: 录像任务适配器
+    dependency: 凭据与独立目录
+    mock_contract: "录像任务与记录令牌分离，列表及配置关联一致，混用令牌被拒"
+    acceptance: 列出已配置任务并回查配置，任务和记录令牌分离且正确关联
+    case: TC-ONVIF-REPLAY-010
+    phase: 3
+  - id: ONVIF-REPLAY-011
+    name: 设备录像控制及回读
+    operation: SetRecordingJobMode / GetRecordingJobState
+    version: Recording ver10
+    business: OnvifDeviceRecording.mode
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifRecordingJob、SharedRecordings、Archive"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-011"
+    gap: "需鉴权，验证作业契约和索引，不写实片"
+    module: 录像任务适配器
+    dependency: FFmpeg、FFprobe 和独立目录
+    mock_contract: "只读模式拒绝启录，Mock 写入器故障和录制中均隐藏暂存项，转 Idle 封存后可查"
+    acceptance: Active 后确认有数据，Idle 后核对封存、可检索及可解码，失败不暴露半文件
+    case: TC-ONVIF-REPLAY-011
+    phase: 3
+  - id: ONVIF-REPLAY-012
+    name: 同一通道双协议共用录像库
+    operation: RecordingToken / TrackToken 映射
+    version: Recording ver10 与 GB
+    business: 国标与 ONVIF 交叉核验
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "RecordingProvider、DeviceMedia.continuous、Archive"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-REPLAY-012"
+    gap: "启用 recordings，共用设备本地封片索引"
+    module: 统一录像索引
+    dependency: Onvif-Proxy 与录像引擎
+    mock_contract: "国标与 ONVIF 游标在相同 UTC 定位同帧，空洞一致，关闭一个读者保留另一路引用"
+    acceptance: 两协议取同一 UTC 秒对应相同画面标记，空洞一致，停止一路不删另一路在读文件
+    case: TC-ONVIF-REPLAY-012
+  - id: ONVIF-REPLAY-013
+    name: 平台云录像
+    operation: 平台 cloud-recording
+    version: 平台内部
+    business: OnvifCloudRecordingController
+    status: 不适用
+    sdk: 由平台及媒体节点托管
+    implementation: "OnvifEngine 提供源地址"
+    evidence: "平台控制器源码"
+    gap: "模拟器只供输入媒体"
+    module: 集成环境
+    dependency: Voglander 与 ZLM
+    acceptance: 设备录像服务关闭时仍可独立验证平台侧录制，云端结果不计设备录像
+    case: TC-ONVIF-REPLAY-013
+    track: 外部
+- protocol: GB
+  category: CONFIG
+  task: T-GB-CONFIG
+  phase: 3
+  priority: P1
+  name: 配置与远控
+  design: protocols/gb28181/device-control.md
+  requires:
+  - T-GB-QUERY
+  scope: 只读 BasicParam 可先行，写入和重启检查文件快照，布撤防、复位与录像控制分别接通
+  done: 参数重启后可读，越界保持旧值，手动和计划录像能查到新片
+  capabilities:
+  - id: GB-CONFIG-001
+    name: 设备配置查询
+    operation: ConfigDownload
+    version: 2016/2022
+    business: config/download
+    status: "已实现且已验证"
+    sdk: DeviceConfigDownloadResponse
+    implementation: "GbCommands.query"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-001"
+    gap: "按设备映射范围核对命令与回读"
+    module: 配置读取
+    dependency: 设备配置
+    mock_contract: "读取 BasicParam 名称和注册心跳参数，拒绝未知配置类别"
+    acceptance: BasicParam 与运行版本对应
+    case: TC-GB-CONFIG-001
+    phase: 1
+  - id: GB-CONFIG-002
+    name: 基础参数修改
+    operation: Control DeviceConfig
+    version: 2016/2022
+    business: config/set
+    status: "已实现且已验证"
+    sdk: DeviceConfigControlMessageHandler
+    implementation: "GbCommands.control、VirtualDevice.configure"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-002"
+    gap: "按设备映射范围核对命令与回读"
+    module: 配置写入
+    dependency: 配置存储
+    mock_contract: "配置整组校验，非法租期不改名，模拟重启后从保存快照回读"
+    acceptance: 改名写后读回，重启保留，非法值整组拒绝
+    case: TC-GB-CONFIG-002
+  - id: GB-CONFIG-003
+    name: 远程重启
+    operation: TeleBoot Boot
+    version: 2016/2022
+    business: device-cmd/reboot
+    status: "已实现且已验证"
+    sdk: DeviceControlTeleBoot
+    implementation: "GbService.message、VirtualDevice.Boot.reboot"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-003"
+    gap: "按设备映射范围核对命令与回读"
+    module: 设备生命周期
+    dependency: SIP 上级
+    mock_contract: "TeleBoot 在应答后调用重启端口，原事务及同 SN 重放均只重启一次"
+    acceptance: 重复控制只增一代，重注册后身份一致
+    case: TC-GB-CONFIG-003
+  - id: GB-CONFIG-004
+    name: 布防
+    operation: GuardCmd SetGuard
+    version: 2016/2022
+    business: device-cmd/guard
+    status: "已实现且已验证"
+    sdk: DeviceControlGuard
+    implementation: "GbCommands.control、VirtualDevice.Boot.change"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-004"
+    gap: "按设备映射范围核对命令与回读"
+    module: 布防控制
+    dependency: 事件引擎
+    mock_contract: "目标布防后状态可查，运动侦测经主动报警端口发出"
+    acceptance: 结果成功后状态可读，注入事件可达
+    case: TC-GB-CONFIG-004
+  - id: GB-CONFIG-005
+    name: 撤防
+    operation: GuardCmd ResetGuard
+    version: 2016/2022
+    business: device-cmd/guard
+    status: "已实现且已验证"
+    sdk: DeviceControlGuard
+    implementation: "GbCommands.control、VirtualDevice.Boot.change"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-005"
+    gap: "按设备映射范围核对命令与回读"
+    module: 布防控制
+    dependency: 事件引擎
+    mock_contract: "撤防只影响指定通道，抑制后续主动报警，拒绝无效命令"
+    acceptance: 撤防后指定布防类事件被抑制
+    case: TC-GB-CONFIG-005
+  - id: GB-CONFIG-006
+    name: 报警复位
+    operation: AlarmCmd ResetAlarm
+    version: 2016/2022
+    business: alarm/control
+    status: "已实现且已验证"
+    sdk: DeviceControlAlarm
+    implementation: "GbCommands.control、GbEvents"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-006"
+    gap: "仅支持已映射的报警类型"
+    module: 告警控制
+    dependency: 事件引擎
+    mock_contract: "按通道、方式及类型复位锁存，其他报警保留，未知组合被拒绝"
+    acceptance: 仅匹配方式和类型的锁存被清除
+    case: TC-GB-CONFIG-006
+  - id: GB-CONFIG-007
+    name: 启动手动录像
+    operation: RecordCmd Record
+    version: 2016/2022
+    business: record/start
+    status: "已实现且已验证"
+    sdk: DeviceControlRecordCmd
+    implementation: "GbCommands.control、Archive.start"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-007"
+    gap: "按设备映射范围核对命令与回读"
+    module: 录像控制
+    dependency: 录像引擎
+    mock_contract: "手录指令仅打开一次模拟写入端口，重复投递不建新段，拒绝子码流"
+    acceptance: 响应后写入量递增，重复请求不重复建段
+    case: TC-GB-CONFIG-007
+  - id: GB-CONFIG-008
+    name: 停止手动录像
+    operation: RecordCmd StopRecord
+    version: 2016/2022
+    business: record/stop
+    status: "已实现且已验证"
+    sdk: DeviceControlRecordCmd
+    implementation: "GbCommands.control、Archive.cancel"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-008"
+    gap: "按设备映射范围核对命令与回读"
+    module: 录像控制
+    dependency: 录像引擎
+    mock_contract: "停录后读取模拟封口片段起止时间，按通道和录像类型隔离"
+    acceptance: 封口后检索到本段并解码末帧
+    case: TC-GB-CONFIG-008
+  - id: GB-CONFIG-009
+    name: 强制关键帧
+    operation: IFrameCmd
+    version: 2022 A.2.3.1.7
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: DeviceControlMessageHandler 匹配 IFameCmd
+    implementation: "DeviceMedia.keyframe、Stream.control / video"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-009"
+    gap: "限当前直播的随机访问点"
+    module: 关键帧调度
+    dependency: Sip-Proxy 和编码器
+    mock_contract: "标准和兼容拼写分别到达关键帧端口，非 SDK 档兼容拼写及离线请求被拒绝"
+    acceptance: 标准指令与兼容指令分别取到新关键帧
+    case: TC-GB-CONFIG-009
+  - id: GB-CONFIG-010
+    name: 录像计划
+    operation: DeviceConfig VideoRecordPlan
+    version: '2022'
+    business: 设备参数扩展
+    status: "已实现且已验证"
+    sdk: VideoRecordPlanConfig
+    implementation: "GbPlan、VirtualDevice.Boot.change、Archive.schedule"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-CONFIG-010"
+    gap: "按设备映射范围核对命令与回读"
+    module: 计划管理
+    dependency: 录像引擎
+    mock_contract: "跨午夜录像计划下发 UTC 时段，校验拒绝与调度回滚，恢复后滚动到下周并可取消"
+    acceptance: 跨日计划定时开停并生成两侧正确时间索引
+    case: TC-GB-CONFIG-010
+- protocol: GB
+  category: PTZ
+  task: T-GB-PTZ
+  phase: 3
+  priority: P1
+  name: 云台、镜头和预置位
+  design: protocols/gb28181/ptz.md
+  requires:
+  - T-GB-CATALOG
+  scope: 解析镜头与控制字节；按单调时钟推进姿态；实现预置、巡航、扫描与超时停止
+  done: 停止后姿态稳定，重复相对命令不重复移动
+  capabilities:
+  - id: GB-PTZ-001
+    name: 基础方向
+    operation: PTZCmd 01/02/04/08
+    version: 2016/2022
+    business: ptz/control
+    status: "已实现且已验证"
+    sdk: PTZInstructionFormat
+    implementation: "GbPtz.decode、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-001"
+    gap: "内存云台、镜头和预置配置"
+    module: 云台状态
+    dependency: 通道模型
+    mock_contract: "四方向真实指令驱动云台至限位，另一轴和其他通道不动，坏校验被拒绝"
+    acceptance: 四方向分别改变目标轴并受限位保护
+    case: TC-GB-PTZ-001
+  - id: GB-PTZ-002
+    name: 组合方向
+    operation: PTZCmd 方向位组合
+    version: 2016/2022
+    business: ptz/control
+    status: "已实现且已验证"
+    sdk: PTZInstructionBuilder
+    implementation: "GbPtz.decode、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-002"
+    gap: "内存云台、镜头和预置配置"
+    module: 云台状态
+    dependency: 通道模型
+    mock_contract: "斜向向量按不同速度移动两轴，左右和上下冲突均拒绝"
+    acceptance: 斜向同时改变两轴，反向冲突拒绝
+    case: TC-GB-PTZ-002
+  - id: GB-PTZ-003
+    name: 变倍
+    operation: PTZCmd 10/20
+    version: 2016/2022
+    business: ptz/control
+    status: "已实现且已验证"
+    sdk: PTZInstructionFormat
+    implementation: "GbPtz.decode、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-003"
+    gap: "内存云台、镜头和预置配置"
+    module: 云台状态
+    dependency: 通道模型
+    mock_contract: "变倍按高四位速度单调放大和缩小，双向限位及冲突命令均生效"
+    acceptance: 放大缩小单调且不越界
+    case: TC-GB-PTZ-003
+  - id: GB-PTZ-004
+    name: 聚焦
+    operation: PTZCmd 41/42
+    version: 2022 A.3
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: PTZInstructionFormat
+    implementation: "GbPtz.decode、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-004"
+    gap: "内存云台、镜头和预置配置"
+    module: 镜头状态
+    dependency: 通道模型
+    mock_contract: "聚焦正反向改变焦点，FI 停止后保持，拒绝双向冲突"
+    acceptance: 方向反转后焦点反向，40 停止
+    case: TC-GB-PTZ-004
+  - id: GB-PTZ-005
+    name: 光圈
+    operation: PTZCmd 44/48
+    version: 2022 A.3
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: PTZInstructionFormat
+    implementation: "GbPtz.decode、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-005"
+    gap: "内存云台、镜头和预置配置"
+    module: 镜头状态
+    dependency: 通道模型
+    mock_contract: "光圈开合改变镜头读数且不影响方位与焦点，拒绝冲突位"
+    acceptance: 开合改变目标字段且不改变方位
+    case: TC-GB-PTZ-005
+  - id: GB-PTZ-006
+    name: 停止
+    operation: PTZCmd 00/40
+    version: 2022 A.3
+    business: ptz/stop
+    status: "已实现且已验证"
+    sdk: DeviceControlPtz
+    implementation: "GbPtz.decode、CameraHead.stop"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-006"
+    gap: "内存云台、镜头和预置配置"
+    module: 云台状态
+    dependency: 通道模型
+    mock_contract: "00 停 PTZ 保留 FI，40 停 FI 保留 PTZ，跨看门狗期限姿态稳定"
+    acceptance: 停后两次读数相同，旧定时器无效
+    case: TC-GB-PTZ-006
+  - id: GB-PTZ-007
+    name: 设置预置位
+    operation: PTZCmd 81
+    version: 2016/2022
+    business: ptz/preset
+    status: "已实现且已验证"
+    sdk: PTZInstructionBuilder
+    implementation: "GbPtz.decode、CameraHead.command"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-007"
+    gap: "内存云台、镜头和预置配置"
+    module: 预置位
+    dependency: 配置存储
+    mock_contract: "同编号覆盖保留令牌，重复设置不重复保存，重建机头后预置位仍可读"
+    acceptance: 同编号再次设置只更新一次
+    case: TC-GB-PTZ-007
+  - id: GB-PTZ-008
+    name: 预置位查询
+    operation: PresetQuery
+    version: 2016/2022
+    business: query-preset
+    status: "已实现且已验证"
+    sdk: PresetQueryResponse
+    implementation: "GbPtz.read"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-008"
+    gap: "内存云台、镜头和预置配置"
+    module: 预置位
+    dependency: 独立 SIP 上级
+    mock_contract: "分通道核对预置位编号、名称和列表数量，其他通道无该项"
+    acceptance: 编号和名称与保存结果一致
+    case: TC-GB-PTZ-008
+  - id: GB-PTZ-009
+    name: 调用预置位
+    operation: PTZCmd 82
+    version: 2016/2022
+    business: ptz/preset
+    status: "已实现且已验证"
+    sdk: PTZInstructionBuilder
+    implementation: "GbPtz.decode、CameraHead.go"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-009"
+    gap: "内存云台、镜头和预置配置"
+    module: 预置位
+    dependency: 配置存储
+    mock_contract: "偏离后调用预置位，读回保存的水平角、垂直角与倍率"
+    acceptance: 离开后调用回到保存位置和倍率
+    case: TC-GB-PTZ-009
+  - id: GB-PTZ-010
+    name: 删除预置位
+    operation: PTZCmd 83
+    version: 2016/2022
+    business: ptz/preset
+    status: "已实现且已验证"
+    sdk: PTZInstructionBuilder
+    implementation: "GbPtz.decode、CameraHead.command"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-010"
+    gap: "内存云台、镜头和预置配置"
+    module: 预置位
+    dependency: 配置存储
+    mock_contract: "拒绝删除巡航引用点，解除引用后可删除，再调用被拒且不移动"
+    acceptance: 删除后列表无此项，再调用不移动
+    case: TC-GB-PTZ-010
+  - id: GB-PTZ-011
+    name: 巡航
+    operation: PTZCmd 84 至 88
+    version: 2022 A.3
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: PTZInstructionFormat
+    implementation: "GbPtz.decode、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-011"
+    gap: "内存云台、镜头和预置配置"
+    module: 巡航调度
+    dependency: 预置位
+    mock_contract: "双点巡航按序驻留并到达，停止后不再切点，拒绝未知组"
+    acceptance: 按序访问两点，驻留可量测，停止无后续动作
+    case: TC-GB-PTZ-011
+  - id: GB-PTZ-012
+    name: 自动扫描
+    operation: PTZCmd 89/8A
+    version: 2022 A.3
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: PTZInstructionFormat
+    implementation: "GbPtz.decode、CameraHead.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-012"
+    gap: "内存云台、镜头和预置配置"
+    module: 扫描调度
+    dependency: 云台模型
+    mock_contract: "缺扫描边界时拒绝启动，设定后两端换向并可停止"
+    acceptance: 到左右边界换向且停止生效
+    case: TC-GB-PTZ-012
+  - id: GB-PTZ-013
+    name: 辅助开关
+    operation: PTZCmd 8C/8D
+    version: 2022 A.3
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: PTZInstructionFormat
+    implementation: "GbPtz.decode、CameraHead.command"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-013"
+    gap: "内存云台、镜头和预置配置"
+    module: 辅助控制
+    dependency: 通道模型
+    mock_contract: "重复辅助开关指令幂等，关闭可读，编号零被拒绝"
+    acceptance: 指定开关正确变化，重复包不重复步进
+    case: TC-GB-PTZ-013
+  - id: GB-PTZ-014
+    name: 巡航信息
+    operation: CruiseTrackListQuery、CruiseTrackQuery
+    version: '2022'
+    business: 轨迹日志
+    status: "已实现且已验证"
+    sdk: CruiseTrackResponse
+    implementation: "GbPtz.read"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-014"
+    gap: "内存云台、镜头和预置配置"
+    module: 巡航调度
+    dependency: 独立对端
+    mock_contract: "巡航总表与明细组名、点序、驻留和速度一致，其他通道不泄露"
+    acceptance: 列表与轨迹明细点序一致
+    case: TC-GB-PTZ-014
+  - id: GB-PTZ-015
+    name: 精准位置
+    operation: PTZPosition
+    version: '2022'
+    business: 设备扩展状态
+    status: "已实现且已验证"
+    sdk: PTZPositionResponse
+    implementation: "GbPtz.position"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-015"
+    gap: "内存云台、镜头和预置配置"
+    module: 云台状态
+    dependency: 独立 SIP 上级
+    mock_contract: "运动中精确位置按角度和倍率读回，停止后三个轴保持稳定"
+    acceptance: 运动中变化，停止后稳定
+    case: TC-GB-PTZ-015
+- protocol: ONVIF
+  category: PTZ
+  task: T-ONVIF-PTZ
+  phase: 3
+  priority: P1
+  name: 云台与预置位
+  design: protocols/onvif/ptz.md
+  requires:
+  - T-ONVIF-DEVICE
+  scope: 复用 SDK 云台、坐标转换和预置位，接通状态接口后再验跨协议停止
+  done: 单协议可移动、停止、读回，另一相机不变。共享姿态另验
+  capabilities:
+  - id: ONVIF-PTZ-001
+    name: 云台状态
+    operation: GetStatus
+    version: PTZ ver20
+    business: 云台面板状态
+    status: "已实现且已验证"
+    sdk: PtzClient.status 与 OnvifPtz
+    implementation: "OnvifServer 加载 SDK 的 PTZ 服务"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-001"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 云台状态端口
+    dependency: 独立 SOAP 客户端
+    mock_contract: "main 操作后从 sub 读回同一静止姿态，另一通道不变，未知 Profile 被拒"
+    acceptance: main 操作后用 sub 读回对应位置，停止后为 IDLE
+    case: TC-ONVIF-PTZ-001
+  - id: ONVIF-PTZ-002
+    name: 绝对移动
+    operation: AbsoluteMove
+    version: PTZ ver20
+    business: OnvifPtz.move absolute
+    status: "已实现且已验证"
+    sdk: PtzClient.absoluteMove
+    implementation: "SDK OnvifPtz.move"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-002"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 云台状态端口
+    dependency: 独立 SOAP 客户端
+    mock_contract: "三轴绝对位移落在目标值，非法坐标被拒且不改变姿态"
+    acceptance: 移至指定 Position 后读取三轴值，误差各小于 0.02
+    case: TC-ONVIF-PTZ-002
+  - id: ONVIF-PTZ-003
+    name: 相对移动
+    operation: RelativeMove
+    version: PTZ ver20
+    business: OnvifPtz.move relative
+    status: "已实现且已验证"
+    sdk: PtzClient.relativeMove
+    implementation: "SDK OnvifPtz.move"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-003"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 云台状态端口
+    dependency: 独立 SOAP 客户端
+    mock_contract: "sub 相对移动后 main 回读三轴累加值"
+    acceptance: sub 发送 Translation，main 读值等于原值与位移之和，测试点不触边
+    case: TC-ONVIF-PTZ-003
+  - id: ONVIF-PTZ-004
+    name: 连续移动
+    operation: ContinuousMove
+    version: PTZ ver20
+    business: OnvifPtz.move continuous
+    status: "已实现且已验证"
+    sdk: PtzClient.continuousMove
+    implementation: "SDK OnvifPtz.continuous"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-004"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 云台状态端口
+    dependency: 独立 SOAP 客户端
+    mock_contract: "两秒连续移动在模拟时钟推进后显示 MOVING 和对应轴位移"
+    acceptance: 给定正向速度和 2 秒超时，观察 MOVING 和位移增长
+    case: TC-ONVIF-PTZ-004
+  - id: ONVIF-PTZ-005
+    name: 云台停止
+    operation: Stop
+    version: PTZ ver20
+    business: 云台面板停止
+    status: "已实现且已验证"
+    sdk: PtzClient.stop
+    implementation: "SDK OnvifPtz.stop"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-005"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 云台状态端口
+    dependency: 独立 SOAP 客户端
+    mock_contract: "双轴 Stop 后立即静止，推进 120 毫秒读回无漂移"
+    acceptance: 双标志为真，停止后两次采样相隔 120 ms 无持续漂移
+    case: TC-ONVIF-PTZ-005
+  - id: ONVIF-PTZ-006
+    name: 设置预置点
+    operation: SetPreset
+    version: PTZ ver20
+    business: 云台面板保存
+    status: "已实现且已验证"
+    sdk: PtzClient.setPreset
+    implementation: "SDK OnvifPtz.setPreset"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-006"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 预置点映射
+    dependency: 独立 SOAP 客户端
+    mock_contract: "静止时新建预置点，另一 Profile 通过返回的令牌查到该点"
+    acceptance: 静止时省略 token 新建，返回标识可被另一 profile 查到
+    case: TC-ONVIF-PTZ-006
+  - id: ONVIF-PTZ-007
+    name: 查询预置点
+    operation: GetPresets
+    version: PTZ ver20
+    business: 云台面板刷新
+    status: "已实现且已验证"
+    sdk: PtzClient.presets
+    implementation: "SDK OnvifPtz.presets"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-007"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 预置点映射
+    dependency: 独立 SOAP 客户端
+    mock_contract: "特殊字符名称按原文回读，更新预置点时令牌保持不变"
+    acceptance: 写入后从 sub 核对 token 和带特殊字符的名称
+    case: TC-ONVIF-PTZ-007
+  - id: ONVIF-PTZ-008
+    name: 调用预置点
+    operation: GotoPreset
+    version: PTZ ver20
+    business: 云台面板调用
+    status: "已实现且已验证"
+    sdk: PtzClient.gotoPreset
+    implementation: "SDK OnvifPtz.gotoPreset"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-008"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 预置点映射
+    dependency: 独立 SOAP 客户端
+    mock_contract: "离开后可恢复预置点三轴位置，删除后原令牌不能跳转"
+    acceptance: 离开预置位置再调用，读回预期水平位置，删除后调用被拒
+    case: TC-ONVIF-PTZ-008
+  - id: ONVIF-PTZ-009
+    name: 删除预置点
+    operation: RemovePreset
+    version: PTZ ver20
+    business: 云台面板删除
+    status: "已实现且已验证"
+    sdk: PtzClient.removePreset
+    implementation: "SDK OnvifPtz.removePreset"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-009"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 预置点映射
+    dependency: 独立 SOAP 客户端
+    mock_contract: "删除后列表为空，错误调用不改变位置，复用编号时旧令牌失效"
+    acceptance: 读回列表不含原 token，错误调用不改变姿态
+    case: TC-ONVIF-PTZ-009
+  - id: ONVIF-PTZ-010
+    name: 节点与配置查询
+    operation: GetNodes / GetConfigurations / GetConfigurationOptions
+    version: PTZ ver20
+    business: 可用范围探测，独立客户端
+    status: "已实现且已验证"
+    sdk: OnvifPtz.dispatch
+    implementation: "SDK OnvifPtz"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-010"
+    gap: "扩展 SDK 与共享云台状态"
+    module: 云台能力目录
+    dependency: 独立 SOAP 客户端
+    mock_contract: "两组 PTZ 配置均关联有效节点，核对超时及坐标范围并拒绝错误令牌"
+    acceptance: 令牌、配置、节点一致，核对超时和坐标范围，错误令牌失败
+    case: TC-ONVIF-PTZ-010
+  - id: ONVIF-PTZ-011
+    name: 缺轴、超时保护与运动中写入
+    operation: ContinuousMove / SetPreset
+    version: PTZ ver20
+    business: 厂商兼容和异常控制
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifPtz、CameraHead"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-011"
+    gap: "独立计时，按模拟时钟验收"
+    module: 云台状态端口
+    dependency: Onvif-Proxy
+    mock_contract: "省略轴继续移动，单轴超时独立停止，显式零停止，运动中保存预置点被拒"
+    acceptance: 省略轴保留运动，显式零停止，移动中写预置失败，超时自动停
+    case: TC-ONVIF-PTZ-011
+  - id: ONVIF-PTZ-012
+    name: 双协议共享姿态及预置点
+    operation: GetStatus / GetPresets
+    version: PTZ ver20 与 GB
+    business: 同一设备多入口控制
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "PtzPort、SharedControls、CameraHead"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-PTZ-012"
+    gap: "GB 端使用已解析命令对象"
+    module: 设备云台及持久化
+    dependency: 双协议适配器
+    mock_contract: "模拟国标解码后的移动命令由 SOAP 读回并停止，重建机头后保留数字预置点和令牌映射"
+    acceptance: 国标移动后 SOAP 读回同一位置，切换协议停住，重启后预置点仍存在
+    case: TC-ONVIF-PTZ-012
+- protocol: GB
+  category: EVENT
+  task: T-GB-EVENT
+  phase: 3
+  priority: P1
+  name: 事件与订阅
+  design: protocols/gb28181/subscription-and-events.md
+  requires:
+  - T-GB-CATALOG
+  scope: 对话化订阅表、续订和退订；接入目录、告警与定位边沿；加慢订阅隔离
+  done: 独立端核对首报、去重、恢复、到期及停机无残留
+  capabilities:
+  - id: GB-EVENT-001
+    name: 目录订阅
+    operation: SUBSCRIBE Catalog
+    version: 2022 附录 N
+    business: device/subscription/toggle
+    status: "已实现且已验证"
+    sdk: SubscribeCatalogQueryMessageHandler
+    implementation: "GbEvents.subscribe、GbEvents.catalog"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-001"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 订阅管理
+    dependency: SIP 上级
+    mock_contract: "目录首包只报异常，状态不变无新增，单次多页通知仅末页终止"
+    acceptance: 首次通知异常目录，后续只发差量
+    case: TC-GB-EVENT-001
+  - id: GB-EVENT-002
+    name: 报警订阅
+    operation: SUBSCRIBE Alarm
+    version: 2022 §9.11
+    business: device/subscription/toggle
+    status: "已实现且已验证"
+    sdk: SubscribeAlarmQueryMessageHandler
+    implementation: "GbBindings、GbEvents.subscribe / alarm"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-002"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 订阅管理
+    dependency: 事件引擎
+    mock_contract: "两个上级按方式、类型、优先级、通道和半开时间窗独立筛选告警"
+    acceptance: 两个上级不同筛选，各自只收符合条件事件
+    case: TC-GB-EVENT-002
+  - id: GB-EVENT-003
+    name: 移动订阅
+    operation: SUBSCRIBE MobilePosition
+    version: 2022 §9.11
+    business: device/subscription/toggle
+    status: "已实现且已验证"
+    sdk: SubscribeMobilePositionQueryMessageHandler
+    implementation: "GbEvents.reportPosition"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-003"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 订阅管理
+    dependency: 轨迹引擎
+    mock_contract: "移动位置双周期分别触发，取消短周期后长周期仍按原时刻通知"
+    acceptance: 按各自周期发送，取消一方不影响另一方
+    case: TC-GB-EVENT-003
+  - id: GB-EVENT-004
+    name: 续订
+    operation: SUBSCRIBE 正 Expires
+    version: RFC 6665
+    business: refresh
+    status: "已实现且已验证"
+    sdk: SubscribeRegistry 仅按设备键
+    implementation: "GbEvents.subscribe"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-004"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 订阅管理
+    dependency: SIP 上级
+    mock_contract: "同对话新 CSeq 延长租期，拒绝旧序号，重放不改变到期时刻"
+    acceptance: 新 CSeq 续期，同包重放不重复延长
+    case: TC-GB-EVENT-004
+  - id: GB-EVENT-005
+    name: 退订
+    operation: SUBSCRIBE Expires=0
+    version: RFC 6665
+    business: unsubscribe
+    status: "已实现且已验证"
+    sdk: unsubscribe 属于订阅方
+    implementation: "GbEvents.subscribe、GbEngine.notify"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-005"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 订阅管理
+    dependency: SIP 上级
+    mock_contract: "退订发送最后一条通知，旧对话续订返回 481，后续无周期事件"
+    acceptance: 最后通知后静默，旧续订不能复活
+    case: TC-GB-EVENT-005
+  - id: GB-EVENT-006
+    name: 自然到期
+    operation: Subscription-State terminated
+    version: RFC 6665
+    business: 订阅刷新失败
+    status: "已实现且已验证"
+    sdk: 需对话支持
+    implementation: "GbEvents.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-006"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 订阅管理
+    dependency: SIP 上级
+    mock_contract: "到期边界拒绝续订，终止通知只发一次，后续报警不命中过期租约"
+    acceptance: 超时取消计时，续期与到期互斥
+    case: TC-GB-EVENT-006
+  - id: GB-EVENT-007
+    name: 对话内事件
+    operation: NOTIFY
+    version: 2022 §9.11
+    business: 订阅通知
+    status: "已实现且已验证"
+    sdk: sendCatalogChangeNotify 用 MESSAGE
+    implementation: "GbEvents.send、GbEngine.notify"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-007"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 事件适配
+    dependency: Sip-Proxy
+    mock_contract: "NOTIFY 保留对话双标签与 Event 标识，事务重放去重，错标签拒绝，对端 481 释放订阅"
+    acceptance: 对端实际收到 NOTIFY，误路由拒绝，重发不重复消费
+    case: TC-GB-EVENT-007
+  - id: GB-EVENT-008
+    name: 主动报警
+    operation: MESSAGE Notify Alarm
+    version: 2022 §9.4
+    business: 告警列表
+    status: "已实现且已验证"
+    sdk: DeviceAlarmNotify
+    implementation: "GbEvents.alarm、GbEvents.acknowledge"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-008"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 报警状态
+    dependency: 独立 SIP 上级
+    mock_contract: "主动告警按事件去重，核对级别、方式和采集时刻，业务回执与未确认分别计数"
+    acceptance: 独立上级核同一事件的重传关联、级别与时间，设备不重复生成事件
+    case: TC-GB-EVENT-008
+  - id: GB-EVENT-009
+    name: 报警恢复
+    operation: 告警源状态变化
+    version: 业务策略
+    business: 告警恢复
+    status: "已实现且已验证"
+    sdk: SDK 只处理报文
+    implementation: "GbEvents.changed、VirtualDevice.Boot.change"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-009"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 事件引擎
+    dependency: 设备告警开关
+    mock_contract: "视频丢失解除不虚构恢复报警，锁存期间抑制再报，复位后可再次触发"
+    acceptance: 按类型恢复，设备报警锁存等待复位
+    case: TC-GB-EVENT-009
+  - id: GB-EVENT-010
+    name: 历史报警查询
+    operation: "Query AlarmHistory"
+    version: "sip-proxy-1 可选方言"
+    business: "双方显式接入的历史查询"
+    status: "已实现且已验证"
+    sdk: "Sip-Proxy #82 可选扩展"
+    implementation: "AlarmHistoryXml、AlarmHistoryRequests、GbAlarmHistory"
+    evidence: "两轮 Mock · GbAlarmHistoryMock · TC-GB-EVENT-010"
+    gap: "仅双方约定 sip-proxy-1，每绑定每代最近 256 条。旧 Query Alarm 和网关不切换"
+    module: 报警索引
+    dependency: "Sip-Proxy AlarmHistory 双端约定"
+    mock_contract: "验证告警历史的时间窗、方式过滤、分页、绑定隔离、越界及 256 条保留上限"
+    acceptance: 取得契约后按时间及方式核对集合
+    case: TC-GB-EVENT-010
+  - id: GB-EVENT-011
+    name: 精准位置变化
+    operation: SUBSCRIBE PTZPosition
+    version: '2022'
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: SubscribePtzPositionQueryMessageHandler
+    implementation: "GbEvents.reportPosition"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-EVENT-011"
+    gap: "模拟订阅者、事件分发与定时器"
+    module: 订阅管理
+    dependency: 云台状态
+    mock_contract: "精准位置订阅报告运动增量，静止去重，到期后继续移动不再通知"
+    acceptance: 订阅中位置可见，到期不再发送
+    case: TC-GB-EVENT-011
+- protocol: ONVIF
+  category: EVENT
+  task: T-ONVIF-EVENT
+  phase: 3
+  priority: P1
+  name: 事件订阅与拉取
+  design: protocols/onvif/events.md
+  requires:
+  - T-ONVIF-DEVICE
+  scope: 复用 PullPoint 订阅，按订阅隔离游标并对接设备告警源
+  done: 单协议核对起止、空拉、续退订、到期和回收，双协议事件另验
+  capabilities:
+  - id: ONVIF-EVENT-001
+    name: 创建订阅
+    operation: CreatePullPointSubscription
+    version: Events ver10
+    business: OnvifEventService.subscribe
+    status: "已实现且已验证"
+    sdk: EventClient.subscribe
+    implementation: "SDK OnvifEvents"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-001"
+    gap: "扩展 SDK 拉取订阅和模拟属性源"
+    module: 事件订阅适配器
+    dependency: 独立 SOAP 客户端
+    mock_contract: "创建订阅返回有效 PullPoint 地址和 20 秒租期，能通过该地址拉取"
+    acceptance: 取得合法 SubscriptionReference 和有效租期，后续对订阅地址实际拉取
+    case: TC-ONVIF-EVENT-001
+  - id: ONVIF-EVENT-002
+    name: 事件拉取与恢复
+    operation: PullMessages
+    version: Events ver10
+    business: OnvifEventPanel 拉取
+    status: "已实现且已验证"
+    sdk: EventClient.pull
+    implementation: "SDK OnvifEvents.pull"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-002"
+    gap: "扩展 SDK 拉取订阅和模拟属性源"
+    module: 事件订阅适配器
+    dependency: 独立 SOAP 客户端
+    mock_contract: "兼容模式按序拉到运动开始和结束，消费后空拉不重复"
+    acceptance: 第一次按序获得 true 与 false，下一次无新事件返回空列表
+    case: TC-ONVIF-EVENT-002
+  - id: ONVIF-EVENT-003
+    name: 续订
+    operation: Renew
+    version: WS-Notification
+    business: OnvifEventService.renew
+    status: "已实现且已验证"
+    sdk: EventClient.renew
+    implementation: "SDK OnvifEvents.renew"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-003"
+    gap: "扩展 SDK 拉取订阅和模拟属性源"
+    module: 订阅租约
+    dependency: 独立 SOAP 客户端
+    mock_contract: "同一订阅续期后终止时间推进，原地址仍可用"
+    acceptance: 同一订阅续期后 TerminationTime 推进，地址保持可用
+    case: TC-ONVIF-EVENT-003
+  - id: ONVIF-EVENT-004
+    name: 主动退订
+    operation: Unsubscribe
+    version: WS-Notification
+    business: OnvifEventService.unsubscribe
+    status: "已实现且已验证"
+    sdk: EventClient.unsubscribe
+    implementation: "SDK OnvifEvents.unsubscribe"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-004"
+    gap: "扩展 SDK 拉取订阅和模拟属性源"
+    module: 订阅租约
+    dependency: 独立 SOAP 客户端
+    mock_contract: "退订释放订阅并使旧地址返回 Fault"
+    acceptance: 退订后原地址拉取被拒，订阅回收
+    case: TC-ONVIF-EVENT-004
+  - id: ONVIF-EVENT-005
+    name: 自然过期与重新订阅
+    operation: TerminationTime / PullMessages
+    version: Events ver10
+    business: 订阅过期处理
+    status: "已实现且已验证"
+    sdk: SDK 有到期清理逻辑
+    implementation: "SDK OnvifEvents.active"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-005"
+    gap: "扩展 SDK 拉取订阅和模拟属性源"
+    module: 订阅租约
+    dependency: 独立 SOAP 客户端
+    mock_contract: "订阅自然到期中断长等待，旧地址失效，新建订阅可独立拉取"
+    acceptance: 不续订至过期，原地址不可用，新建地址可拉取，旧等待者退出
+    case: TC-ONVIF-EVENT-005
+  - id: ONVIF-EVENT-006
+    name: 事件主题查询与过滤
+    operation: GetEventProperties / Filter
+    version: Events ver10
+    business: 过滤订阅，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "EventFilter、OnvifEvents"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-006"
+    gap: "ConcreteSet 和来源相等过滤子集"
+    module: 事件主题表
+    dependency: Onvif-Proxy
+    mock_contract: "四个公布主题支持按源及并集订阅，排除不匹配事件，非法过滤器不占名额"
+    acceptance: 公布主题能被订阅，只收匹配来源，未知主题不建立订阅
+    case: TC-ONVIF-EVENT-006
+  - id: ONVIF-EVENT-007
+    name: 订阅状态同步
+    operation: SetSynchronizationPoint
+    version: Events ver10
+    business: 重连补状态，独立客户端
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "EventSource、SharedControls"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-007"
+    gap: "以设备当前属性快照为准"
+    module: 属性快照
+    dependency: Onvif-Proxy
+    mock_contract: "运动激活与恢复后分别同步，收到真实属性值为真及假的 Initialized 消息"
+    acceptance: 运动进行中同步返回 Initialized=true，结束后重同步为 false
+    case: TC-ONVIF-EVENT-007
+  - id: ONVIF-EVENT-008
+    name: 动态告警和跨协议关联
+    operation: NotificationMessage
+    version: Events ver10
+    business: 运动、遮挡与故障恢复
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "SharedControls、GbEvents、EventClient"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-008"
+    gap: "检查模拟来源和 UTC，不接平台"
+    module: 事件总线适配器
+    dependency: Onvif-Proxy 与国标适配器
+    mock_contract: "D7 激活与恢复共享告警标识，领域来源、UTC 与序号匹配，重复动作及 D8 无额外消息"
+    acceptance: 只触发 D7 并恢复，独立客户端按序拉取，两协议核对源和 UTC，D8 不串
+    case: TC-ONVIF-EVENT-008
+  - id: ONVIF-EVENT-009
+    name: 拉取背压与订阅隔离
+    operation: PullMessages.MessageLimit
+    version: Core 9
+    business: 并发订阅管理
+    status: "已实现且已验证"
+    sdk: "Onvif-Proxy #8 扩展构建"
+    implementation: "OnvifEvents、ExtendedStartup.contribute"
+    evidence: "两轮 Mock · OnvifContracts · TC-ONVIF-EVENT-009"
+    gap: "每批上限 16，溢出后可请求重新同步"
+    module: 事件队列与计量
+    dependency: 独立并发消费者
+    mock_contract: "上限 17 时分 16 和 2 条有序返回，溢出可观测并可同步，取消长拉取不阻塞其他订阅"
+    acceptance: 请求大于可提供条数时按规范分批返回，取消一端不阻塞其他操作
+    case: TC-ONVIF-EVENT-009
+- protocol: GB
+  category: GPS
+  task: T-GB-GPS
+  phase: 3
+  priority: P1
+  name: 轨迹上报
+  design: protocols/gb28181/mobile-position.md
+  requires:
+  - T-GB-EVENT
+  scope: 保留固定坐标；实现路径插值和时区转换；按绑定控制单点或列表投影
+  done: 轨迹方向、采样间隔和订阅期限与上级记录相符
+  capabilities:
+  - id: GB-GPS-001
+    name: 固定位置
+    operation: MESSAGE MobilePosition
+    version: SDK 兼容
+    business: 设备地图
+    status: "已实现且已验证"
+    sdk: MobilePositionNotify
+    implementation: "GbCommands.positions、GbEvents.changed"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-GPS-001"
+    gap: "模拟轨迹、时间和位置订阅"
+    module: 位置报告
+    dependency: SIP 上级
+    mock_contract: "固定位置按站点时区上报经纬度，身份正确且不同事务序号独立"
+    acceptance: 对端核对时间、经纬度、身份及 SN
+    case: TC-GB-GPS-001
+  - id: GB-GPS-002
+    name: 一次位置请求
+    operation: Query MobilePosition
+    version: SDK 兼容
+    business: query-mobile-position
+    status: "已实现且已验证"
+    sdk: DeviceMobileQueryMessageClientHandler
+    implementation: "GbCommands.query、GbCommands.positions"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-GPS-002"
+    gap: "模拟轨迹、时间和位置订阅"
+    module: 位置查询
+    dependency: 平台确认
+    mock_contract: "一次位置查询按原 SN 返回，零租期应答后无定时任务，未知目标拒绝"
+    acceptance: 与周期订阅区分，一次请求不永久建租约
+    case: TC-GB-GPS-002
+  - id: GB-GPS-003
+    name: 轨迹移动
+    operation: MobilePosition
+    version: 业务策略
+    business: 移动轨迹
+    status: "已实现且已验证"
+    sdk: 单点 DTO
+    implementation: "Track、GbCommands.positions"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-GPS-003"
+    gap: "模拟轨迹、时间和位置订阅"
+    module: 轨迹引擎
+    dependency: 合成时钟
+    mock_contract: "真实轨迹跨日期变更线按短弧东行再转北，核对速度、方向与静止读数"
+    acceptance: 轨迹转弯和停止时方向速度正确
+    case: TC-GB-GPS-003
+  - id: GB-GPS-004
+    name: 位置列表
+    operation: MobilePosition DeviceList
+    version: 2022 A.2.5.6
+    business: 多通道位置
+    status: "已实现且已验证"
+    sdk: MobilePositionNotify 仅顶层坐标
+    implementation: "GbCommands.positions、VirtualDevice.Boot.tick"
+    evidence: "两轮 Mock · GbControlContracts · TC-GB-GPS-004"
+    gap: "镜头方位无值时省略"
+    module: 位置适配
+    dependency: Sip-Proxy
+    mock_contract: "2022 列表独立采样两条通道路线，核对采集时间、坐标及按通道过滤"
+    acceptance: 两项位置独立采集时间及坐标均可回读
+    case: TC-GB-GPS-004
+- protocol: MEDIA
+  category: AUDIO
+  task: T-MEDIA-AUDIO
+  phase: 3
+  priority: P2
+  name: 音频管道
+  design: media/ps-rtp.md
+  requires:
+  - T-MEDIA-RTP
+  - T-MEDIA-SESSION
+  scope: 增加合成音调、采样时钟和双向收发；记录脉冲与画面误差
+  done: 两向音频可辨，停止后无残留且音画偏差可复核
+  capabilities:
+  - id: MEDIA-AUDIO-001
+    name: 合成音频
+    operation: G.711 PCMA
+    version: RTP
+    business: 语音
+    status: "已实现且已验证"
+    sdk: "Packets.tone"
+    implementation: "Packets.tone / Stream.audio"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-AUDIO-001"
+    gap: "合成音调、PCMA 和虚拟时钟"
+    module: AudioSource
+    dependency: 合成音调
+    mock_contract: "从 A 律样本测算音调频率、脉冲节律和周期回绕"
+    acceptance: 独立端解出节律和预期频率
+    case: TC-MEDIA-AUDIO-001
+  - id: MEDIA-AUDIO-002
+    name: 双向音轨
+    operation: RTP 收发
+    version: RTP
+    business: 语音对讲
+    status: "已实现且已验证"
+    sdk: 需双向管道
+    implementation: "Stream.audio / Transport.Udp"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-AUDIO-002"
+    gap: "合成音调、PCMA 和虚拟时钟"
+    module: AudioSession
+    dependency: 双端合成源
+    mock_contract: "双向 PCMA 各自时钟、解码及乱序丢包统计，单向限制和停止隔离"
+    acceptance: 两端不同音调互收，任一端停后各自回收
+    case: TC-MEDIA-AUDIO-002
+  - id: MEDIA-AUDIO-003
+    name: 音画同步
+    operation: 时钟映射
+    version: RTP/PS
+    business: 有声播放
+    status: "已实现且已验证"
+    sdk: 需复用器配合
+    implementation: "DeviceMedia.firstVideoSlot / audioPhase、Rtcp"
+    evidence: "两轮 Mock · MediaContracts · TC-MEDIA-AUDIO-003"
+    gap: "合成音调、PCMA 和虚拟时钟"
+    module: AudioClock
+    dependency: 闪屏样本
+    mock_contract: "比对视频标记与音频脉冲的虚拟时钟偏差、累计漂移及同一 PS 内 PTS"
+    acceptance: 对照脉冲和画面，报告偏差与累计漂移
+    case: TC-MEDIA-AUDIO-003
+- protocol: GB
+  category: TALK
+  task: T-GB-TALK
+  phase: 3
+  priority: P2
+  name: 广播和对讲
+  design: protocols/gb28181/audio-and-talk.md
+  requires:
+  - T-MEDIA-AUDIO
+  - T-GB-REG
+  scope: 分别处理广播反向邀请和上级 Talk，按方向协商并管理收发会话
+  done: 单向及双向分别收音，拒接、取消、重开均可回收
+  capabilities:
+  - id: GB-TALK-001
+    name: 广播通知
+    operation: MESSAGE Broadcast
+    version: 2022 §9.12
+    business: device-cmd/broadcast
+    status: "已实现且已验证"
+    sdk: BroadcastNotifyMessageHandler
+    implementation: "GbDialogs.broadcast、GbDialogs.reverse"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-001"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 语音编排
+    dependency: 语音发送方
+    mock_contract: "广播目标通道反邀指定音源，同 SN 重发不会引起第二次呼叫"
+    acceptance: SourceID 和 TargetID 对应，重复不双呼
+    case: TC-GB-TALK-001
+  - id: GB-TALK-002
+    name: 广播收音
+    operation: 设备发起音频 INVITE
+    version: 2022 §9.12
+    business: 广播设备
+    status: "已实现且已验证"
+    sdk: sendInvitePlayCommand
+    implementation: "GbDialogs.connected、Stream.audio"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-002"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 广播会话
+    dependency: PCMA 发送端
+    mock_contract: "反向广播接收 PCMA，先静音后音调，采样数与峰值可查"
+    acceptance: 设备收到可识别合成音且静音段正确
+    case: TC-GB-TALK-002
+  - id: GB-TALK-003
+    name: 双流程对讲
+    operation: 实时点播和广播
+    version: 2022 §9.12.2
+    business: 独立对端
+    status: "已实现且已验证"
+    sdk: 需组合两个对话
+    implementation: "GbDialogs.partner、Stream.audio"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-003"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 语音编排
+    dependency: 双向音频对端
+    mock_contract: "独立上下行呼叫成对退出，核对双向 440 和 880 Hz 采样"
+    acceptance: 上下行用不同频率均可识别，终止无残留
+    case: TC-GB-TALK-003
+  - id: GB-TALK-004
+    name: 单向 Talk
+    operation: INVITE Talk sendonly
+    version: Voglander 兼容
+    business: live/talk
+    status: "已实现且已验证"
+    sdk: InviteEntity.getInviteTalkBody
+    implementation: "GbOffer、Stream.audio"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-004"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 直连语音
+    dependency: 单向 PCMA 测试端
+    mock_contract: "单向 Talk 仅接收 PCMA，无回送音频包"
+    acceptance: 只接收对端 PCMA 且不反发
+    case: TC-GB-TALK-004
+  - id: GB-TALK-005
+    name: 双向 Talk
+    operation: INVITE Talk sendrecv
+    version: Voglander 兼容
+    business: live/talk
+    status: "已实现且已验证"
+    sdk: deviceInviteTalk 仅上级
+    implementation: "GbOffer、Stream.audio"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-005"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 直连语音
+    dependency: 双向音频测试端
+    mock_contract: "双向 Talk 分别统计发送、接收与解码，错误 SSRC 不计入"
+    acceptance: 两方向分别解码和统计，错源无效
+    case: TC-GB-TALK-005
+  - id: GB-TALK-006
+    name: 音频 RTP
+    operation: PCMA/8000
+    version: RFC 3551/平台
+    business: 对讲帧
+    status: "已实现且已验证"
+    sdk: 需媒体实现
+    implementation: "Stream.audio、Packets.decode"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-006"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 音频收发
+    dependency: PCMA 编解码器
+    mock_contract: "PCMA 每包 160 个样本，时钟每包推进 160，丢包后继续解码"
+    acceptance: 每包 160 样本，丢包后时钟恢复
+    case: TC-GB-TALK-006
+  - id: GB-TALK-007
+    name: 音画同步
+    operation: PS 时间轴或 RTCP SR
+    version: 2022 §4.3
+    business: 音视频预览
+    status: "已实现且已验证"
+    sdk: 需媒体实现
+    implementation: "DeviceMedia、Stream、Packets.ps / senderReport"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-007"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 媒体时钟
+    dependency: 音视频解码端
+    mock_contract: "虚拟时钟对比音频脉冲与视频闪帧、累计漂移和 PS 内 PTS"
+    acceptance: 合成闪帧和脉冲偏移在约定阈值内
+    case: TC-GB-TALK-007
+  - id: GB-TALK-008
+    name: 音频释放
+    operation: BYE 和租约超时
+    version: SIP 2.0/平台
+    business: 停止对讲
+    status: "已实现且已验证"
+    sdk: ByeRequestProcessorClient
+    implementation: "GbDialogs.remove、Stream.finish"
+    evidence: "两轮 Mock · GbDialogContracts · TC-GB-TALK-008"
+    gap: "内存 PCMA 采样与会话，限协商方向"
+    module: 音频会话
+    dependency: SIP 上级
+    mock_contract: "释放后复用原端口，新会话计数清零，结束后无发送者"
+    acceptance: 停止后无音频，端口可复用，迟到包不污染新会话
+    case: TC-GB-TALK-008
+- protocol: CORE
+  category: FAULT
+  task: T-CORE-FAULT
+  phase: 4
+  priority: P1
+  name: 设备故障开关
+  design: platform/fault-simulation.md
+  requires:
+  - T-CORE-API
+  scope: 用本机动作模拟设备掉线、通道中断、断流和恢复。协议异常由独立对端或测试夹具产生
+  done: 目标恢复后可再点播，D8 对照不受影响，重启不恢复旧故障
+  capabilities:
+  - id: CORE-FAULT-001
+    name: 设备局部异常与恢复
+    operation: 断开与恢复
+    version: 内部
+    business: 异常验证
+    status: "已实现且已验证"
+    sdk: 测试替身已有
+    implementation: "VirtualDevice、GbBinding、DeviceMedia.interrupt"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-FAULT-001"
+    gap: "故障范围限设备开关和受影响的会话"
+    module: 设备和通道动作
+    dependency: 隔离设备与对照组
+    mock_contract: "F03 心跳、F04 掉电、F12 通道离线及 F14 单会话断流分别命中、恢复，旧流不复活"
+    acceptance: F03、F04、F12、F14 分别验证命中、恢复和隔离，其他用例按实际归属另测
+    case: TC-CORE-FAULT-001
+- protocol: CORE
+  category: LOAD
+  task: T-CORE-LOAD
+  phase: 4
+  priority: P2
+  name: 批量启停与稳定性
+  design: acceptance/performance.md
+  requires:
+  - T-CORE-API
+  scope: 按配置展开设备、限制启动速率与并发，保留现有任务隔离。由外部对端验证实际接入、媒体和资源
+  done: 按选定范围核实真实身份和停止回收。大档与原生基准分别记录，不阻塞小批交付
+  capabilities:
+  - id: CORE-LOAD-001
+    name: 批量信令
+    operation: GB UDP
+    version: 本仓
+    business: 批量验收
+    status: "已实现且已验证"
+    sdk: 1.8.10
+    implementation: "Coordinator、DeviceManager.bulk、GbBinding"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-001"
+    gap: "六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离"
+    module: Coordinator
+    dependency: 独立上级
+    mock_contract: "两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零"
+    acceptance: 按窗比对真实身份，清理后复跑
+    case: TC-CORE-LOAD-001
+  - id: CORE-LOAD-002
+    name: 原生 TCP
+    operation: 小档与候选
+    version: 1.8.10
+    business: SDK 基准
+    status: 已实现但未验证
+    sdk: 专用制品
+    implementation: "loadtest/native-sip"
+    evidence: "保留既有独立入口"
+    gap: "本轮不发压，不计设备能力"
+    module: NativeRuns
+    dependency: Linux
+    acceptance: 单列制品、档位、连接、心跳与零残留
+    case: TC-CORE-LOAD-002
+    track: 测试
+  - id: CORE-LOAD-003
+    name: 混跑与媒体
+    operation: 按协议和流分开验证
+    version: 候选
+    business: 联合容量
+    status: "已实现且已验证"
+    sdk: PR4 等
+    implementation: "DeviceManager.bulk、DeviceMedia、Metrics"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-003"
+    gap: "六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离"
+    module: 批量设备与媒体
+    dependency: 专用测试机
+    mock_contract: "六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收"
+    acceptance: 选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收
+    case: TC-CORE-LOAD-003

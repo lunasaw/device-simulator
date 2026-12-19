@@ -1,0 +1,4 @@
+interface:
+  display_name: "模拟设备与压测能力"
+  short_description: "判断能用模拟摄像机测试哪些平台行为、获得哪些信令和媒体性能指标"
+  default_prompt: "使用 $device-simulator 判断当前能测试哪些设备能力、压测规模及性能指标，说明哪些结果需要平台或媒体端取证。"
