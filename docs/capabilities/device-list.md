@@ -1,6 +1,6 @@
 # 设备能力交付清单
 
-由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。
+由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。设备 Mock 契约使用 Sip-Proxy 1.8.12 和 Onvif-Proxy 0.1.4。
 
 共 204 条设备能力，按实际状态列出。测试夹具和外部观察在各协议矩阵单列。每个编号对应同名 TC，验收条件见相应矩阵。参阅[两轮全量 Mock 报告](../acceptance/full-204.md)及[默认版本历史报告](../acceptance/device-report.md)。
 

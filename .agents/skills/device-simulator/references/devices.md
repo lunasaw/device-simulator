@@ -1,6 +1,6 @@
 # 设备能提供什么测试输入
 
-当前默认 Maven 构建使用 Sip-Proxy 1.8.11 和 Onvif-Proxy 0.1.4。下文旧入口的观察以 771a18f 为历史基线。核对现场版本、运行入口、对端与启用条件。按具体操作查[国标](../../../../docs/capabilities/gb28181-matrix.md)、[ONVIF](../../../../docs/capabilities/onvif-matrix.md)和[媒体](../../../../docs/capabilities/media-matrix.md)的现状与证据列。右侧 TC 是判据，不能据此宣称已经测过。
+当前默认 Maven 构建使用 Sip-Proxy 1.8.12 和 Onvif-Proxy 0.1.4。下文旧入口的观察以 771a18f 为历史基线。核对现场版本、运行入口、对端与启用条件。按具体操作查[国标](../../../../docs/capabilities/gb28181-matrix.md)、[ONVIF](../../../../docs/capabilities/onvif-matrix.md)和[媒体](../../../../docs/capabilities/media-matrix.md)的现状与证据列。右侧 TC 是判据，不能据此宣称已经测过。
 
 ## 国标摄像机
 

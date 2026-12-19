@@ -1,8 +1,10 @@
 # Sip-Proxy 接入边界与上游候选
 
-## 版本证据及调用路线
+当前 [POM](../../pom.xml) 使用 Sip-Proxy 1.8.12。四个制品的摘要与两轮设备契约结果见[全量 Mock 验收报告](../acceptance/full-204.md)。
 
-本项目 [pom.xml](../../pom.xml) 直接锁定 gb28181-client 与 gb28181-server 1.8.10。Voglander 工作树的 sip-gateway 也是 1.8.10。比较用 [Sip-Proxy master 553ac85f](https://github.com/lunasaw/Sip-Proxy/tree/553ac85f27f09732d4cf8783f1251d40b4634bf7) 是同版本源码，库中的版本递增提交不能单独证明已经发布。下表链接指向 Maven Central 元数据，调查时四项 release 均为 1.8.10。分别读取中央仓对应的 1.8.10 JAR 并计算 SHA-256，四项与本机缓存一致。由此确认制品来源和版本。源码仅用于对照，未做逐字节源码重建。
+## 1.8.10 历史调查与调用路线
+
+调查时模拟器与 Voglander 的 sip-gateway 均依赖 1.8.10。比较用 [Sip-Proxy master 553ac85f](https://github.com/lunasaw/Sip-Proxy/tree/553ac85f27f09732d4cf8783f1251d40b4634bf7) 是同版本源码，库中的版本递增提交不能单独证明已经发布。下表链接指向 Maven Central 元数据，调查时四项 release 均为 1.8.10。分别读取中央仓对应的 1.8.10 JAR 并计算 SHA-256，四项与本机缓存一致。由此确认制品来源和版本。源码仅用于对照，未做逐字节源码重建。
 
 | 1.8.10 制品 | 本机文件 SHA-256 | 已核实角色 |
 | --- | --- | --- |

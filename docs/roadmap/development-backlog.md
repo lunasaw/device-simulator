@@ -1,6 +1,6 @@
 # 设备端开发明细
 
-由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。
+由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。设备 Mock 契约使用 Sip-Proxy 1.8.12 和 Onvif-Proxy 0.1.4。
 
 按主阶段与依赖排列，行内阶段决定具体交付顺序。已验证项用于回归，部分项补差距，待确认项先核实。测试行仅属独立工具。平台观察集中在文末，不计入设备任务。
 
@@ -413,7 +413,7 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 | GB-EVENT-007 对话内事件 | 设备 · 3 | 已实现且已验证 · GbEvents.send、GbEngine.notify | 事件适配 · 模拟订阅者、事件分发与定时器 | sendCatalogChangeNotify 用 MESSAGE / Sip-Proxy | TC-GB-EVENT-007 Mock 契约核对NOTIFY 保留对话双标签与 Event 标识，事务重放去重，错标签拒绝，对端 481 释放订阅。可选专项观察为对端实际收到 NOTIFY，误路由拒绝，重发不重复消费 |
 | GB-EVENT-008 主动报警 | 设备 · 3 | 已实现且已验证 · GbEvents.alarm、GbEvents.acknowledge | 报警状态 · 模拟订阅者、事件分发与定时器 | DeviceAlarmNotify / 独立 SIP 上级 | TC-GB-EVENT-008 Mock 契约核对主动告警按事件去重，核对级别、方式和采集时刻，业务回执与未确认分别计数。可选专项观察为独立上级核同一事件的重传关联、级别与时间，设备不重复生成事件 |
 | GB-EVENT-009 报警恢复 | 设备 · 3 | 已实现且已验证 · GbEvents.changed、VirtualDevice.Boot.change | 事件引擎 · 模拟订阅者、事件分发与定时器 | SDK 只处理报文 / 设备告警开关 | TC-GB-EVENT-009 Mock 契约核对视频丢失解除不虚构恢复报警，锁存期间抑制再报，复位后可再次触发。可选专项观察为按类型恢复，设备报警锁存等待复位 |
-| GB-EVENT-010 历史报警查询 | 设备 · 3 | 已实现且已验证 · AlarmHistoryXml、AlarmHistoryRequests、GbAlarmHistory | 报警索引 · 仅双方约定 sip-proxy-1，每绑定每代最近 256 条。旧 Query Alarm 和网关不切换 | Sip-Proxy 1.8.11 可选方言 / Sip-Proxy AlarmHistory 双端约定 | TC-GB-EVENT-010 Mock 契约核对验证告警历史的时间窗、方式过滤、分页、绑定隔离、越界及 256 条保留上限。可选专项观察为取得契约后按时间及方式核对集合 |
+| GB-EVENT-010 历史报警查询 | 设备 · 3 | 已实现且已验证 · AlarmHistoryXml、AlarmHistoryRequests、GbAlarmHistory | 报警索引 · 仅双方约定 sip-proxy-1，每绑定每代最近 256 条。旧 Query Alarm 和网关不切换 | Sip-Proxy 1.8.12 可选方言 / Sip-Proxy AlarmHistory 双端约定 | TC-GB-EVENT-010 Mock 契约核对验证告警历史的时间窗、方式过滤、分页、绑定隔离、越界及 256 条保留上限。可选专项观察为取得契约后按时间及方式核对集合 |
 | GB-EVENT-011 精准位置变化 | 设备 · 3 | 已实现且已验证 · GbEvents.reportPosition | 订阅管理 · 模拟订阅者、事件分发与定时器 | SubscribePtzPositionQueryMessageHandler / 云台状态 | TC-GB-EVENT-011 Mock 契约核对精准位置订阅报告运动增量，静止去重，到期后继续移动不再通知。可选专项观察为订阅中位置可见，到期不再发送 |
 
 ## T-ONVIF-EVENT
@@ -506,7 +506,7 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 
 | 范围 | 归属 · 阶段 | 状态与实现 | 负责模块与改动 | 依赖或复用点 | 独立验收 |
 | --- | --- | --- | --- | --- | --- |
-| CORE-LOAD-001 批量信令 | 设备 · 4 | 已实现且已验证 · Coordinator、DeviceManager.bulk、GbBinding | Coordinator · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | 1.8.11 / 独立上级 | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
+| CORE-LOAD-001 批量信令 | 设备 · 4 | 已实现且已验证 · Coordinator、DeviceManager.bulk、GbBinding | Coordinator · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | 1.8.12 / 独立上级 | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
 | CORE-LOAD-002 原生 TCP | 测试 · 4 | 已实现但未验证 · loadtest/native-sip | NativeRuns · 本轮不发压，不计设备能力 | 专用制品 / Linux | TC-CORE-LOAD-002 单列制品、档位、连接、心跳与零残留 |
 | CORE-LOAD-003 混跑与媒体 | 设备 · 4 | 已实现且已验证 · DeviceManager.bulk、DeviceMedia、Metrics | 批量设备与媒体 · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | PR4 等 / 专用测试机 | TC-CORE-LOAD-003 Mock 契约核对六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收。可选专项观察为选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收 |
 
