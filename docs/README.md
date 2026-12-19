@@ -1,6 +1,6 @@
 # Device Simulator 设备端方案
 
-当前进度见[204 条设备能力全量 Mock 验收](acceptance/full-204.md)和[发布版 SDK 配置](roadmap/extended-build.md)。下方原始设计、默认构建和历史验收结果保留作对照。
+当前进度见 [Apifox DS-029.3 契约与两轮 Mock 报告](acceptance/contracts/ds-029.3/README.md)、[204 条设备能力全量 Mock 验收](acceptance/full-204.md)和[发布版 SDK 配置](roadmap/extended-build.md)。下方原始设计、默认构建和历史验收结果保留作对照。
 
 [当前候选使用说明](../README.md) · [部署选项与运行模型](architecture/runtime.md) · [默认包历史接口报告](acceptance/device-report.md) · [Apifox 步骤追溯](acceptance/apifox-trace.md)。原有调查以 771a18f 为基线，以下设计与验收要求保留。
 
