@@ -1,6 +1,6 @@
 baseline: 771a18f724f90403186984019ae6fd2735aa6fe1
 sdk:
-  sip: 1.8.11
+  sip: 1.8.12
   onvif: 0.1.4
 groups:
 - protocol: CORE
@@ -3002,7 +3002,7 @@ groups:
     version: "sip-proxy-1 可选方言"
     business: "双方显式接入的历史查询"
     status: "已实现且已验证"
-    sdk: "Sip-Proxy 1.8.11 可选方言"
+    sdk: "Sip-Proxy 1.8.12 可选方言"
     implementation: "AlarmHistoryXml、AlarmHistoryRequests、GbAlarmHistory"
     evidence: "两轮 Mock · GbAlarmHistoryMock · TC-GB-EVENT-010"
     gap: "仅双方约定 sip-proxy-1，每绑定每代最近 256 条。旧 Query Alarm 和网关不切换"
@@ -3481,7 +3481,7 @@ groups:
     version: 本仓
     business: 批量验收
     status: "已实现且已验证"
-    sdk: 1.8.11
+    sdk: 1.8.12
     implementation: "Coordinator、DeviceManager.bulk、GbBinding"
     evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-001"
     gap: "六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离"

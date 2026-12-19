@@ -1,6 +1,6 @@
 # GB 能力与验收索引
 
-由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。
+由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。设备 Mock 契约使用 Sip-Proxy 1.8.12 和 Onvif-Proxy 0.1.4。
 
 状态范围见[两轮全量 Mock 报告](../acceptance/full-204.md)、[默认版本历史报告](../acceptance/device-report.md)和[历史基线](../acceptance/baseline.md)。按行查看归属和[开发阶段](../roadmap/implementation-phases.md)，测试与外部行单列。用例按[前置与清理](../acceptance/gb28181-cases.md)执行。
 

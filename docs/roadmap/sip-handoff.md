@@ -1,6 +1,6 @@
 # GB-EVENT-010 · Sip-Proxy 开发与交接
 
-[Sip-Proxy #82](https://github.com/lunasaw/Sip-Proxy/pull/82) 已合入 master。以下是开发阶段记录。当前模拟器使用 1.8.11。
+[Sip-Proxy #82](https://github.com/lunasaw/Sip-Proxy/pull/82) 已合入 master。以下是开发阶段记录。当前模拟器使用 1.8.12。
 
 ## 历史开发提示词
 

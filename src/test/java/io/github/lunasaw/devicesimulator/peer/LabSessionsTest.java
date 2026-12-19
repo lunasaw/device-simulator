@@ -3,11 +3,23 @@ package io.github.lunasaw.devicesimulator.peer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
+import java.io.IOException;
 import java.time.Duration;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 class LabSessionsTest {
+    @Test
+    void evidenceReportsTheResolvedSipProxyVersion() throws IOException {
+        Properties sdk = new Properties();
+        try (var input = getClass().getResourceAsStream("/META-INF/maven/io.github.lunasaw/sip-common/pom.properties")) {
+            sdk.load(input);
+        }
+        LabSessions sessions = new LabSessions(Duration.ofSeconds(3), () -> 0L);
+        assertEquals("Sip-Proxy " + sdk.getProperty("version"), sessions.evidence().get("stack"));
+    }
+
     @Test
     void observesRegistrationHeartbeatExpirationAndUnregisterIndependently() {
         AtomicLong clock = new AtomicLong();

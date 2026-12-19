@@ -1,6 +1,6 @@
 # Maven 发布版 SDK 构建与配置
 
-模拟器默认依赖 Sip-Proxy 1.8.11 和 Onvif-Proxy 0.1.4，使用 JDK 17。只需本仓、Maven 和已发布依赖。历史 PR4 私有版本、源码拼装和额外构建 profile 已退役。首次从旧构建迁移请使用干净工作树，避免旧的 target/lib 干扰通配符类路径。
+模拟器默认依赖 Sip-Proxy 1.8.12 和 Onvif-Proxy 0.1.4，使用 JDK 17。只需本仓、Maven 和已发布依赖。历史 PR4 私有版本、源码拼装和额外构建 profile 已退役。首次从旧构建迁移请使用干净工作树，避免旧的 target/lib 干扰通配符类路径。
 
 ```sh
 mvn -DskipTests package

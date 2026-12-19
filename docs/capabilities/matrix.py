@@ -142,8 +142,9 @@ def table(head, rows):
     return "\n".join([row(head), row(["---"]*len(head)), *map(row, rows)])
 
 
-def render(groups):
-    intro = "由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。"
+def render(groups, sdk):
+    intro = ("由 [capabilities.yaml](../capabilities/capabilities.yaml) 生成，修改源后重新生成。"
+             f"设备 Mock 契约使用 Sip-Proxy {sdk['sip']} 和 Onvif-Proxy {sdk['onvif']}。")
     devices = [(g,c) for g in groups for c in g["capabilities"] if c.get("track","设备")=="设备"]
     counts = Counter(c["status"] for _,c in devices)
     by_status = ["# 设备能力交付清单", intro,
@@ -200,7 +201,7 @@ def main():
     data = yaml.load((CAP/"capabilities.yaml").read_text(encoding="utf8"), Loader=Unique)
     check(data)
     check_archive(data["groups"], data["sdk"])
-    for path, blocks in render(data["groups"]):
+    for path, blocks in render(data["groups"], data["sdk"]):
         value = "\n\n".join(blocks)+"\n"
         if opts.write:
             path.write_text(value, encoding="utf8")

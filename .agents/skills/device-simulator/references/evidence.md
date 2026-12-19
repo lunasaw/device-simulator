@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 统一控制台 `GET /manual/api/status`，独立单机页 `GET /api/status` | demo、registration、media、onlineMs、reconnects、最近 30 个心跳和 100 条信令事件、stream 的 elapsedMs、bytesSent、kbps | demoPackets 是内置演示上级的收包计数。发送码率含 RTP 头，单机历史随进程结束消失 |
 | 批量控制台 `GET /api/status` | runId、state、gb、onvif、initialized、registered、observed、failed、released、allocated、inFlight、remoteUnconfirmed、verdict | registered 统计两类引擎启动成功，可能尚未完成首次 tick。observed 是最近 15 秒有成功观测且仍在线的设备总数。两者都不能直接作混跑中的 GB 在线数 |
-| 独立 GB 上级 `GET /api/evidence` | registerAccepted、registeredUnique、activeRegistrations、heartbeatAccepted、heartbeatUnique、online、onlineIdsSha256、expired、unregisterAccepted、authFailures | online 要求有效租约和近期心跳。累计事务取本轮增量，累计唯一数不能简单相减推算复用身份，当前身份集合按摘要核对 |
+| 独立 GB 上级 `GET /api/evidence` | stack、registerAccepted、registeredUnique、activeRegistrations、heartbeatAccepted、heartbeatUnique、online、onlineIdsSha256、expired、unregisterAccepted、authFailures | stack 标注实验上级的 sip-common 版本，缺少版本信息时显示 `Sip-Proxy unknown`。online 要求有效租约和近期心跳。累计事务取本轮增量，累计唯一数不能简单相减推算复用身份，当前身份集合按摘要核对 |
 | 原生控制台 `GET /api/native/status` | profile、runId、phase、progress 中的轮次、连接、acks、misses、p99Ms，verdicts 中的 signal、pointplay、cleanup、memory、udpCold | 进度用于观察，最终按各分项和独立校验判定。reportReady 为真时可查 `GET /api/native/report`，历史结果按运行号取 |
 | 目标 Voglander、ZLM、独立接收器与播放器 | 实际设备、通道、在线时间、平台流标识、接收轨道、解码帧、首次出画和停止后的回读 | 按设备、通道、对话、流和时间关联各端。没有到达目标的证据时只报已观察到的部分 |
 
