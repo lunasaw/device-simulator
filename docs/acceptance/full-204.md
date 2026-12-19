@@ -16,14 +16,14 @@
 
 | 轮次 | 时间 UTC | 运行摘要 | 编号、TC、入口及检查内容 |
 | --- | --- | --- | --- |
-| 1 | 10:08:35 – 10:08:48 | [full-1.txt](contracts/full-1.txt) | [full-1.tsv](contracts/full-1.tsv) |
-| 2 | 10:08:48 – 10:09:00 | [full-2.txt](contracts/full-2.txt) | [full-2.tsv](contracts/full-2.tsv) |
+| 1 | 10:18:38 – 10:18:50 | [full-1.txt](contracts/full-1.txt) | [full-1.tsv](contracts/full-1.tsv) |
+| 2 | 10:18:50 – 10:19:02 | [full-2.txt](contracts/full-2.txt) | [full-2.tsv](contracts/full-2.tsv) |
 
-- 模拟器使用 JDK 17、Maven 3.10.2，在基线 1c120c4 的干净工作树中应用待提交的全部代码和测试，完成两轮后提交为 [4ce7e47](https://github.com/lunasaw/device-simulator/commit/4ce7e4779bc825b8f3108a172f4c7f93d3d46c34)。已核对待测树与该提交的 Git 树一致，均为 `e5c597d1f2709afa04937bf5a996d8fb06560cc0`。两轮摘要均记录了 pom.xml、src 和 scripts 的内容摘要。
+- 模拟器使用 JDK 17、Maven 3.10.2，在基线 1717e6c 的干净工作树中应用待提交的全部代码和测试，完成两轮后提交为 [2ea5324](https://github.com/lunasaw/device-simulator/commit/2ea5324e2053bf0ea1174e7887327f1d0bd9ac89)。已核对待测树与该提交的 Git 树一致，均为 `8754221fb8f3fea6dfecf22ac7e8ed9de2cec660`。两轮摘要均记录了 pom.xml、src 和 scripts 的内容摘要。
 - [Sip-Proxy #82](https://github.com/lunasaw/Sip-Proxy/pull/82) 仅带入历史报警补丁，合并提交 d875f2c，发布流程回写版本到 91cc020。使用 [Maven Central 1.8.11](https://repo.maven.apache.org/maven2/io/github/lunasaw/gb28181-common/1.8.11/) 的 gb28181-common、gb28181-client、gb28181-server 和 sip-common。[Central 发布记录](https://github.com/lunasaw/Sip-Proxy/actions/runs/50473326886/job/155739128621)。
 - [Onvif-Proxy #8](https://github.com/lunasaw/Onvif-Proxy/pull/8) 合并提交 cd6f5f7，发布标签 [v0.1.4](https://github.com/lunasaw/Onvif-Proxy/releases/tag/v0.1.4)。使用 [Maven Central 0.1.4](https://repo.maven.apache.org/maven2/io/github/lunasaw/onvif-server/0.1.4/) 的 onvif-client 和 onvif-server。[发布记录](https://github.com/lunasaw/Onvif-Proxy/actions/runs/50473124993)。
-- 本次 Maven 使用独立缓存，预先排除两个 SDK 的所有旧版本与本地包，直接通过 Central 解析新制品。回归脚本核对运行时清单、测试类路径、六个 SDK JAR 的内置版本及内容摘要。模拟器 JAR 内没有打入 SDK 的协议实现。
-- 两轮使用同一个默认 JAR，SHA-256 为 `4a3b2947a4adb69714cfceb798b28f0218dd1f7dd2c88a6f673c953627088e34`。两个 TSV 逐字节相同，SHA-256 均为 `2328fbcdc9df6a15181f0529704341f127222f4ef7464271a6bee090785b4ffd`。与[此前源码候选的 204 条结果](https://github.com/lunasaw/device-simulator/blob/1c120c4ce84db34fa07dd3422404d0379e5c9c6e/docs/acceptance/full-204.md)相比，覆盖范围和逐项断言均保留。
+- [首轮发布版回归](https://github.com/lunasaw/device-simulator/blob/1717e6c6487bd9101653049bdf817140dba2f256/docs/acceptance/full-204.md)使用独立缓存，直接通过 Central 解析新制品。本次修复后使用默认 Maven 缓存离线复跑，六个 SDK 文件的 SHA-256 与从 Central 下载的文件分别一致。回归脚本核对运行时清单、测试类路径、六个 SDK JAR 的内置版本及内容摘要。模拟器 JAR 内没有打入 SDK 的协议实现。
+- 两轮使用同一个默认 JAR，SHA-256 为 `e102159bd3e24250a57325863e8d64e47194c5daceab32f0be1a361f15827d4e`。两个 TSV 逐字节相同，SHA-256 均为 `2328fbcdc9df6a15181f0529704341f127222f4ef7464271a6bee090785b4ffd`。与[此前源码候选的 204 条结果](https://github.com/lunasaw/device-simulator/blob/1c120c4ce84db34fa07dd3422404d0379e5c9c6e/docs/acceptance/full-204.md)相比，覆盖范围和逐项断言均保留。
 
 ## 本轮实际检查
 
@@ -45,6 +45,8 @@
 ## 迁移和复跑
 
 已移除本地 SDK 拼装脚本与私有 PR4 profile。ONVIF 适配器由默认源码集编译，报警历史直接使用发布版 SDK 类型。[消费者测试夹具](../../scripts/contracts/sdk/README.md)仅用于测试。新增检查覆盖普通模式、显式命名空间和共享设备开关。发布前 Maven 预检曾因制品尚未同步返回 404，未计入回归。正式制品可下载后两轮均一次通过。
+
+合入 #13 后，[独立 CI 测试](https://github.com/lunasaw/device-simulator/actions/runs/50475025110/job/155744400132)中有一次直播 INVITE 未收到 100 响应。SDK 使用时间戳低 14 位作为初始 CSeq，可能取到 0。强制 SDK 返回 0 后复现相同失败。内置演示上级和测试夹具现在为每个新 Call-ID 设置初始 CSeq 为 1，接收端校验保持不变。修复后 LabLiveDispatcherTest 的 4 项检查和默认 Maven verify 的全部 43 项测试通过，跳过 0 项。上表记录修复后重新执行的两轮 Mock，独立 CI 与 Maven 测试不计入 204 条。
 
 从模拟器仓库根目录运行，环境需 JDK 17、Maven、Python 3、PyYAML 和 jsonschema。首次运行允许 Maven 下载发布依赖，缓存齐全后可给脚本传入 -o。无需 SDK 工作树、私有 SDK 版本、额外 profile 或上游源码。协议功能按[部署配置](../roadmap/extended-build.md)选择。
 

@@ -592,6 +592,7 @@ final class SingleGbLiveIT {
         var req=SipRequestBuilderFactory.createInviteRequest(FromDevice.getInstance(platform,LOOPBACK,peer),
                 ToDevice.getInstance(CHANNEL,LOOPBACK,local),sdp,CHANNEL+":"+SSRC+","+platform+":0",
                 UUID.randomUUID()+"@localhost");
+        ((CSeqHeader)req.getHeader(CSeqHeader.NAME)).setSeqNumber(1);
         ((ViaHeader)req.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-fixed-media-invite");
         return req;
     }

@@ -125,6 +125,8 @@ final class SingleGbDemoPeer implements AutoCloseable {
         invite = SipRequestBuilderFactory.createInviteRequest(FromDevice.getInstance(PLATFORM,HOST,sip.getLocalPort()),
                 ToDevice.getInstance(CHANNEL,HOST,sip.getPort()),sdp,CHANNEL+":10000001,"+PLATFORM+":0",
                 UUID.randomUUID()+"@localhost");
+        // Each new Call-ID starts a fresh dialog. The SDK's clock-based CSeq can be zero.
+        ((CSeqHeader)invite.getHeader(CSeqHeader.NAME)).setSeqNumber(1);
         ((ViaHeader)invite.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-"+UUID.randomUUID());
         packets.set(0);
         send(invite);

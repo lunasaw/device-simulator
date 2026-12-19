@@ -2,6 +2,7 @@ package io.github.lunasaw.devicesimulator.gb.media;
 
 import io.github.lunasaw.sip.common.entity.FromDevice;
 import io.github.lunasaw.sip.common.entity.ToDevice;
+import io.github.lunasaw.sip.common.sequence.GenerateSequenceImpl;
 import io.github.lunasaw.sip.common.transmit.request.SipRequestBuilderFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mockStatic;
 
 class LabLiveDispatcherTest {
     private static final String PEER="34020000002000000001", DEVICE="34020000001320000001",
@@ -50,6 +52,16 @@ class LabLiveDispatcherTest {
         dispatcher.handle(third);
         reply(200);
         assertTrue(lease.released);
+    }
+
+    @Test void inviteStillStartsWhenSdkSequenceWrapsToZero() throws Exception {
+        try (var clockSequence=mockStatic(GenerateSequenceImpl.class)) {
+            clockSequence.when(GenerateSequenceImpl::getSequence).thenReturn(0L);
+            var bye=start();
+            dispatcher.handle(bye);
+            reply(200);
+            assertTrue(lease.released);
+        }
     }
 
     @Test void repeatedPlayRemainsAvailableBeyondHistoryCapacity() throws Exception {
@@ -105,6 +117,7 @@ class LabLiveDispatcherTest {
         var request=SipRequestBuilderFactory.createInviteRequest(FromDevice.getInstance(PEER,HOST,15060),
                 ToDevice.getInstance(CHANNEL,HOST,15061),sdp,CHANNEL+":10000001,"+PEER+":0",
                 UUID.randomUUID()+"@localhost");
+        ((CSeqHeader)request.getHeader(CSeqHeader.NAME)).setSeqNumber(1);
         ((ViaHeader)request.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-"+UUID.randomUUID());
         return request;
     }
