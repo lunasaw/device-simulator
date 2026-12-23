@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+            xmlns:ter="http://www.onvif.org/ver10/error"
+            xmlns:wsa="http://www.w3.org/2005/08/addressing">
+  <s:Header>
+    <wsa:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000011</wsa:RelatesTo>
+    <wsa:Action>http://www.w3.org/2005/08/addressing/fault</wsa:Action>
+  </s:Header>
+  <s:Body>
+    <s:Fault>
+      <s:Code>
+        <s:Value>s:Sender</s:Value>
+        <s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode>
+      </s:Code>
+      <s:Reason><s:Text xml:lang="en">Not authorized</s:Text></s:Reason>
+    </s:Fault>
+  </s:Body>
+</s:Envelope>

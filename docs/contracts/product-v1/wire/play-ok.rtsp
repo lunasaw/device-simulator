@@ -1,0 +1,4 @@
+RTSP/1.0 200 OK
+CSeq: 3
+Session: 81001
+RTP-Info: url=rtsp://127.0.0.1:8554/D7/C1/main/track1;seq=101;rtptime=90000
