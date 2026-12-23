@@ -1,6 +1,6 @@
 # Device Simulator 首期业务契约
 
-**控制面 2.0.0-rc.1 · 待评审**　对应 [PRD v1.0](../../product/device-simulator-prd.md) 的 [4f0b78b4e90a1f06f36c7878b222872d7bf8890e](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)。独立开发前，模拟器服务端、Vben、CLI 和 QA 要核对同一组文件与摘要。本文定义目标行为，未发布服务、SDK 或性能结论。
+**控制面 2.0.0-rc.2 · 待评审**　对应 [PRD v1.0](../../product/device-simulator-prd.md) 的 [4f0b78b4e90a1f06f36c7878b222872d7bf8890e](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)。独立开发前，模拟器服务端、Vben、CLI 和 QA 要核对同一组文件与摘要。本文定义目标行为，未发布服务、SDK 或性能结论。
 
 | 要做什么 | 交付物 |
 |---|---|
@@ -8,7 +8,7 @@
 | 配置设备、导入与恢复、判定任务结果 | [对象、约束与数据文件](domain.md) |
 | 判断协议角色、能力边界与证据 | [国标、ONVIF 和媒体](protocols.md) · [原生消息示例](wire/) |
 | 联调分支和固定响应 | [Apifox 交接](review.md) · [接口与 Mock ID](review-index.json) · [JSON Mock](mock.json) · [回读样例链](flows.md) |
-| 核对需求和验收范围 | [36 项功能、18 项页面、87 个 AC 和补充边界](traceability.md) · [结构校验](verify.py) |
+| 核对需求和验收范围 | [PR #19 对照 PRD 的修订说明](audit.md) · [36 项功能、18 项页面、87 个 AC 和补充边界](traceability.md) · [结构校验](verify.py) |
 
 ## 一次点播怎样判定
 
@@ -44,11 +44,11 @@
 | 操作类型 | 前提与请求 | 观察点 |
 |---|---|---|
 | 查询 | GET 或只读 POST `extract` | 200 只说明读取成功。无动作副作用。失效对象 404，已知过期历史 410 或范围结果。 |
-| 预览 P | 同一路径、方法、正文，`X-DS-Mode: PREVIEW`，适用时附版本 | 200 `DS2Plan`，返回 planId、到期、目标、会话、影响、变更、冲突归属、重启/确认要求。只有 executable=true 可执行。预览不占端口、不改配置、不发信令。 |
+| 预览 P | 同一路径、方法、正文，`X-DS-Mode: PREVIEW`，适用时附版本 | 200 `DS2Plan`，返回 planId、有效期、目标、关联版本、受影响对象与会话、变更、冲突归属、重启及确认要求。只有 executable=true 可执行。预览不占端口、不改配置、不发信令。 |
 | 修改 V | `If-Match: "7"` 使用已保存目标的 revision。多对象批次在预览中绑定每个成员和版本 | 同目标先保存者胜出。冲突 412，返回当前版本和相对旧版本的脱敏字段差异。保留草稿，重读合并后换新键。独立对象可同时写。 |
-| 明确执行 | 所有写入含 `Idempotency-Key`。有 P 的动作必须带 `X-DS-Mode: EXECUTE` 和 `X-DS-Plan`，且请求内容与预览一致 | 只有内置模板快速创建、未指定手动端口或外部目标时可以省 planId，仍须传 EXECUTE。提交时重新核对真实占用、权限与代次。 |
+| 明确执行 | 所有写入含 `Idempotency-Key`。有 P 的动作必须带 `X-DS-Mode: EXECUTE` 和 `X-DS-Plan`，且请求内容与预览一致 | 仅 `createDevice` 选内置模板且不覆盖手动网络、唯一身份或外部目标时可省 planId，仍须传 EXECUTE。提交时重新核对真实占用、权限与代次。 |
 | 破坏性 C | Web 二次确认，CLI/API 显式传 `X-DS-Confirm: YES` 和对应动作正文。批次 DELETE 同样适用 | 删除、重置、覆盖恢复以及远程设备控制绑定完整范围。确认仅对当前计划有效，取消不提交，新增会话、关联、版本或内容变化返回 409 STALE_PLAN。 |
-| 已受理 | 202 `DS2Receipt`，首次 state=ACCEPTED，重复可返回后续状态 | 按 `operationId` 查状态。通过 `results[].target` 和具名 taskId、labId、sessionId、reportId、fileId 等找到本轮资源。其他创建类动作的主资源放 results[0].target，其余为附属资源。 |
+| 已受理 | 202 `DS2Receipt`，首次 state=ACCEPTED，重复可返回后续状态 | 按 `operationId` 查状态。通过 `results[].target` 和具名 taskId、labId、sessionId、previewId、captureId、alarmId、faultId、subscriptionId、reportId、fileId 等找到本轮资源。其他创建类动作的主资源放 results[0].target，其余为附属资源。 |
 | 已结束 | `SUCCEEDED / FAILED / PARTIAL / CANCELLED / UNCONFIRMED` | 同时看 `effect`、各目标结果、最后证据与清理项。终态保留原事实，后续补证与恢复产生新关联记录，禁止改写原报告。 |
 
 ### 幂等与并发顺序

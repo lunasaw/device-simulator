@@ -49,6 +49,8 @@ def compare_spec(export):
           {(p, m) for p, m, _ in OPS.values()}, "method/path")
     for action, (path, method, op) in OPS.items():
         remote = export["paths"][path][method]
+        equal(set(remote) - {"x-run-in-apifox", "x-apifox-folder", "deprecated"}, set(op),
+              action + "/operation fields")
         for field, expected in op.items():
             received = remote.get(field)
             if field == "parameters":
@@ -73,6 +75,9 @@ def native_endpoints(tree):
 
 
 def rule_check(native, endpoint_list, mock_list):
+    components = {int(r["id"]): r["name"] for folder in native["responseCollection"]
+                  if int(folder["moduleId"]) == MODULE for r in folder["items"]}
+    equal(sorted(components.values()), sorted(SPEC["components"]["responses"]), "reusable responses")
     rows = list(native_endpoints(native["apiCollection"]))
     by_action = {r["operationId"]: r for r in rows}
     equal(len(rows), len(OPS), "endpoint count")
@@ -89,7 +94,7 @@ def rule_check(native, endpoint_list, mock_list):
     equal(mock_ids.keys(), MOCK["cases"].keys(), "listed rules")
     endpoints, rules = {}, {}
     for action, ep in by_action.items():
-        path, method, _ = OPS[action]
+        path, method, op = OPS[action]
         api_id = int(ep["id"])
         equal((ep["path"], ep["method"], int(ep["moduleId"])), (path, method, MODULE), action)
         equal(endpoint_ids[(path, method)], api_id, action + "/id")
@@ -98,6 +103,27 @@ def rule_check(native, endpoint_list, mock_list):
         equal(security["required"], True, action + "/security")
         equal([g["schemeIds"] for g in security["schemeGroups"] if g["id"] == security["use"]["id"]],
               [[AUTH_ID]], action + "/active scheme")
+        responses = {r["id"]: r for r in ep["responses"]}
+        equal(len(responses), len(ep["responses"]), action + "/response IDs")
+        equal(sorted(str(r["code"]) for r in responses.values()), sorted(op["responses"]),
+              action + "/response codes")
+        for response in responses.values():
+            code = str(response["code"])
+            ref = op["responses"][code].get("$ref")
+            component = response.get("referencedResponseId")
+            if ref:
+                equal(components.get(component), ref.rsplit("/", 1)[-1], action + "/" + code + "/reference")
+            else:
+                equal(component, None, action + "/" + code + "/unexpected reference")
+        named = {e["name"]: e for e in ep["responseExamples"]}
+        equal(len(named), len(ep["responseExamples"]), action + "/duplicate examples")
+        equal(set(named), {n for n, value in MOCK["cases"].items() if value["action"] == action},
+              action + "/response examples")
+        for name, example in named.items():
+            owner = responses[example["responseId"]]
+            sample = MOCK["cases"][name]
+            equal(int(owner["code"]), sample["status"], name + "/response binding")
+            equal(json.loads(example["data"]), sample["body"], name + "/native example")
         endpoints[action] = api_id
         for mock in ep["mocks"]:
             name = mock["name"]
@@ -170,6 +196,7 @@ def main():
         branch = listed("branch.json")
         equal((branch["id"], branch["isAiBranch"], branch["isMain"]), (BRANCH, True, False), "AI branch")
         equal((branch["projectId"], branch["name"], branch["isArchived"]), (PROJECT, NAME, False), "branch state")
+        equal(branch["isAiWritableBranch"], True, "writable AI branch")
         export = read("export-openapi.json")
         compare_spec(export)
         endpoints, rules = rule_check(read("export-native.json"), listed("endpoints.json"), listed("mocks.json"))

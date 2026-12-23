@@ -7,7 +7,9 @@ import json
 import re
 import shlex
 from collections import Counter
+from check_chains import check_chains
 from check_wire import verify_wire
+from check_review import review
 
 from jsonschema import Draft4Validator, FormatChecker
 from build import ROOT, MEDIA, artifacts, MOCK_HEADER
@@ -32,29 +34,63 @@ def check_cli(ops, components):
     """Parse the documented CLI examples without invoking a shell or sending requests."""
     commands = re.findall(r"^ds_review (.+)$", (ROOT / "agent/SKILL.md").read_text(), re.M)
     require(commands, "No CLI examples")
+    waits = set()
+    writes = {}
+
+    def argument(raw, schema):
+        if schema.get("type") == "integer":
+            require(re.fullmatch(r"-?(?:0|[1-9][0-9]*)", raw), raw)
+            return int(raw)
+        if schema.get("type") == "boolean":
+            require(raw in ("true", "false"), raw)
+            return raw == "true"
+        return raw
+
     for command in commands:
         name, *tokens = shlex.split(command)
         flags = {}
         while tokens:
             key = tokens.pop(0)
             require(key.startswith("--") and key[2:] not in flags, command)
-            flags[key[2:]] = True if key in ("--async", "--preview", "--execute", "--confirm") else tokens.pop(0)
+            switch = key in ("--async", "--preview", "--execute", "--confirm")
+            require(switch or (tokens and not tokens[0].startswith("--")), command)
+            flags[key[2:]] = True if switch else tokens.pop(0)
         if name == "wait":
-            require(set(flags) == {"sceneId", "sessionId", "for", "timeout"} and
-                    flags["for"] == "FIRST_PACKET", command)
+            choices = {"operation": ({"operationId"}, {"terminal"}),
+                       "task": ({"sceneId", "taskId"}, {"terminal"}),
+                       "session": ({"sceneId", "sessionId"}, {"FIRST_PACKET", "DECODE", "PRESENT", "RELEASE"})}
+            matches = [op for op, (scope, conditions) in choices.items()
+                       if set(flags) - {"for", "timeout"} == scope and flags.get("for") in conditions]
+            require(len(matches) == 1, command)
+            waits.add(matches[0])
+            if "timeout" in flags:
+                match = re.fullmatch(r"([1-9][0-9]*)(ms|s|m)", flags["timeout"])
+                require(match and int(match[1]) * {"ms": 1, "s": 1000, "m": 60000}[match[2]] <= 3600000, command)
+            for p in ops[matches[0]]["parameters"]:
+                if p["in"] == "path":
+                    Draft4Validator(p["schema"]).validate(flags[p["name"]])
             continue
         op = ops[name]
         params = {p["name"]: p for p in op["parameters"]}
         required = {k for k, p in params.items() if p["required"] and p["in"] != "header"}
         allowed = {k for k, p in params.items() if p["in"] != "header"}
+        for key in allowed.intersection(flags):
+            schema = params[key]["schema"]
+            Draft4Validator(schema, format_checker=FormatChecker()).validate(argument(flags[key], schema))
         if "Idempotency-Key" in params:
             required.add("requestId")
             allowed.add("async")
+            Draft4Validator(params["Idempotency-Key"]["schema"]).validate(flags.get("requestId"))
         if "If-Match" in params:
             required.add("revision")
+            Draft4Validator(params["If-Match"]["schema"]).validate('"' + flags.get("revision", "") + '"')
         if "X-DS-Mode" in params:
             allowed.update(("preview", "execute", "planId"))
             require(("preview" in flags) != ("execute" in flags), command)
+            if "preview" in flags:
+                require(not {"confirm", "async", "planId"}.intersection(flags), command)
+            if "planId" in flags:
+                Draft4Validator(params["X-DS-Plan"]["schema"]).validate(flags["planId"])
             if "execute" in flags and name != "createDevice":
                 required.add("planId")
         if "X-DS-Confirm" in params:
@@ -73,7 +109,14 @@ def check_cli(ops, components):
             Draft4Validator(schema, format_checker=FormatChecker()).validate(value)
             if "execute" in flags and "X-DS-Confirm" in params and (name != "batch" or value["action"] == "DELETE"):
                 required.add("confirm")
+            else:
+                require("confirm" not in flags, command)
+            if "requestId" in flags and "Idempotency-Key" in params:
+                identity = (name, {k: v for k, v in flags.items() if k not in
+                            ("preview", "execute", "planId", "confirm", "async", "body")}, value)
+                require(writes.setdefault(flags["requestId"], identity) == identity, command)
         require(required <= set(flags) <= (allowed | required), command)
+    require(waits == {"operation", "task", "session"}, "missing wait example")
     return len(commands)
 
 
@@ -87,6 +130,7 @@ def test(official=False):
         validate(spec)
     counts = Counter()
     counts["wireFixtures"] = verify_wire()
+    counts["reviewChecks"] = review()
     counts["paths"] = len(spec["paths"])
     counts["schemas"] = len(spec["components"]["schemas"])
     counts["tags"] = len(spec["tags"])
@@ -147,6 +191,9 @@ def test(official=False):
                     counts["emptyObjectBodies"] += 1
                 require(body["required"], name)
                 check(definition["schema"], definition["example"], name)
+                for key, example in op.get("x-ds-request-examples", {}).items():
+                    check(definition["schema"], example, f"{name}/{key}")
+                    counts["alternateRequests"] += 1
                 check(definition["schema"], dict(definition["example"], unknownField=True), name, True)
             if "202" in op["responses"]:
                 counts["mutations"] += 1
@@ -170,6 +217,7 @@ def test(official=False):
     require({case["action"] for case in cases.values()} == set(ops), "Missing mock action")
     require({n for op in ops.values() for n in op["x-ds-readback"]} <= set(ops), "Missing readback")
     counts["namedMocks"] = len(cases)
+    counts["chainChecks"] = check_chains(spec, cases)
 
     require(mocks["header"] == MOCK_HEADER, "mock selection header")
     for selector, case in cases.items():

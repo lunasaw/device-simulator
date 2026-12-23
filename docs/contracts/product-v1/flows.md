@@ -30,9 +30,26 @@
 | 压测 | `startPressure.plan`、`startPressure.ok`、`startPressure.replay`、`operation.pressure`、`task.ok`、`metrics.ok` | 先预览身份，重复受理仍为同一任务。 |
 | 清理 | `task.unconfirmed`、`task.restoreFailed`、`task.clean` | 三种独立结果，区分远端未确认、原状态恢复失败与清理完成。按 taskItems 中的失败键重试。 |
 | 证据过期 | `timeline.expired`、`extract.missing`、`previewContent.expired` | 记录范围缺失与媒体租约失效独立判断，不生成伪记录或旧画面。 |
-| 报告比较 | `compareReports.regression` | 先提示 FIXED 与 FRESH 差异，再列新增失败项。 |
+| 报告比较 | `report.pressure`、`report.fresh`、`compareReports.identity`、`report.failure`、`compareReports.regression` | 先提示 RP1 与 RP4 的身份策略差异。另一组兼容性比较中，R2 的新增失败可定位到 i2。 |
 
 全部选择值、HTTP 状态及响应见 [mock.json](mock.json)。按精确值命中单一端点，不能只按状态码匹配。`.ok` 对写入表示正常受理，`.plan` 是预览的固定结果，`.empty` 是有界列表空页。互斥结果分别测试，示例中的标识不能硬编码进真实回归。二进制预览只模拟失效 JSON。有效流按协议单独验收。
+
+## 从录制到复测
+
+1. 以 `ds.v2.labs.pairing` 查场景 S1 的实验室 L1 和视图 V1。`ds.v2.startCapture.ok` 只代表受理，`ds.v2.operation.capture` 给出 captureId=K1。用 `ds.v2.capture.recording` 查到查询与点播。录制期间不自动注入心跳或其他标签动作。
+2. 停止点播后再停止录制。按 labId、viewId、operationId=op-play 和 state=STOPPED 查 `ds.v2.captures.complete`，与 `ds.v2.capture.complete` 交叉核对。`ds.v2.extract.recording` 按 seq 给出 query、play、stopSession。`capture.ok` 及 `captures.ok` 是另一条只选取点播的短记录，分开核对。
+3. 从 `parameters` 重建各位置的输入，按同版 Schema 校验。跨轮复测以当轮的 sceneId、labId、operationId 和 sessionId 替换路径值，新的 stopSession 绑定新的播放结果。历史超时保留在 observed，预期按测试意图重定。缺记录时分别用 `ds.v2.extract.partial`、`ds.v2.extract.missing`，不猜参数。
+4. 另一组合 L2/V2 演示外部平台登录过期。`ds.v2.noteManualStep.ok`、`ds.v2.operation.manual` 和 `ds.v2.extract.manual` 表明本地已留存人工核对项，外部呈现仍未确认。登录、选档和播放由平台用户独立完成。
+
+## 同一对象的不同读回
+
+| 场景 | 样例链与检查方式 |
+|---|---|
+| 双上级授权 | `ds.v2.device.grants` 为 N3。`ds.v2.queryResult.upperA` 只给 C1 的别名，`ds.v2.queryResult.upperB` 给 C1、C2。使用甲请求 C2 应选 `ds.v2.play.denied`。注销 B1 后，`ds.v2.device.upperAOff` 的 B2 保持注册，`ds.v2.session.upperB` 的 M5 保持活动。 |
+| 混合来源与复制 | `ds.v2.device.nvr` 的 C1 直接关联 D7，C11 在播，C12 协议关联 D7 且 SETUP 失败。`ds.v2.scene.nvrCopy`、`ds.v2.device.nvrCopy` 读 S2/N2，关联全部改指 D8，旧运行代、会话及故障未被复制。`ds.v2.channel.sourceFailed` 另配 createDevice 的 nvr 样例，使用三路中的 C3。 |
+| 混合导入 | 先选 stageFile 的 inventory 请求，`ds.v2.operation.inventory` 给出文件标识。选 batch 的 import 请求。实际执行分支 `ds.v2.operation.batch` 返回 J0 的部分失败。`ds.v2.task.batch` 和 `ds.v2.taskItems.batch` 指向清单第 3 行 i2。`ds.v2.retryItems.failed` 只重试 i2。预览发现重复编码时另选 `ds.v2.batch.duplicate`，该分支不提交。 |
+| 已有设备恢复 | `ds.v2.task.restoreFailed` 的 J2 业务项已通过，D8 本轮开机后恢复失败。按 `ds.v2.taskItems.restoreFailed` 和 remaining 找 i2。以 CLEANUP 重试，`ds.v2.operation.cleanupRetry` 关联 op-existing，`ds.v2.task.cleanupRetry`、`ds.v2.taskItems.cleanupRetry` 表明 J3 仅恢复这一台。旧任务结论保留。 |
+| 压测与外部观测 | startPressure 的 invite 请求对应 `ds.v2.metrics.invite`，检查请求并发、接收测量数、首包与解码。passive 对应 `ds.v2.metrics.passive`，不可观测时不虚构首包数量。压力观测不证明平台兼容或容量。 |
 
 ## Web 专属行为和三端边界
 

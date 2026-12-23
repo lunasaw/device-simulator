@@ -93,13 +93,13 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 |---|---|---|---|---|---|
 | 查看本地与外部测试端 | `peers` | `GET /scenes/{sceneId}/peers` | 列表与关系图共用对象。外部目标仅保存授权连接引用。 | — | 直接返回 |
 | 查看测试端配置和运行值 | `peer` | `GET /scenes/{sceneId}/peers/{peerId}` | 外部目标的运行状态只展示最近可观测证据。 | — | 直接返回 |
-| 创建测试角色或保存外部目标 | `createPeer` | `POST /scenes/{sceneId}/peers` | 新建本地角色默认停止。外部目标只接受部署范围内的引用或允许的发现结果。 | — | peer |
+| 创建测试角色或保存外部目标 | `createPeer` | `POST /scenes/{sceneId}/peers` | 本地角色默认停止。外部目标使用授权引用、发现结果或获准的 ONVIF 地址。保存不联网、不自动纳管。 | — | peer |
 | 更新连接与分上级共享范围 | `configurePeer` | `PUT /scenes/{sceneId}/peers/{peerId}/config` | 不可更换角色或来源。共享收缩仅中断被取消授权的会话。 | VP | peer relations |
 | 处理待生效测试端配置 | `applyPeer` | `POST /scenes/{sceneId}/peers/{peerId}/pending` | 重新检查绑定影响，失败保留原有效版本。 | VP | peer |
 | 启停本地测试端 | `peerPower` | `POST /scenes/{sceneId}/peers/{peerId}/lifecycle` | 外部角色拒绝。停止只清理该角色负责的资源。 | — | peer |
 | 控制模拟下级的注册 | `lowerRegistration` | `POST /scenes/{sceneId}/peers/{peerId}/bindings/{bindingId}/registration` | 限本地下级的指定上级，暂停心跳不改其他绑定。 | — | registrations |
 | 移除本地测试端或目标引用 | `deletePeer` | `POST /scenes/{sceneId}/peers/{peerId}/delete` | 引用未解除时拒绝。外部目标不调用关机或平台删除。 | VPC | peers |
-| 读取注册及心跳证据 | `registrations` | `GET /scenes/{sceneId}/peers/{peerId}/registrations` | 国标上级列已知下级和设备，下级按上级列绑定。 | — | 直接返回 |
+| 读取注册及心跳证据 | `registrations` | `GET /scenes/{sceneId}/peers/{peerId}/registrations` | 国标上级列已知下级和设备，下级按上级列绑定，未注册的绑定也可在 peer.status.bindings 定位。 | — | 直接返回 |
 | 查看获准地址和发现结果 | `endpoints` | `GET /endpoints` | 只返回可选别名和脱敏地址，无凭据值。发现不等于鉴权。 | — | 直接返回 |
 | ONVIF 单播或范围发现 | `discover` | `POST /scenes/{sceneId}/peers/{peerId}/discovery` | 限就绪的本地 ONVIF 客户端，targetRef 指向获准单地址或发现范围。 | — | endpoints |
 | 查看方向与配对候选 | `relations` | `GET /scenes/{sceneId}/relations` | 保留失败与过期关系。选择对象时包含可用候选，不发出命令。 | — | 直接返回 |
@@ -115,10 +115,10 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 关闭观察视图 | `closeLab` | `POST /scenes/{sceneId}/labs/{labId}/close` | 只回收本视图预览，不停止媒体、订阅、任务、设备或故障。 | — | labView |
 | 发送协议查询 | `query` | `POST /scenes/{sceneId}/labs/{labId}/queries` | 本地上级或客户端已就绪。检索录像必填区间，目录按当前授权过滤。 | — | queryResult timeline |
 | 读取目录、能力或录像结果 | `queryResult` | `GET /scenes/{sceneId}/labs/{labId}/queries/{operationId}` | 只读已收到的响应。按 complete 区分对端缺批和本地分页。 | — | 直接返回 |
-| 由测试端发起云台操作 | `remotePtz` | `POST /scenes/{sceneId}/labs/{labId}/ptz` | 要求当前通道可控且已授权。用新 PTZ_STATUS 查询或本地 channel 验证姿态。 | — | queryResult timeline |
-| 协议校时、重启或恢复出厂 | `remoteDevice` | `POST /scenes/{sceneId}/labs/{labId}/device-control` | 仅允许本实例受控设备和支持的协议动作。按新代状态、时间或身份读回。 | PC | timeline |
+| 由测试端发起云台操作 | `remotePtz` | `POST /scenes/{sceneId}/labs/{labId}/ptz` | 要求可控且已授权。本地查 channel。外部另发 PTZ_STATUS 查询，以新查询的 operationId 查 queryResult。 | — | timeline channel |
+| 协议校时、重启或恢复出厂 | `remoteDevice` | `POST /scenes/{sceneId}/labs/{labId}/device-control` | 仅允许本实例受控设备和支持的协议动作。按新代状态、时间或身份读回。 | PC | timeline device |
 | 发起点播、回放、下载或语音 | `play` | `POST /scenes/{sceneId}/labs/{labId}/sessions` | 发起端须为本地上级或客户端，通道匹配且获授权。按本次 sessionId 取证。 | — | session timeline |
-| 本地查看或下载模拟录像 | `localPlayback` | `POST /scenes/{sceneId}/devices/{deviceId}/channels/{channelId}/playback` | 只使用可用索引区间，不向对端发请求，不计入协议指标。 | — | session segments |
+| 本地查看或下载模拟录像 | `localPlayback` | `POST /scenes/{sceneId}/devices/{deviceId}/channels/{channelId}/playback` | 只使用可用索引区间，不向对端发请求，不计入协议指标。下载完成后用 session.fileId 读取文件。 | — | session segments file |
 | 按对象查询媒体会话 | `sessions` | `GET /scenes/{sceneId}/sessions` | 区分发送端、接收端与本地回放，保留近期已释放终态。 | — | 直接返回 |
 | 读取媒体阶段和释放状态 | `session` | `GET /scenes/{sceneId}/sessions/{sessionId}` | 未观测时省略计数。只认本次会话与代次。 | — | 直接返回 |
 | 暂停、继续、调速或定位 | `playbackControl` | `POST /scenes/{sceneId}/sessions/{sessionId}/controls` | 仅适用可控回放。落入缺口或越界时拒绝，保留原游标。 | — | session |
@@ -126,7 +126,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 订阅报警、事件、目录或位置 | `subscribe` | `POST /scenes/{sceneId}/labs/{labId}/subscriptions` | 按角色和共享范围建立独立租约。位置上报周期为正数。 | — | subscriptions notifications |
 | 查看订阅和到期时间 | `subscriptions` | `GET /scenes/{sceneId}/subscriptions` | 租约和最近通知分别判定。 | — | 直接返回 |
 | 续订或退订 | `subscriptionControl` | `POST /scenes/{sceneId}/subscriptions/{subscriptionId}/control` | 限原订阅，退订或过期后不再产生本租约的新通知。 | — | subscriptions |
-| 核对实际收到的通知 | `notifications` | `GET /scenes/{sceneId}/subscriptions/{subscriptionId}/notifications` | 读取归属该订阅的历史记录，不触发新报警。 | — | 直接返回 |
+| 核对实际收到的通知 | `notifications` | `GET /scenes/{sceneId}/subscriptions/{subscriptionId}/notifications` | 按租约和递增 seq 核对，退订不删除历史。无新的通知不代表已解除报警。 | — | 直接返回 |
 
 ## 协议实验室 · 时间线与录制
 
@@ -134,9 +134,11 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 |---|---|---|---|---|---|
 | 续读脱敏信令与媒体时序 | `timeline` | `GET /scenes/{sceneId}/events` | 按场景单调序号增量读。断开后用 nextAfter 续查，缺失区间显式返回。 | — | 直接返回 |
 | 查看单条消息和关联 | `evidence` | `GET /scenes/{sceneId}/events/{evidenceId}` | 提供时间、双方、方向、原文与解析字段。无证据时不可补写。 | — | 直接返回 |
-| 开始本标签操作录制 | `startCapture` | `POST /scenes/{sceneId}/labs/{labId}/captures` | 每视图同时一个录制。仅记录动作意图和脱敏观测，不录音视频。 | — | capture |
+| 开始本标签操作录制 | `startCapture` | `POST /scenes/{sceneId}/labs/{labId}/captures` | 每个调试标签可独立录制。仅记录动作意图和脱敏观测，不录音视频。 | — | capture |
+| 检索本标签的录制记录 | `captures` | `GET /scenes/{sceneId}/labs/{labId}/captures` | 按操作归属、时间窗和状态定位。关闭标签后在留存期内可读，不恢复旧租约。 | — | 直接返回 |
 | 读取录制状态与动作 | `capture` | `GET /scenes/{sceneId}/labs/{labId}/captures/{captureId}` | 按操作受理顺序返回标识。 | — | 直接返回 |
 | 结束录制 | `stopCapture` | `POST /scenes/{sceneId}/labs/{labId}/captures/{captureId}/stop` | 只冻结录制范围，协议会话继续。 | — | capture extract |
+| 标注外部人工步骤 | `noteManualStep` | `POST /scenes/{sceneId}/labs/{labId}/manual-steps` | 只在本地追加脱敏意图。外部目标须已由用户选择。无代操作、无平台登录态，观测保持未确认。 | — | extract timeline |
 | 提取动作、观测与断言建议 | `extract` | `POST /scenes/{sceneId}/labs/{labId}/extract` | 只读，以原顺序返回。过期和人工步骤保留缺项，不重放，不写入 Apifox。 | — | 直接返回 |
 | 导出选中操作或完整脱敏记录 | `exportHistory` | `POST /scenes/{sceneId}/labs/{labId}/exports` | 只生成本地 JSON，明确实际可用范围。 | — | file |
 
@@ -144,7 +146,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 
 | Web 操作 | CLI 动作 | HTTP | 前提与结果 | 约束 | 读回 |
 |---|---|---|---|---|---|
-| 批量生成、导入、修改、分组或启停 | `batch` | `POST /scenes/{sceneId}/batches` | 预览解析 Excel 或 CSV、固定实际成员和冲突行。删除需明确确认，其他动作不接受删除标志。 | P / 删除 C | task taskItems |
+| 批量生成、导入、修改、分组或启停 | `batch` | `POST /scenes/{sceneId}/batches` | 按直接参数或已保存 GENERATION 版本生成。预览解析 Excel 或 CSV、固定成员和冲突行。仅删除需明确确认。 | P / 删除 C | task taskItems |
 | 查看已保存规则与压测参数 | `recipes` | `GET /scenes/{sceneId}/recipes` | 仅包含规则，不含运行会话。 | — | 直接返回 |
 | 保存生成规则或压力参数 | `saveRecipe` | `POST /scenes/{sceneId}/recipes` | 固定身份持久保存 seed、编号规则和模板快照，不保存临时实例。 | — | recipes |
 | 调整已保存参数 | `editRecipe` | `PUT /scenes/{sceneId}/recipes/{recipeId}` | 不改变已启动任务。更换规则须重新核对身份。 | V | recipes |
@@ -156,10 +158,10 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | Web 操作 | CLI 动作 | HTTP | 前提与结果 | 约束 | 读回 |
 |---|---|---|---|---|---|
 | 预览并启动单实例压测 | `startPressure` | `POST /scenes/{sceneId}/pressure` | 只对授权目标执行。校验角色、身份、速率、资源上限。外部上级点播只被动统计。 | P | task taskItems metrics |
-| 批量验证协议兼容性 | `checkCompatibility` | `POST /scenes/{sceneId}/compatibility` | 预览逐项返回适用动作与缺失条件。只执行选定目标和标准专项。 | P | task taskItems |
+| 批量验证协议兼容性 | `checkCompatibility` | `POST /scenes/{sceneId}/compatibility` | 预览逐项返回适用动作与缺失条件。只执行选定目标和标准专项。 | P | task taskItems report findings |
 | 查询全实例任务 | `tasks` | `GET /tasks` | 每项含场景归属。客户端离线不会取消任务。 | — | 直接返回 |
 | 读取进度及清理结果 | `task` | `GET /scenes/{sceneId}/tasks/{taskId}` | 同任务标识跨入口回读，区分未执行和执行失败。 | — | 直接返回 |
-| 查看任务设备和失败行 | `taskItems` | `GET /scenes/{sceneId}/tasks/{taskId}/items` | 可按单台临时设备或原始行号定位，失败项保留前后值。 | — | 直接返回 |
+| 查看任务设备和失败行 | `taskItems` | `GET /scenes/{sceneId}/tasks/{taskId}/items` | 可按单台临时设备、来源行或待清理项定位，失败项保留前后值。 | — | 直接返回 |
 | 读取历史负载与资源采样 | `metrics` | `GET /scenes/{sceneId}/tasks/{taskId}/metrics` | 按采样时间递增。上级实际请求数独立于模拟设备数量。 | — | 直接返回 |
 | 取消或紧急停止任务 | `stopTask` | `POST /scenes/{sceneId}/tasks/{taskId}/stop` | 先关闭新负载入口，再结束本轮资源。紧急停止中断在途项，仍保留清理报告。 | — | task taskItems |
 | 仅重试失败行或恢复项 | `retryItems` | `POST /scenes/{sceneId}/tasks/{taskId}/retries` | 批量失败项使用原行键。清理仅限未恢复项。禁止重启整轮压测。 | P | task taskItems |

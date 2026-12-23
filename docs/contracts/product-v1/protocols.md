@@ -1,4 +1,4 @@
-# 协议与媒体契约 · DS2 2.0.0-rc.1
+# 协议与媒体契约 · DS2 2.0.0-rc.2
 
 适用范围为模拟 IPC、NVR、国标测试上级、模拟下级和 ONVIF 测试客户端。依据本仓[国标设计](../../protocols/gb28181/README.md)、[ONVIF 设计](../../protocols/onvif/README.md)、[媒体模型](../../media/media-session.md)、[能力矩阵](../../capabilities/README.md)和 [POM](../../../pom.xml)。控制 HTTP 和协议端口独立。以下是候选约定与合成报文，所有目标组合尚待各自验收。
 
@@ -13,6 +13,10 @@
 | 本地 ONVIF 客户端 → 本地或外部设备 | 客户端发现或选获准地址，按服务与能力调用。 | 读服务、Profile、事件、录像和实际 RTSP 证据。 | 将发现视为纳管，向 ONVIF 发送注册，猜测私有厂商行为。 |
 
 `Pair.initiator` 指关系方向。国标设备或下级指向上级，ONVIF 客户端指向设备。点播等具体动作的发起端按消息定义重新判断，不能沿用关系箭头。关系保留 UNTRIED、READY、FAILED、OFFLINE、EXPIRED、UNCONFIRMED。多个匹配项必须显式选定，唯一项可直接打开。不存在匹配本地端时只有 quickPair 可按需创建。配对只选择和准备对象，不等于注册、授权或点播完成。
+
+本地上级、模拟下级、ONVIF 客户端通过 `PeerConfig.source=LOCAL` 建立。`GB_LOWER` 在 `peer.status.bindings` 读取绑定，再按下级和绑定调用 `lowerRegistration`。generation 为 0 说明尚未启动。对同一场景内多个目录源，按 peerId、bindingId 和 channelId 查共享关系，不能跨绑定复用权限。
+
+外部目标用 `source=EXTERNAL`，不接受本地应答策略、autoStart 或宿主机网络参数。可使用允许范围内的 targetRef。只有 ONVIF_DEVICE 也可直接给出 address，包括 IPv4、端口、HTTP/HTTPS 和可选服务路径。未给路径按 `/onvif/device_service` 解析。发现结果、重定向、返回的服务和流地址每次都须复核部署授权，不因保存目标或发现服务而扩展可访问范围。导入文件中的外部对象只认已授权的别名。缺少凭据时返回待补字段，不发起访问。
 
 ## 能力与版本门槛
 
@@ -63,6 +67,12 @@ ONVIF 服务命名空间与 Profile 资格分开记录。沿用仓库服务设�
 
 按 EPR、服务命名空间、消息关联及设备专有 token 定位。地址、SOAP Action、Body 不一致或未知 token 按对应协议错误处理，禁止跨设备读取。鉴权失败不得泄露凭据。仅保留经过清洗的请求/响应、必要字段和阶段。ONVIF 没有 SIP 注册操作。
 
+### 控制与读回的关联
+
+- `remotePtz` 先核对姿态控制的事务结果。对本地受控通道再读 `channel` 和 `timeline`，对外部目标可另发支持的 `query`，类型 PTZ_STATUS。`queryResult` 只能接收这次查询的 operationId。对端未提供状态读取能力时保留观测缺口。`remoteDevice` 仅面向本地受控设备，按新代设备状态及时间线核实。
+- NVR 的 DIRECT 来源直接共享本地 IPC 状态。ONVIF_RTSP 由 NVR 访问同场景关联 IPC，按实际路径记录 DISCOVERY 或 ADDRESS、AUTH、PROFILE、STREAM_URI、SETUP、FIRST_PACKET、DECODE。失败时用 `sourceStages` 标明首个失败阶段和未执行项。该链路与外部客户端点播 NVR 的会话分开，禁止退回 DIRECT。`channel.sourceFailed` 演示 SETUP 失败。
+- 对登录态失效、外部选取记录或需要平台确认的事项，仅记录选取依据、脱敏操作意图与证据缺口。`noteManualStep` 不代用户控制外部系统。`owner=MANUAL` 和 `owner=PLATFORM` 都不能仅凭本地保存成功而推断外部结果。
+
 ## 媒体、证据与释放
 
 | 点播阶段 | 满足条件 | 不足时 |
@@ -77,7 +87,7 @@ ONVIF 服务命名空间与 Profile 资格分开记录。沿用仓库服务设�
 - 国标候选 PS/RTP 视频按协商的 payload type 和 90 kHz 时钟，UDP、设备主动 TCP、设备被动 TCP 分开验。TCP 连接方向与媒体方向分开。按序号、时间戳、SSRC、分包和 RTCP 反馈核对。H.264、H.265 分开按能力开放。媒体档位参照 MEDIA-RTP-001 至 005、GB-LIVE-007 至 012。
 - RTSP 按 SDP 的轨道映射建立 UDP 或 TCP 交织传输。音频独立方向、时钟与电平，PCMA 等编码以协商为准。单路流失败不终止其他租约。播放结束或超时回收读者、计时器、会话、音频、媒体名额和端口。
 - 对于本地受控设备向本地读者的实时点播，默认完成目标是解码首帧。无播放器时 PRESENT 未确认不影响解码这一目标。仅信令档只对信令判定。预期接收端不可观测时媒体目标未确认。断流用例的预期由外部用例定义，不能更改事实。观测窗口从本轮请求起算，超时后的迟到记录只追加到原会话。
-- 各时序项带 runId、sceneId（取自路径和目标）、seq、可用的 operationId、sessionId、发送方与接收方。局部观测 `SENT` 不自动变成 `RECEIVED`。无可靠共同标识时并列展示，禁止按时间靠近拼接。上游或外部结果不可见时保持未确认。
+- 各时序项带 runId、sceneId、seq、发送方和接收方。可用时附 operationId、labId、sessionId、bindingId、subscriptionId、taskId 和 phase，用 relatedId 指向直接相关记录，correlation 表示有可靠依据的同组交互。局部观测 `SENT` 不自动变成 `RECEIVED`。无可靠共同标识时并列展示，禁止按时间靠近拼接。上游或外部结果不可见时保持未确认。
 - 时间线按场景单调递增，`after` 为排他下界。心跳过滤不改变保活本身。`nextAfter` 表示已扫描上界，空页也可前进。客户端按 runId、sceneId、seq 去重。短轮询或最长 30 秒长轮询，断开后从最后应用的 nextAfter 续查。早期记录已裁剪时 history=PARTIAL 或 EXPIRED，返回可用边界。实例重启禁止跨 runId 复用旧游标。
 
 ## 制品与原生样例

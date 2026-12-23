@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import examples as ex
+import review_cases
 from models import ID, PROTOCOL, enum, integer, ref, schemas, string
 from operations import operations
 
@@ -52,7 +53,11 @@ def trace():
     lines += ["", "## 页面决策", "", "| 编号 | 页面 | 相关验收场景 |", "|---|---|---|"]
     for key, title in sorted(pages.items()):
         lines.append(f"| P{key} | {title} | " + "、".join("AC-" + n for n in PAGE_MAP[int(key)].split()) + " |")
-    lines += ["", "## 逐项核对", "", "| 场景 | 功能决策 | 相关动作与读回 | 判据 |", "|---|---|---|---|"]
+    lines += ["", "## 逐项核对", "",
+              "末列是可单独选用的静态样例。在对应动作上设置 `X-Voglander-Scenario`，"
+              "值取表中完整标识。样例之间可能互斥，不代表已经执行场景。"
+              "交互、协议实得和跨步骤副作用仍需按[复核说明](audit.md)独立验收。",
+              "", "| 场景 | 功能决策 | 相关动作与读回 | 判据 | Mock 选择值 |", "|---|---|---|---|---|"]
     for row in SCENARIOS:
         key = row["AC"]
         title, decisions = ac.get(key, ("补充检查", []))
@@ -62,7 +67,8 @@ def trace():
         for name in names:
             links[name].append(key)
         actions = " ".join(f"`{name}`" for name in names)
-        lines.append(f"| {key} {title} | {'、'.join(decisions)} | {actions} | {row['关键断言与隔离']} |")
+        examples = " ".join(f"`ds.v2.{selector}`" for selector in row["Mock"].split())
+        lines.append(f"| {key} {title} | {'、'.join(decisions)} | {actions} | {row['关键断言与隔离']} | {examples} |")
     if not all(links.values()):
         raise ValueError([k for k, v in links.items() if not v])
     return links, "\n".join(lines) + "\n"
@@ -78,9 +84,7 @@ def param(name, location, schema, required, description, value=None):
 def parameters(name, op):
     params = []
     for key in re.findall(r"{(\w+)}", op["route"]):
-        value = ex.ID_VALUES[key]
-        if name == "queryResult" and key == "operationId":
-            value = "op-query"
+        value = ex.path_example(name, key)
         params.append(param(key, "path", PROTOCOL if key == "protocol" else ID, True,
                             "精确定位，必须属于路径中的父对象或实例。", value))
     query = dict(op["query"])
@@ -119,6 +123,7 @@ def variants(name, op):
     if ex.needs_plan(name):
         cases["plan"] = (200, ex.plan(name))
     cases.update(ex.EXTRA.get(name, {}))
+    cases.update(review_cases.CASES.get(name, {}))
     return cases
 
 
@@ -164,6 +169,8 @@ def build():
                         "重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。")
             if ex.needs_plan(name):
                 desc.append("先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。")
+                if name == "createDevice":
+                    desc.append("内置模板无手动网络、唯一身份或外部目标覆盖时可直接 EXECUTE，仍需要请求键。")
             if "c" in op["flags"]:
                 desc.append("执行需 X-DS-Confirm=YES。")
             elif name == "batch":
@@ -175,6 +182,8 @@ def build():
                     "x-ds-acceptance": links[name], "x-ds-readback": op["readback"].split()}
         if op["body"]:
             endpoint["requestBody"] = dict(required=True, content={MEDIA: dict(schema=op["body"], example=ex.INPUTS[name])})
+            if name in review_cases.REQUESTS:
+                endpoint["x-ds-request-examples"] = review_cases.REQUESTS[name]
         codes = [400, 403, 404, 405, 409, 410, 422, 429, 500, 503]
         if op["body"]:
             codes += [413, 415]
@@ -208,6 +217,13 @@ def build():
         if method.lower() in paths.setdefault(path, {}):
             raise ValueError(f"duplicate {path}")
         paths[path][method.lower()] = endpoint
+    for row in SCENARIOS:
+        selectors = row["Mock"].split()
+        if not selectors or len(set(selectors)) != len(selectors):
+            raise ValueError(row["AC"] + " missing or duplicate selectors")
+        for selector in selectors:
+            if mocks["ds.v2." + selector]["action"] not in row["操作与读回"].split():
+                raise ValueError(row["AC"] + " invalid selector for this scenario: " + selector)
     spec = {
         "openapi": "3.0.3", "info": dict(title=TITLE, version=ex.VERSION, description=(
             "Device Simulator 产品 v1.0 控制面评审稿。既有 /sim/v1 保持。默认仅本机，无产品账号。"
