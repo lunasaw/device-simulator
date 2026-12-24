@@ -46,7 +46,7 @@ public final class TemplateService {
         addBuiltInDevice("nvr-16", "16 路 NVR", "NVR", 16, true, false);
 
         ObjectNode trackVal = StrictJson.obj().put("type", "TRACK");
-        ObjectNode track = StrictJson.obj().put("mode", "ROUTE").put("speedMps", 5.0).put("loop", "LOOP");
+        ObjectNode track = StrictJson.obj().put("mode", "ROUTE").put("speedMps", 5.0).put("repeat", "LOOP");
         ArrayNode pts = track.putArray("points");
         pts.add(StrictJson.obj().put("longitude", 120.1551).put("latitude", 30.2741).put("altitudeM", 15).put("dwellSeconds", 2));
         pts.add(StrictJson.obj().put("longitude", 120.1651).put("latitude", 30.2841).put("altitudeM", 15).put("dwellSeconds", 2));
@@ -56,7 +56,7 @@ public final class TemplateService {
 
         ObjectNode faultVal = StrictJson.obj().put("type", "FAULT");
         ObjectNode fRule = StrictJson.obj().put("type", "HEARTBEAT_PAUSE").put("durationSeconds", 30);
-        fRule.set("schedule", StrictJson.obj().put("mode", "MANUAL"));
+        fRule.set("schedule", StrictJson.obj().put("trigger", "MANUAL"));
         faultVal.set("fault", fRule);
         builtIns.put("fault-heartbeat", StrictJson.obj().put("templateId", "fault-heartbeat").put("name", "心跳暂停模板")
                 .put("revision", 1).put("builtIn", true).set("value", faultVal));

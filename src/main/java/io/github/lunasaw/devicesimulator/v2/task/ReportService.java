@@ -404,7 +404,7 @@ public final class ReportService {
             if (!scenes.exists(sceneId)) {
                 throw V2Exception.unprocessable("MISSING_REFERENCE", "报告所属场景已删除，无法重测", "请核对场景存在性");
             }
-            plans.verify(planId, "retest", fingerprint, "retest:" + reportId + ":" + fingerprint, false);
+            plans.verify(planId, "retest", fingerprint, "retest:" + reportId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
         }, handle -> {
             synchronized (this) {
                 ReportRecord rr = requireReport(reportId);

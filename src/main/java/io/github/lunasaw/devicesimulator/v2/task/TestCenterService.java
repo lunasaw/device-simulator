@@ -189,7 +189,7 @@ public final class TestCenterService {
         ObjectNode sceneTarget = StrictJson.obj().put("kind", "SCENE").put("id", sceneId);
         return ops.submit(requestId, fingerprint, "batch", List.of(sceneTarget), () -> {
             scenes.requireExists(sceneId);
-            plans.verify(planId, "batch", fingerprint, "batch:" + sceneId + ":" + action + ":" + fingerprint, confirmed);
+            plans.verify(planId, "batch", fingerprint, "batch:" + sceneId + ":" + action + ":" + PlanEngine.resolveBodyFp(fingerprint), confirmed);
             if ("DELETE".equals(action) && !"DELETE".equals(body.path("confirm").asText())) {
                 throw V2Exception.planRequired("批量删除需要 confirm=DELETE 及确认头");
             }
@@ -398,7 +398,7 @@ public final class TestCenterService {
         ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", sceneId);
         return ops.submit(requestId, fingerprint, "startPressure", List.of(target), () -> {
             scenes.requireExists(sceneId);
-            plans.verify(planId, "startPressure", fingerprint, "pressure:" + sceneId + ":" + fingerprint, false);
+            plans.verify(planId, "startPressure", fingerprint, "pressure:" + sceneId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
             List<ObjectNode> issues = new ArrayList<>();
             validatePressureDirection(sceneId, resolvePressureFromInput(sceneId, body), issues);
             if (!issues.isEmpty()) {
@@ -563,7 +563,7 @@ public final class TestCenterService {
         return ops.submit(requestId, fingerprint, "checkCompatibility", List.of(target), () -> {
             scenes.requireExists(sceneId);
             peers.getPeer(sceneId, body.path("peerId").asText());
-            plans.verify(planId, "checkCompatibility", fingerprint, "compat:" + sceneId + ":" + fingerprint, false);
+            plans.verify(planId, "checkCompatibility", fingerprint, "compat:" + sceneId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
         }, handle -> {
             String taskId = "TSK" + taskSeq.incrementAndGet();
             ObjectNode taskDoc = StrictJson.obj()
@@ -723,7 +723,7 @@ public final class TestCenterService {
         ObjectNode target = StrictJson.obj().put("kind", "TASK").put("id", taskId).put("sceneId", sceneId);
         return ops.submit(requestId, fingerprint, "retryItems", List.of(target), () -> {
             requireTask(sceneId, taskId);
-            plans.verify(planId, "retryItems", fingerprint, "retry:" + sceneId + ":" + taskId + ":" + fingerprint, false);
+            plans.verify(planId, "retryItems", fingerprint, "retry:" + sceneId + ":" + taskId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
         }, handle -> {
             synchronized (this) {
                 TaskRecord tr = requireTask(sceneId, taskId);

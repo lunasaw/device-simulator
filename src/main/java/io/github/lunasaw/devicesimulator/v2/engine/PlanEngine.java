@@ -91,6 +91,22 @@ public final class PlanEngine {
         return node.deepCopy();
     }
 
+    private static final ThreadLocal<String> HTTP_BODY_FP = new ThreadLocal<>();
+
+    public static void setHttpBodyFingerprint(String bodyFp) {
+        if (bodyFp == null) HTTP_BODY_FP.remove();
+        else HTTP_BODY_FP.set(bodyFp);
+    }
+
+    public static void clearHttpBodyFingerprint() {
+        HTTP_BODY_FP.remove();
+    }
+
+    public static String resolveBodyFp(String fallback) {
+        String scoped = HTTP_BODY_FP.get();
+        return scoped != null ? scoped : fallback;
+    }
+
     public StoredPlan verify(String planId, String action, String bodyFingerprint,
                              String currentImpactSignature, boolean confirmed) {
         if (planId == null || planId.isBlank()) {
@@ -110,7 +126,8 @@ public final class PlanEngine {
         if (stored.requiresConfirmation() && !confirmed) {
             throw V2Exception.planRequired("破坏性操作必须显式携带 X-DS-Confirm: YES");
         }
-        if (bodyFingerprint != null && !stored.bodyFingerprint().equals(bodyFingerprint)) {
+        String effectiveBodyFp = resolveBodyFp(bodyFingerprint);
+        if (effectiveBodyFp != null && !stored.bodyFingerprint().equals(effectiveBodyFp)) {
             throw V2Exception.stalePlan("执行请求内容与预览计划不一致");
         }
         if (currentImpactSignature != null && !stored.impactSignature().equals(currentImpactSignature)) {

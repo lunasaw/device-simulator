@@ -288,7 +288,7 @@ public final class DeviceService {
         return ops.submit(requestId, fingerprint, "createDevice", List.of(target), () -> {
             scenes.requireExists(sceneId);
             if (requiresPreviewForCreate(body)) {
-                plans.verify(planId, "createDevice", fingerprint, "createDev:" + sceneId + ":" + fingerprint, false);
+                plans.verify(planId, "createDevice", fingerprint, "createDev:" + sceneId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
             }
             // Dry-run validation
             synchronized (this) {

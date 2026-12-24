@@ -72,7 +72,7 @@ public final class PreviewService {
         ObjectNode target = StrictJson.obj().put("kind", "PREVIEW").put("id", "new").put("sceneId", sceneId);
         return ops.submit(requestId, fingerprint, "openPreview", List.of(target), () -> {
             scenes.requireExists(sceneId);
-            ObjectNode input = (ObjectNode) body.path("input");
+            ObjectNode input = extractPreviewInput(body);
             if ("LOCAL".equals(input.path("source").asText())) {
                 devices.getChannel(sceneId, input.path("deviceId").asText(), input.path("channelId").asText());
             }
@@ -80,7 +80,7 @@ public final class PreviewService {
             String id = "PV" + seq.incrementAndGet();
             String viewId = body.path("viewId").asText();
             String labId = body.has("labId") ? body.path("labId").asText() : null;
-            ObjectNode input = (ObjectNode) body.path("input").deepCopy();
+            ObjectNode input = extractPreviewInput(body).deepCopy();
             Lease lease = new Lease(id, sceneId, viewId, labId, input, clock.instant().plus(LEASE_TTL));
             if ("RECEIVER".equals(input.path("source").asText())
                     && !receiverDecodedPredicate.test(sceneId, input.path("sessionId").asText())) {
@@ -91,6 +91,12 @@ public final class PreviewService {
             res.set("target", StrictJson.obj().put("kind", "PREVIEW").put("id", id).put("sceneId", sceneId));
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("previewId", id, "viewId", viewId));
         });
+    }
+
+    private static ObjectNode extractPreviewInput(ObjectNode body) {
+        if (body.has("source") && body.path("source").isObject()) return (ObjectNode) body.path("source");
+        if (body.has("input") && body.path("input").isObject()) return (ObjectNode) body.path("input");
+        throw V2Exception.invalidInput("缺少预览源配置 source", "/source");
     }
 
     public ObjectNode getPreview(String sceneId, String previewId, String viewId) {

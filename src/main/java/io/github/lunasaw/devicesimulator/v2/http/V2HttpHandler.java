@@ -135,6 +135,8 @@ public final class V2HttpHandler {
                     Collections.unmodifiableMap(headersMap),
                     body, runId, requestId, ifMatch, mode, planId, confirmed);
 
+            io.github.lunasaw.devicesimulator.v2.engine.PlanEngine.setHttpBodyFingerprint(
+                    StrictJson.sha256Hex(method + "\n" + rawPath + "\n" + StrictJson.canonical(body)));
             V2Router.Response response = handler.handle(ctx);
             respHeaders.set("Content-Type", response.contentType());
             for (var h : response.headers().entrySet()) {
@@ -147,6 +149,9 @@ public final class V2HttpHandler {
             sendError(exchange, ex, fallbackRequestId);
         } catch (RuntimeException ex) {
             sendError(exchange, V2Exception.internal("内部处理错误: " + ex.getClass().getSimpleName()), fallbackRequestId);
+        } finally {
+            io.github.lunasaw.devicesimulator.v2.engine.PlanEngine.clearHttpBodyFingerprint();
+            exchange.close();
         }
     }
 

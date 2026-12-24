@@ -22,18 +22,22 @@ public final class ControlServer implements AutoCloseable {
     private final HttpServer http;
     private final DeviceManager manager;
     private final String token;
-    private final String pageToken=UUID.randomUUID().toString();
+    private final String pageToken;
     private final boolean web;
     private final V2HttpHandler v2Handler;
     private final ExecutorService handlers=new ThreadPoolExecutor(4,12,30,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.CallerRunsPolicy());
     private final CountDownLatch stopped=new CountDownLatch(1);
     ControlServer(DeviceManager manager, int port, String token, boolean web) throws IOException {
-        this(manager, port, token, web, null);
+        this(manager, port, token, UUID.randomUUID().toString(), web, null);
     }
     public ControlServer(DeviceManager manager, int port, String token, boolean web, V2HttpHandler v2Handler) throws IOException {
+        this(manager, port, token, UUID.randomUUID().toString(), web, v2Handler);
+    }
+    public ControlServer(DeviceManager manager, int port, String token, String pageToken, boolean web, V2HttpHandler v2Handler) throws IOException {
         this.manager=manager;
         this.token=token;
+        this.pageToken=pageToken == null ? UUID.randomUUID().toString() : pageToken;
         this.web=web;
         this.v2Handler=v2Handler;
         http=HttpServer.create(new InetSocketAddress("127.0.0.1",port),32);

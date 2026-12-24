@@ -340,7 +340,7 @@ public final class PhysicalStateService {
         return ops.submit(requestId, fingerprint, "injectFault", List.of(target), () -> {
             synchronized (devices) { devices.requireRecord(sceneId, deviceId); }
             if (plans != null && planId != null) {
-                plans.verify(planId, "injectFault", fingerprint, "fault:" + sceneId + ":" + deviceId + ":" + fingerprint, false);
+                plans.verify(planId, "injectFault", fingerprint, "fault:" + sceneId + ":" + deviceId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
             }
         }, handle -> {
             synchronized (this) {
