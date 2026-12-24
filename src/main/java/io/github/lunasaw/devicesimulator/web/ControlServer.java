@@ -78,19 +78,8 @@ public final class ControlServer implements AutoCloseable {
                 if(!host.equals(h.getFirst("Host")) || !exchange.getRemoteAddress().getAddress().isLoopbackAddress()
                         || (h.containsKey("Origin") && !("http://"+host).equals(h.getFirst("Origin")))
                         || "cross-site".equals(h.getFirst("Sec-Fetch-Site"))) throw new Problem(403,"origin");
-                if(web && "GET".equals(exchange.getRequestMethod()) &&
-                        Set.of("/","/device.js","/device.css","/console.css").contains(path)) {
-                    try(var stream=getClass().getResourceAsStream(path.equals("/")?"/device.html":path)) {
-                        if(stream==null) throw new Problem(404,"asset");
-                        String mime=path.equals("/")?"text/html":path.endsWith(".js")?"text/javascript":"text/css";
-                        headers.set("Content-Type",mime+"; charset=utf-8");
-                        byte[] body=stream.readAllBytes();
-                        if(path.equals("/")) body=new String(body,StandardCharsets.UTF_8)
-                                .replace("PAGE_ACCESS",pageToken).getBytes(StandardCharsets.UTF_8);
-                        exchange.sendResponseHeaders(200,body.length);
-                        exchange.getResponseBody().write(body);
-                        return;
-                    }
+                if(web && WebAppAssets.tryServe(exchange, path, pageToken, "v2")) {
+                    return;
                 }
                 String supplied=h.getFirst("X-DS-Token");
                 boolean sameSite=web && "same-origin".equals(h.getFirst("Sec-Fetch-Site")) && pageToken.equals(supplied);

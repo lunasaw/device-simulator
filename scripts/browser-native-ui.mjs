@@ -7,8 +7,10 @@ import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 const { chromium } = await import(process.env.NATIVE_PLAYWRIGHT_MODULE
   ? pathToFileURL(process.env.NATIVE_PLAYWRIGHT_MODULE).href : 'playwright');
-const html = await readFile(new URL('../src/main/resources/index.html', import.meta.url));
-const css = await readFile(new URL('../src/main/resources/console.css', import.meta.url));
+const distRoot = new URL('../web/dist/', import.meta.url);
+const html = (await readFile(new URL('index.html', distRoot), 'utf-8'))
+  .replace('PAGE_ACCESS', '')
+  .replace('ENTRY_MODE', 'console');
 const log=[];
 const reportDir=process.env.NATIVE_UI_VERIFIED_REPORT;
 const reportFixtures={
@@ -33,10 +35,12 @@ const js=(res,n,data)=>{res.writeHead(n,{'Content-Type':'application/json','Cach
 const server=createServer(async(req,res)=>{
   const u=new URL(req.url,'http://127.0.0.1');
   const path=u.pathname;
-  if(req.method==='GET'&&path==='/console.css'){
-    res.writeHead(200,{'Content-Type':'text/css; charset=utf-8'});res.end(css);return;
+  if(req.method==='GET'&&path.startsWith('/assets/')){
+    const file = await readFile(new URL(path.slice(1), distRoot));
+    const ct = path.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
+    res.writeHead(200,{'Content-Type':ct});res.end(file);return;
   }
-  if(req.method==='GET'&&path==='/'){
+  if(req.method==='GET'&&!path.startsWith('/api/')){
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(html);return;
   }
   if(req.method==='GET'&&path==='/api/status')return js(res,200,{state:'IDLE'});

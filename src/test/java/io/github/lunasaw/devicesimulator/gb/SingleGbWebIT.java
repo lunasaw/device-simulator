@@ -196,8 +196,8 @@ final class SingleGbWebIT {
                 var parser = SipFactory.getInstance().createMessageFactory();
                 peer.setSoTimeout(3500);
                 var page = get(client,root+"/");
-                assertTrue(page.body().contains("信令记录") && page.body().contains("直播预览"));
-                assertEquals(200,get(client,root+"/console.css").statusCode());
+                assertEquals(200, page.statusCode());
+                assertTrue(page.body().contains("Device Simulator") && page.body().contains("ds-entry-mode"));
                 assertEquals(404,get(client,root+"/api/preview.mp4").statusCode());
                 var json = new com.fasterxml.jackson.databind.ObjectMapper();
                 var idle = get(client,root+"/api/status").body();

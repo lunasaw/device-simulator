@@ -25,20 +25,12 @@ public final class ConsoleServer implements AutoCloseable {
     private final ObjectMapper json = new ObjectMapper();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2,4,30,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.CallerRunsPolicy());
-    private final byte[] page, css;
 
     public ConsoleServer(int port, Coordinator c) throws IOException {
         this(port,c,null);
     }
     ConsoleServer(int port, Coordinator c, NativeRuns n) throws IOException {
         coordinator = c; nativeRuns=n;
-        try(var resource=ConsoleServer.class.getResourceAsStream("/index.html")) {
-            if(resource==null) throw new IOException("index.html missing");
-            page=resource.readAllBytes();
-        }
-        try(var resource=ConsoleServer.class.getResourceAsStream("/console.css")) {
-            css=resource.readAllBytes();
-        }
         server=HttpServer.create(new InetSocketAddress("1".equals(System.getenv("DS_CONTAINER_HTTP"))?"0.0.0.0":"127.0.0.1",port),32);
         server.createContext("/",this::exchange);
         server.setExecutor(workers);
@@ -61,17 +53,11 @@ public final class ConsoleServer implements AutoCloseable {
                 reply(request,403,Map.of("error","CROSS_ORIGIN_REJECTED")); return;
             }
             String path=request.getRequestURI().getPath(), method=request.getRequestMethod();
-            if(path.equals("/") && method.equals("GET")) {
-                request.getResponseHeaders().set("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'");
-                send(request,200,"text/html; charset=utf-8",page);
-                return;
-            }
-            if(path.equals("/console.css") && method.equals("GET")) {
-                send(request,200,"text/css; charset=utf-8",css);
-                return;
-            }
             if(path.equals("/api/status") && method.equals("GET")) { reply(request,200,coordinator.snapshot()); return; }
             if(path.startsWith("/api/native/")) { nativeExchange(request,path,method); return; }
+            if(method.equals("GET") && WebAppAssets.tryServe(request, path, "", "console")) {
+                return;
+            }
             if(!method.equals("POST")) { reply(request,404,Map.of("error","NOT_FOUND"));return; }
             try {
                 boolean ok;

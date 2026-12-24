@@ -82,7 +82,7 @@ async function main() {
 
     phase = 'render';
     assert.ok((await page.goto(base + '/'))?.ok(), 'candidate HTML cannot load');
-    assert.equal(await page.title(), '设备压测控制台');
+    assert.equal(await page.title(), 'Device Simulator');
     await page.getByRole('tab', { name: '模拟器基线' }).click();
     await page.getByRole('heading', { name: '配置设备规模' }).waitFor();
     await exact('connectivity', '状态已同步');
