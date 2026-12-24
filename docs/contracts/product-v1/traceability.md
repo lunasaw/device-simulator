@@ -85,13 +85,13 @@
 | AC-11 语音 | 14 | `play` `session` `openPreview` `previewContent` `stopSession` | 广播单向、对讲双向，电平按方向取证。结束无本轮读者和端口。 | `ds.v2.session.broadcast` `ds.v2.session.talk` `ds.v2.stopSession.ok` |
 | AC-12 局部故障 | 07、15 | `injectFault` `faults` `closeLab` `recoverFault` `device` `instance` | 仅暂停上级甲心跳，乙不变。关视图仍能恢复，实例重启无旧故障。 | `ds.v2.faults.ok` `ds.v2.faults.recovered` `ds.v2.instance.restarted` |
 | AC-13 上下级配对 | 06、16 | `createPeer` `peer` `peerPower` `lowerRegistration` `registrations` `query` `queryResult` `play` `session` `stopSession` `subscribe` `notifications` `subscriptionControl` `subscriptions` | 上下级完成注册目录和媒体。换外部下级单独核对授权及证据。 | `ds.v2.peer.lower` `ds.v2.registrations.ok` `ds.v2.queryResult.ok` `ds.v2.session.ok` `ds.v2.subscriptions.ok` |
-| AC-14 真实设备 | 17、28 | `endpoints` `discover` `createPeer` `peer` `query` `queryResult` `capabilities` `operation` | 不可达、鉴权失败、能力缺失分开返回，外部设备无故障入口。 | `ds.v2.operation.unreachable` `ds.v2.operation.auth` `ds.v2.operation.unsupported` |
-| AC-15 同窗联调 | 18、19、25 | `labView` `timeline` `recoverFault` `extract` | 平台登录过期仅影响平台侧，恢复本地故障成功，缺失的外部结果未确认。 | `ds.v2.labView.platformExpired` `ds.v2.extract.manual` |
+| AC-14 真实设备 | 17、28 | `endpoints` `credentials` `discover` `createPeer` `peer` `query` `queryResult` `capabilities` `operation` | 不可达、鉴权失败、能力缺失分开返回，外部设备无故障入口。 | `ds.v2.credentials.ok` `ds.v2.operation.unreachable` `ds.v2.operation.auth` `ds.v2.operation.unsupported` |
+| AC-15 同窗联调 | 18、19、25 | `endpoints` `labView` `labExternalView` `timeline` `recoverFault` `extract` `operation` | 平台登录过期仅影响平台侧，同步粗粒度视图状态不传凭据，恢复本地故障成功。 | `ds.v2.endpoints.platform` `ds.v2.labView.platformExpired` `ds.v2.labExternalView.ok` `ds.v2.operation.externalView` `ds.v2.extract.manual` |
 | AC-16 多标签 | 18、30 | `openLab` `closeLab` `timeline` `labs` `labView` | 多视图独立游标和筛选，关闭一处后其他会话继续，迟到事件保持原归属。 | `ds.v2.labs.pairing` `ds.v2.labView.onvif` |
 | AC-17 自动化调用 | 19、20 | `play` `operation` `session` `stopSession` | 每个通道使用新操作和会话标识，停止用当轮返回值，无 Apifox 依赖。 | `ds.v2.play.ok` `ds.v2.operation.ok` `ds.v2.session.ok` `ds.v2.stopSession.ok` `ds.v2.session.released` |
 | AC-18 批量生成 | 21、27 | `stageFile` `batch` `task` `taskItems` `retryItems` `saveRecipe` `recipes` | 混合导入预览给出冲突行号。执行后仅重试失败项，成功行仍只有一个对象。 | `ds.v2.batch.duplicate` `ds.v2.task.batch` `ds.v2.taskItems.batch` `ds.v2.retryItems.failed` `ds.v2.recipes.saved` |
 | AC-19 压力任务 | 21、22 | `batch` `startPressure` `task` `metrics` `stopTask` `taskItems` `report` | 紧急停止受理后新增负载为零，已执行、未执行及待清理可对账。 | `ds.v2.task.stopped` `ds.v2.taskItems.stopped` `ds.v2.stopTask.ok` |
-| AC-20 报告复查 | 20、23 | `checkCompatibility` `reports` `report` `markReport` `compareReports` `findings` `reportEvidence` `retest` `exportReport` `file` | 重启仍可查原报告，先看条件差异，再重测新增失败项。导出无秘密。 | `ds.v2.report.failure` `ds.v2.findings.failure` `ds.v2.reportEvidence.failure` `ds.v2.compareReports.regression` |
+| AC-20 报告复查 | 20、23 | `checkCompatibility` `reports` `report` `markReport` `compareReports` `findings` `reportEvidence` `retest` `exportReport` `file` | 重启仍可查原报告，先看条件差异，再重测新增失败项，原场景已删时拒绝复测。导出无秘密。 | `ds.v2.report.failure` `ds.v2.findings.failure` `ds.v2.reportEvidence.failure` `ds.v2.compareReports.regression` `ds.v2.retest.missingScene` |
 | AC-21 多场景并行 | 24、26、27 | `runScene` `workspace` `ports` | 并行时占用可反查所属设备与场景。手动端口不被改写，切换不触发启停。 | `ds.v2.ports.conflict` `ds.v2.workspace.conflict` |
 | AC-22 恢复配置 | 08、24、29 | `instance` `editScene` `clock` `factoryReset` `device` | 仅自启动项进入新运行代。校时限单机，重置保留固有身份。 | `ds.v2.instance.restarted` `ds.v2.factoryReset.plan` `ds.v2.device.off` |
 | AC-23 标准与网络 | 27、28 | `capabilities` `checkCompatibility` `findings` | 按版本、角色和网络核对支持等级，未验证项无通过结论。 | `ds.v2.capabilities.unverified` `ds.v2.findings.skipped` |
@@ -101,7 +101,7 @@
 | AC-27 快速创建 | 01、02、07、30 | `templates` `createDevice` `device` `operation` | 内置 ptz 模板不需外部参数，只新增一台，默认开机。 | `ds.v2.templates.ok` `ds.v2.createDevice.ok` `ds.v2.operation.created` |
 | AC-28 按需配置 | 01、03、04 | `createDevice` `device` `channel` | 仅 ONVIF 时无上级、无 REGISTER，混合来源逐路可见。 | `ds.v2.createDevice.ok` `ds.v2.device.nvr` `ds.v2.channel.sourceFailed` |
 | AC-29 仅保存 | 07、24、27 | `createDevice` `ports` `device` | 端口冲突指向字段且保留草稿。startNow=false 只保存不发协议请求。 | `ds.v2.createDevice.conflict` `ds.v2.device.off` |
-| AC-30 注册失败 | 05、07、08 | `device` `configureDevice` `registration` `timeline` `operation` | 单绑定拒绝不回滚创建或开机。修复乙不改变甲会话或设备身份。 | `ds.v2.operation.partialStart` `ds.v2.device.rejected` `ds.v2.device.registered` |
+| AC-30 注册失败 | 05、07、08 | `credentials` `device` `configureDevice` `registration` `timeline` `operation` | 单绑定拒绝不回滚创建或开机。按凭据别名修复乙不改变甲会话或设备身份。 | `ds.v2.credentials.ok` `ds.v2.operation.partialStart` `ds.v2.operation.peerRejected` `ds.v2.device.rejected` `ds.v2.device.registered` |
 | AC-31 设备操作台 | 01、11、13、30 | `capabilities` `device` `channel` `openLab` | 枪机、球机、移动设备能力不同，实验室与详情读同一状态。 | `ds.v2.capabilities.ok` `ds.v2.channel.preset` |
 | AC-32 多通道操作 | 03、04、12、30 | `channel` `alarm` `alarms` `timeline` `device` | 选中 C2 后只在 C2 触发，C1 迟到消息不得覆盖。 | `ds.v2.alarms.channel2` `ds.v2.device.nvr` |
 | AC-33 配置返回 | 08、12、30 | `configureDevice` `preview` `device` | 非中断设置保存前后 previewId 不变。取消无写入，返回原焦点。 | `ds.v2.configureDevice.plan` `ds.v2.preview.ok` |
@@ -113,7 +113,7 @@
 | AC-39 多个组合 | 01、05、18、19 | `relations` `timeline` `device` | 多组合保留离线或拒绝项，进入乙不重试、不切换到甲。 | `ds.v2.relations.pairing` `ds.v2.device.rejected` |
 | AC-40 本地配对 | 05、16、17、18 | `quickPair` `peer` `labView` | 缺少本地端时显式创建，保留外部连接，不提前宣称鉴权成功。 | `ds.v2.quickPair.ok` `ds.v2.labView.ok` |
 | AC-41 标签复用 | 18、24 | `labs` `openLab` `labView` | 同视图同组合复用，改任一端、场景或通道均独立定位。 | `ds.v2.labs.pairing` `ds.v2.labView.onvif` |
-| AC-42 外部诊断 | 18、19、25 | `labView` `evidence` | 外部平台未选记录不可推断业务成功，仅本端证据不足以验收同窗。 | `ds.v2.labView.platformExpired` |
+| AC-42 外部诊断 | 18、19、25 | `endpoints` `labView` `labExternalView` `evidence` | 外部平台未选记录不可推断业务成功，仅本端证据不足以验收同窗。 | `ds.v2.endpoints.platform` `ds.v2.labView.platformExpired` `ds.v2.labExternalView.localRejected` |
 | AC-43 模式切换 | 12、18、19 | `subscribe` `play` `subscriptions` `sessions` | 切换专项和自由模式时原订阅、点播标识保持，信令无新增动作。 | `ds.v2.subscriptions.ok` `ds.v2.sessions.ok` |
 | AC-44 双画面核对 | 09、16、17、19 | `openPreview` `preview` `play` `injectFault` `session` `timeline` | 源可用时断流，接收端无旧画面替代，缺证据明确标记。 | `ds.v2.session.unknown` `ds.v2.preview.missing` |
 | AC-45 专项与能力 | 11、16、17、28 | `capabilities` `remotePtz` `channel` `query` `registration` | 球机动作须读回，枪机拒绝，ONVIF 不能调用国标注册。 | `ds.v2.remotePtz.unsupported` `ds.v2.registration.onvif` |
@@ -156,7 +156,7 @@
 | AC-82 功能覆盖 | 30、31 | `capabilities` `instance` | 逐动作交叉核对入口表、退出码和只读视觉清单。版本不匹配不执行。 | `ds.v2.instance.ok` `ds.v2.capabilities.ok` |
 | AC-83 并发修改 | 08、31、32 | `configureDevice` `device` | 同版本写入只允许一个成功，旧版得到 412 和差异。其他对象独立更新。 | `ds.v2.configureDevice.conflict` `ds.v2.device.pending` |
 | AC-84 超时重试 | 19、21、22、33 | `createDevice` `play` `startPressure` `byRequest` `operation` `device` `session` `task` | 响应丢失后同键同参同 operationId。改参 409，新轮换键可执行。 | `ds.v2.createDevice.replay` `ds.v2.play.replay` `ds.v2.startPressure.replay` `ds.v2.byRequest.created` `ds.v2.byRequest.pressure` `ds.v2.createDevice.mismatch` `ds.v2.play.mismatch` `ds.v2.startPressure.mismatch` |
-| AC-85 断开与接续 | 18、22、31、34 | `openPreview` `previewLease` `startPressure` `task` `stopTask` `previewContent` | 断开释放独占预览，任务继续，重连用原 taskId 停止。 | `ds.v2.task.ok` `ds.v2.previewContent.expired` `ds.v2.task.stopped` |
+| AC-85 断开与接续 | 18、22、31、34 | `openPreview` `previewLease` `startPressure` `task` `stopTask` `previewContent` | 断开释放独占预览，其他视图读取拒绝，任务继续，重连用原 taskId 停止。 | `ds.v2.task.ok` `ds.v2.previewContent.expired` `ds.v2.previewContent.wrongView` `ds.v2.task.stopped` |
 | AC-86 影响范围确认 | 24、26、29、35 | `deleteScene` `factoryReset` `restore` | 取消无变化。新增受影响会话后旧计划 409，重检确认后只改清单内对象。 | `ds.v2.deleteScene.unconfirmedPlan` `ds.v2.deleteScene.stale` `ds.v2.factoryReset.unconfirmedPlan` `ds.v2.factoryReset.stale` `ds.v2.restore.unconfirmedPlan` `ds.v2.restore.stale` |
 | AC-87 模板变更隔离 | 02、08、13、15、36 | `createTemplate` `editTemplate` `applyTemplate` `deleteTemplate` `device` `templates` `template` | 三类模板均检查快照隔离、主动重用和删除后可用性。 | `ds.v2.templates.kinds` `ds.v2.template.custom` `ds.v2.template.updated` `ds.v2.deleteTemplate.builtIn` |
 | EXT-01 补充检查 |  | `createGroup` `editGroup` `groups` `deleteGroup` | 跨场景成员拒绝。删除组后设备、协议身份和会话不变。 | `ds.v2.groups.ok` `ds.v2.deleteGroup.plan` |

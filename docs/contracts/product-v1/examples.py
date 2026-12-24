@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from operations import operations
 
-VERSION = "2.0.0-rc.2"
+VERSION = "2.0.0-rc.3"
 T = "2026-12-23T10:00:00Z"
 T1 = "2026-12-23T10:00:05Z"
 END = "2026-12-23T10:05:00Z"
@@ -68,7 +68,8 @@ PRESET = dict(action="SAVE_PRESET", name="门口", presetId="preset1")
 INPUTS = dict(
     demo=dict(protocol="GB28181"), resetDemo=RESET,
     createScene=dict(name="国标联调", template="GB28181"), editScene=dict(name="联调一", autoStart=False),
-    importScene=dict(fileId="sceneFile", name="导入联调"), copyScene=dict(name="联调副本", identity="REALLOCATE"),
+    importScene=dict(fileId="sceneFile", name="导入联调", identity="REALLOCATE"),
+    copyScene=dict(name="联调副本", identity="REALLOCATE"),
     runScene=dict(action="STOP"), deleteScene=DELETE, createGroup=GROUP, editGroup=GROUP, deleteGroup=DELETE,
     createDevice=dict(templateId="ptz", startNow=True), copyDevice=dict(name="北门球机"),
     configureDevice=dict(patch=dict(network=dict(NET, sipPort=5064)), apply="LATER"),
@@ -85,6 +86,7 @@ INPUTS = dict(
     peerPower=START, lowerRegistration=dict(action="REGISTER"), deletePeer=DELETE,
     discover=dict(targetRef="loopback", timeoutMs=2000), openLab=dict(pair=PAIR, viewId="V1"),
     quickPair=dict(target=CHANNEL, protocol="GB28181", role="GB_UPPER", viewId="V1"), closeLab=dict(viewId="V1"),
+    labExternalView=dict(viewId="V2", state="EXPIRED"),
     query=dict(type="CATALOG"), remotePtz=PRESET, remoteDevice=dict(action="RESTART"),
     play=dict(media=dict(type="LIVE", stream="MAIN"), observationMs=3000, transport="UDP"),
     localPlayback=dict(window=WINDOW, action="REPLAY"), playbackControl=dict(action="SPEED", rate=2),
@@ -172,7 +174,7 @@ REPORT = dict(reportId="R1", sceneId="S1", name="兼容性", type="COMPATIBILITY
               favorite=False, baseline=False, createdAt=T1, counts=COUNTS,
               conditions=dict(standard=STANDARD, targets=[CHANNEL], role="GB_UPPER", durationMs=5000,
                               configuration=[dict(key="transport", value="UDP")], versions=[dict(key="Sip-Proxy", value="1.8.12")]))
-ALARM = dict(alarmId="A1", channelId="C1", type="MOTION", state="ACTIVE", changedAt=T, notifications=[])
+ALARM = dict(alarmId="A1", channelId="C1", type="MOTION", state="ACTIVE", changedAt=T, deliveries=[])
 FAULT = dict(faultId="F9", deviceId="D7", target=TARGET, rule=RULE, state="ACTIVE", affected=[DEVICE],
              startedAt=T, remainingMs=55000)
 TEMPLATE_ROW = dict(templateId="ptz", name="云台球机", revision=1, builtIn=True, value=TEMPLATE)
@@ -215,6 +217,8 @@ READS = dict(
     registrations=page(dict(target=DEVICE, state=BIND, authenticated=True, channelCount=1)),
     endpoints=page(dict(targetRef="loopback", alias="本机", role="ONVIF_DEVICE", address="127.0.0.1:9090",
                         credentialReady=True, discoveredAt=T)),
+    credentials=page(dict(credentialRef="gb-upper-a", alias="本地测试上级凭据", protocol="GB28181",
+                          scope="LOCAL", ready=True, updatedAt=T)),
     relations=page(dict(relationId="rel1", pair=PAIR, source="LOCAL", state="READY", eligible=True, lastAt=T)),
     labs=page(LAB), labView=LAB,
     queryResult=dict(operationId="op-query", type="CATALOG", complete=True, total=1,
@@ -287,7 +291,7 @@ def path_example(name, key):
         return "entryCustom"
     if key == "operationId" and name == "queryResult":
         return "op-query"
-    if key == "labId" and name == "noteManualStep":
+    if key == "labId" and name in ("noteManualStep", "labExternalView"):
         return "L2"
     if key == "peerId" and name in ("discover", "lowerRegistration"):
         return "P3" if name == "discover" else "P4"
@@ -331,6 +335,9 @@ def plan(name):
                              dict(path="/devices/D7/network/sipPort", before="5062", after="5064")])
     if "v" in operations[name]["flags"]:
         body["revisions"] = [dict(target=target, revision=7)]
+    if name == "restore":
+        body["revisions"] = [dict(target=dict(kind="SETTINGS", id="instance"), revision=7),
+                             dict(target=dict(kind="SCENE", id="S1"), revision=7)]
     if name == "configureDevice":
         body.update(changes=[dict(path="/network/sipPort", before="5062", after="5064")],
                     sessions=["M1"], requiresRestart=True, applies="DEFERRED",
@@ -371,7 +378,11 @@ FIND = dict(itemId="i2", action="play", target=CHANNEL, verdict="FAILED",
             stages=NO_PACKET, issue=TIMEOUT, evidenceIds=["E1"])
 MULTI = dict(CONFIG, uppers=[*CONFIG["uppers"], dict(peerId="P2", version="2016")])
 EXTRA = {
+    "instance": {
+        "originDenied": (403, failure(403, "instance", "ORIGIN_DENIED", "仅允许本机同源控制请求")),
+    },
     "createDevice": {
+        "invalid": (400, failure(400, "createDevice", "INVALID_INPUT", "设备名称不可为空白", field="/overrides/name")),
         "conflict": (409, failure(409, "createDevice", "RESOURCE_CONFLICT", "端口被占用", changes=[CONFLICT])),
         "persistence": (500, failure(500, "createDevice", "PERSIST_FAILED", "配置落盘失败，已保留旧值", phase="SAVE")),
     },
@@ -380,7 +391,13 @@ EXTRA = {
                      changes=[dict(path="/uppers/0/peerId", before="P1", after="P2")])),
         "blocked": (200, dict(plan("configureDevice"), executable=False, issues=[BUSY])),
     },
+    "power": {
+        "faultActive": (409, failure(409, "power", "BUSY", "设备存在生效中的断电故障，请先恢复故障",
+                        target=dict(kind="FAULT", id="F9", deviceId="D7", sceneId="S1"),
+                        next_step="调用 recoverFault 恢复断电故障后再开机")),
+    },
     "device": {
+        "notFound": (404, failure(404, "device", "NOT_FOUND", "指定设备不存在或不属于该场景")),
         "pending": (200, dict(READS["device"], revision=8, saved=CHANGED, applyState="PENDING")),
         "rollback": (200, dict(READS["device"], revision=9, applyState="ROLLED_BACK")),
         "registered": (200, dict(READS["device"], saved=MULTI, active=MULTI, status=dict(STATUS, bindings=[BIND, dict(BIND, bindingId="B2", peerId="P2")]))),
@@ -401,7 +418,7 @@ EXTRA = {
         "unknown": (200, dict(PLAY_OP, stages=UNKNOWN, state="UNCONFIRMED", effect="PARTIAL",
                          issue=issue("OBSERVATION_MISSING", "接收侧不可见", "FIRST_PACKET"))),
         "released": (200, operation("stopSession", targets=[dict(kind="SESSION", id="M1", sceneId="S1")], sessionId="M1", cleanup=CLEAN)),
-        "created": (200, operation("createDevice", targets=[DEVICE], results=[
+        "created": (200, operation("createDevice", targets=[DEVICE], deviceId="D7", results=[
                      dict(target=DEVICE, state="SUCCEEDED", effect="APPLIED")])),
         "pressure": (200, {k:v for k,v in operation("startPressure", state="RUNNING", taskId="J1",
                   targets=[dict(kind="TASK", id="J1", sceneId="S1")]).items() if k != "finishedAt"}),
@@ -430,9 +447,18 @@ EXTRA = {
     "compareReports": {"regression": (200, dict(READS["compareReports"], currentId="R2",
                          differences=[dict(path="/conditions/networkMode", before="SHARED_IP", after="DEDICATED_IP")],
                          newFailures=[FIND], trend=[dict(reportId="R2", counts=dict(COUNTS, passed=1, failed=1), at=T1)]))},
+    "retest": {
+        "missingScene": (422, failure(422, "retest", "MISSING_REFERENCE", "原场景或目标已删除，无法复测历史报告")),
+    },
+    "startPressure": {
+        "limitReached": (429, failure(429, "startPressure", "LIMIT_REACHED", "并发设备数超过当前实例限额")),
+    },
     "batch": {"duplicate": (200, dict(plan("batch"), allocations=[], totalAllocations=0, executable=False, issues=[
                   issue("RESOURCE_CONFLICT", "导入行设备编码重复", changes=[dict(row=3, path="/identity/gbId")])]))},
-    "previewContent": {"expired": (410, failure(410, "previewContent"))},
+    "previewContent": {
+        "expired": (410, failure(410, "previewContent")),
+        "wrongView": (403, failure(403, "previewContent", "TARGET_DENIED", "viewId 与该独占预览租约不匹配")),
+    },
 }
 
 for name in ("play", "createDevice", "startPressure"):

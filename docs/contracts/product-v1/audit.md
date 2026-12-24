@@ -1,15 +1,31 @@
-# PR #19 对照 PRD 的契约复核 · 2.0.0-rc.2
+# 对照 PRD 的契约审核与修订 · 2.0.0-rc.3
 
-对照[指定 PRD v1.0](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)复核 [PR #19](https://github.com/lunasaw/device-simulator/pull/19) 的[原评审稿](https://github.com/lunasaw/device-simulator/tree/cd86bc69f734cbc3c07d99f80a7969643ebd0e04/docs/contracts/product-v1)。本次核对了请求能否表达业务、非法组合能否被拒绝、动作能否定位到结果、缺证据时会不会误判，以及其他入口能否安全接续和清理。
+对照[指定 PRD v1.0](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)，本文件先后记录 [PR #19](https://github.com/lunasaw/device-simulator/pull/19) 的 `rc.1 → rc.2` 修订与本轮 `rc.2 → rc.3` 完整契约审核修订。
 
-**评审结论**　原稿覆盖了各入口，但仅靠操作名不能完成录制检索、外部人工步骤留痕和部分状态读回。部分输入还允许与产品约束相冲突的组合。[首组回归检查](check_review.py)在原稿上有 30 项未满足、7 项已满足。这里按断言计数，同一问题可能触发多项。修订后全部 37 项通过。逐条验收条件与选择值见[追溯表](traceability.md)，实际执行记录见[交接页](review.md)。
+**评审结论（`2.0.0-rc.3`）**　在 `rc.2` 基础上针对权限归属、外部同窗视图、持久规则边界、实例级报告路由、局部配置补丁、凭据别名发现、统计口径与协议原生样例完成全量收口。[回归校验](check_review.py)由 37 项扩展至 54 项全部通过，[回读链校验](check_chains.py)由 107 项扩展至 110 项全部通过，[原生协议样例](check_wire.py)由 16 份扩展至 32 份全部通过。逐条验收条件与选择值见[追溯表](traceability.md)，实际执行记录与待完成 Apifox 同步项见[交接页](review.md)。
 
-## 需要调用方调整的地方
+## `rc.2 → rc.3` 审核修订要点
 
-- 保留原有方法、路径和操作名。新增 `GET /sim/v2/scenes/{sceneId}/labs/{labId}/captures` 及 `POST /sim/v2/scenes/{sceneId}/labs/{labId}/manual-steps`。前者按视图、状态、操作和时间找录制，后者只保存人工核对事项。
-- rc.1 客户端应重新生成类型并检查入参。新建、编辑、模板默认值的范围已拆开。轨迹、网络、故障、外部目标、文件格式、负载方向和重试条件收紧。请求示例取 [OpenAPI](openapi.json) 的 `example`，同动作的其他合法组合取 `x-ds-request-examples`。
-- 读回按场景、视图、运行代和本轮对象 ID 核对。接收端不可见时，首包和首帧字段可能省略。以 `receiverObservation` 及实际阶段解释。任务未开始、主动跳过、已执行未确认、清理失败分别展示。
-- 本次沿用 `/sim/v2` 候选命名空间与 Apifox 评审分支。旧 `/sim/v1`、原生协议版本、现行 CLI 和能力验收记录未变。rc.2 仍须提供方与消费方共同确认。
+| 级别 | 修订项 | 契约变更与验收依据 |
+|---|---|---|
+| P0-1 | 外部诊断视图入口与状态来源闭环 | `DS2Endpoint` 新增 `diagnosticViewUrl`/`embedSupport`，`DS2Lab` 新增 `externalViewUrl`，新增 `POST /sim/v2/scenes/{sceneId}/labs/{labId}/external-view`（`labExternalView`）仅同步粗粒度可见状态，不传递任何登录态或令牌。 |
+| P0-2 | 独占预览视图校验与浏览器流式解码 | `preview` 与 `previewContent` 新增必填 Query `viewId` 校验租约归属（`previewContent.wrongView` 403）；`previewContent` 200 支持 `video/mp4`（fMP4）、`audio/mp4`、`audio/wav` 及可选头 `X-DS-Media-Codec`。 |
+| P0-3 | 禁止经 `applyTemplate` 持久化 `SESSION` 故障 | 新增 `DS2PersistentFaultScope`（排除 `SESSION`）供 `applyTemplate.faultScope` 使用，并补齐回归反例。 |
+| P0-4 | 报告路由提升为实例级，解决删场景父路径冲突 | 单报告 8 个端点由 `/scenes/{sceneId}/reports/{reportId}...` 统一提升至 `/reports/{reportId}...`，保留 `DS2Report.sceneId` 归属；原场景已删时可读、可导出、可删除，但 `retest` 返 `422 MISSING_REFERENCE`。 |
+| P1-1 | 局部覆盖与批量编辑补丁模型 | 拆分 `DS2IdentityOverrides`、`DS2MediaPatch`、`DS2ArchivePatch`、`DS2ClockPatch`，使新建单字段覆盖身份和批量局部修改媒体/录像/时钟无需重传全量必填子对象。 |
+| P1-2 | 凭据别名发现与国标上级传输/域约束 | 新增只读 `GET /sim/v2/credentials`（`credentials`）；`DS2Upper` 与外部国标 `PeerConfig` 新增可选 `transport`、`realm`；锁定 `uppers[].peerId` 唯一性与 `bindingId` 稳定性。 |
+| P1-3 | `DS2Error` 语义与 `play.oldRun` 修正 | 明确 `DS2Error.runId` 始终为当前响应进程运行代（修正 `play.oldRun` 为 `run2`），只读接口报错返回服务端追踪 `requestId`。 |
+| P1-4 | `importScene` 补齐身份策略 | `importScene` 新增可选 `identity`（`REALLOCATE` 默认 / `PRESERVE`），与 `copyScene` 对齐。 |
+| P1-5 | 修正 `metrics.passive` 的 `successRate` 口径 | `successRate` 按已确认项 `passed / (passed + failed)` 计算；全未确认或无已确认项时省略（移除 `metrics.passive` 的 `successRate: 0`）。 |
+| P1-6 | 扩展 `wire/` 原生协议样例至 32 份 | 补齐 GB REGISTER/401/200/403/注销、Keepalive、SUBSCRIBE/NOTIFY、PTZ、MANSRTSP INFO、2022 GB18030、ONVIF WS-Discovery/PullPoint 与 RTSP SETUP/TEARDOWN 脱敏合成报文。 |
+| P2/P3 | 清理冗余、收紧 Schema 与补齐高频错误 Mock | `restore` 移除不可变备份 `If-Match`；`apply*` 明确头与正文 revision 一致校验；`DS2EventPage` 支持空场景 `earliestSeq=0`；`logs`/`notifications` 明确 `after` 与 `cursor` 互斥；`DS2Alarm` 移除旧空字段 `notifications`；收紧空白名称、ONVIF 路径 `.` 支持、`DS2Target` 父归属、`DS2File` 0 字节、移除未用 `DELETE`/`EXPORT` 枚举；补齐 `operation.created.deviceId` 与高频错误具名 Mock；同步 `agent/SKILL.md` 与 `flows.md`。 |
+
+## 需要调用方调整的地方（含 `rc.2` 与 `rc.3`）
+
+- 相对 `rc.2`：新增 `GET /sim/v2/credentials` 与 `POST /sim/v2/scenes/{sceneId}/labs/{labId}/external-view`；单报告 8 个端点路径由 `/sim/v2/scenes/{sceneId}/reports/{reportId}...` 变更为 `/sim/v2/reports/{reportId}...`；`preview` 与 `previewContent` 须传必填 Query `viewId`；`restore` 不再传 `If-Match`；`DS2Alarm` 移除冗余字段 `notifications`，统一读取 `deliveries`。
+- 相对 `rc.1`：保留 `captures` 与 `noteManualStep`；新建、编辑、模板默认值及局部补丁范围已拆开；请求示例取 [OpenAPI](openapi.json) 的 `example`，同动作的其他合法组合取 `x-ds-request-examples`。
+- 读回按场景、视图、运行代和本轮对象 ID 核对。接收端不可见时，首包、首帧与无已确认样本的 `successRate` 均省略，以 `receiverObservation` 及实际阶段解释。任务未开始、主动跳过、已执行未确认、清理失败分别展示。
+- 本次沿用 `/sim/v2` 候选命名空间。旧 `/sim/v1`、原生协议版本、现行 CLI 和能力验收记录未变。`rc.3` 尚待同步 Apifox AI 分支并由提供方与消费方共同确认后冻结为 `2.0.0`。
 
 ## 功能决策复核
 

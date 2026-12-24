@@ -44,6 +44,30 @@ def verify_wire():
     check(int(result.findtext("SumNum")) == int(result.find("DeviceList").get("Num"))
           == len(result.findall("./DeviceList/Item")), "catalog count")
     check(result.findtext("./DeviceList/Item/DeviceID") in sip[dialogs[0]][0], "catalog target")
+    # REGISTER handshake, rejection, and unregister
+    regs = [sip[k] for k in ("register-01-initial", "register-02-challenge", "register-03-ok",
+                             "register-03-rejected", "register-04-unregister")]
+    check(len({r[1]["Call-ID"] for r in regs}) == 1, "REGISTER Call-ID")
+    check(regs[0][1]["Via"] == regs[1][1]["Via"] and regs[1][0].startswith("SIP/2.0 401 "), "REGISTER challenge")
+    check("WWW-Authenticate" in regs[1][1] and 'realm="3402000000"' in regs[1][1]["WWW-Authenticate"], "Digest realm")
+    check(regs[2][0].startswith("SIP/2.0 200 ") and regs[2][1]["Expires"] == "3600", "REGISTER 200")
+    check(regs[3][0].startswith("SIP/2.0 403 ") and regs[3][1]["CSeq"] == "2 REGISTER", "REGISTER 403")
+    check(regs[4][1]["Expires"] == "0" and regs[4][1]["CSeq"] == "3 REGISTER", "REGISTER unregister")
+
+    # Keepalive, SUBSCRIBE/NOTIFY, PTZ, MANSRTSP INFO, GB28181-2022
+    ka = ET.fromstring(sip["keepalive"][2])
+    check(ka.findtext("CmdType") == "Keepalive" and ka.findtext("Status") == "OK", "Keepalive XML")
+    sub, notf = sip["subscribe-alarm"], sip["notify-alarm"]
+    check(sub[1]["Call-ID"] == notf[1]["Call-ID"] and sub[1]["Event"] == notf[1]["Event"] == "presence", "SUBSCRIBE dialog")
+    check(notf[1]["Subscription-State"].startswith("active;"), "NOTIFY state")
+    check(ET.fromstring(sub[2]).findtext("CmdType") == ET.fromstring(notf[2]).findtext("CmdType") == "Alarm", "Alarm XML")
+    ptz = ET.fromstring(sip["ptz-control"][2])
+    check(ptz.findtext("CmdType") == "DeviceControl" and ptz.findtext("PTZCmd") == "A50F018100010037", "PTZ XML")
+    info = sip["playback-info"]
+    check(info[1]["Content-Type"] == "Application/MANSRTSP" and "Scale: 2.0" in info[2] and "Range: npt=600-" in info[2], "MANSRTSP INFO")
+    check('encoding="GB18030"' in sip["catalog-2022"][2], "GB28181-2022 encoding")
+
+    # ONVIF SOAP & WS-Discovery & PullPoint
     soap = {p.stem: ET.parse(p).getroot() for p in WIRE.glob("*.xml")}
     ws = "{http://www.w3.org/2005/08/addressing}"
     msg_id = soap["get-device-information"].findtext(".//" + ws + "MessageID")
@@ -51,10 +75,23 @@ def verify_wire():
         check(msg_id and soap[key].findtext(".//" + ws + "RelatesTo") == msg_id, key)
     check(soap["not-authorized"].findtext(".//{*}Subcode/{*}Value") == "ter:NotAuthorized", "SOAP Fault")
     check(soap["device-information"].findtext(".//{*}SerialNumber") == "DS-007", "device identity")
+    wsa04 = "{http://schemas.xmlsoap.org/ws/2004/08/addressing}"
+    probe_id = soap["onvif-probe"].findtext(".//" + wsa04 + "MessageID")
+    check(probe_id and soap["onvif-probe-matches"].findtext(".//" + wsa04 + "RelatesTo") == probe_id, "WS-Discovery correlation")
+    check(soap["onvif-probe-matches"].findtext(".//{*}EndpointReference/{*}Address") ==
+          "urn:uuid:00000000-0000-4000-8000-000000000007", "WS-Discovery EPR")
+    check(soap["onvif-pull-messages"].findtext(".//{*}Topic") and
+          soap["onvif-pull-messages"].find(".//{*}SimpleItem[@Name='IsMotion']").get("Value") == "true", "PullPoint motion")
+
+    # RTSP SETUP, PLAY, TEARDOWN
     rtsp = {p.stem: message(p) for p in WIRE.glob("*.rtsp")}
-    check({x[1]["CSeq"] for x in rtsp.values()} == {"3"}, "RTSP CSeq")
+    check({rtsp[k][1]["CSeq"] for k in ("play", "play-ok", "play-failed")} == {"3"}, "RTSP PLAY CSeq")
+    check(rtsp["rtsp-setup"][1]["CSeq"] == "2" and "interleaved=0-1" in rtsp["rtsp-setup"][1]["Transport"], "RTSP SETUP")
+    check(rtsp["rtsp-teardown"][1]["CSeq"] == "4" and rtsp["rtsp-teardown"][1]["Session"] == rtsp["play"][1]["Session"], "RTSP TEARDOWN")
     check(rtsp["play-ok"][1]["Session"] == rtsp["play"][1]["Session"], "RTSP Session")
     check(rtsp["play-failed"][0].startswith("RTSP/1.0 454 "), "RTSP failure")
+
+    # PS/RTP prefix
     raw = bytes.fromhex((WIRE / "ps-rtp.hex").read_text())
     flags, pt, seq, timestamp, ssrc = unpack("!BBHII", raw[:12])
     check(flags == 0x80 and raw[12:] == b"\x00\x00\x01\xba", "RTP / PS prefix")
@@ -62,7 +99,7 @@ def verify_wire():
         sdp = sip[leg][2].splitlines()
         check(f"y={ssrc:010}" in sdp and f"a=rtpmap:{pt} PS/90000" in sdp and "a=" + direction in sdp, leg)
     check(seq == 101 and timestamp == 90000, "RTP clock sample")
-    check(len(sip) == 9 and len(rtsp) == 3 and len(soap) == 3, "fixture coverage")
+    check(len(sip) == 20 and len(rtsp) == 5 and len(soap) == 6, "fixture coverage")
     return len(sip) + len(rtsp) + len(soap) + 1
 
 

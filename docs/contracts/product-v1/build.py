@@ -94,7 +94,7 @@ def parameters(name, op):
         key = raw.rstrip("!")
         desc = {"cursor": "上一页 nextCursor，改变条件后清空。", "limit": "最多返回项数。",
                 "since": "含起始时间。", "until": "不含结束时间。", "waitMs": "无新消息时最多等待的毫秒数。",
-                "after": "仅取序号大于该值的记录。"}.get(key, "限定查询范围。多个条件取交集。")
+                "after": "仅取序号大于该值的记录。", "viewId": "独占预览租约所属视图标识，与租约归属不符时拒绝。"}.get(key, "限定查询范围。多个条件取交集。")
         params.append(param(key, "query", schema, raw.endswith("!"), desc, ex.ID_VALUES.get(key) if raw.endswith("!") else None))
     if name != "instance":
         params.append(param("X-DS-Run", "header", ID, True, "instance 返回的 runId，防止跨进程误写。", "run1"))
@@ -198,9 +198,12 @@ def build():
             mocks[selector] = dict(action=name, status=code, body=body)
         statuses = {}
         if name == "previewContent":
-            statuses["200"] = {"description": "按来源返回视频或音频流",
+            statuses["200"] = {"description": "按来源返回视频分片 MP4（fMP4）或音频流（fMP4 / WAV）",
+                               "headers": {"X-DS-Media-Codec": {
+                                   "description": "可选 RFC 6381 编解码字符串（供浏览器 MSE SourceBuffer 初始化）",
+                                   "schema": string("avc1.42E01E", maxLength=128)}},
                                "content": {t: dict(schema=dict(type="string", format="binary"))
-                                           for t in ("video/mp4", "audio/wav")}}
+                                           for t in ("video/mp4", "audio/mp4", "audio/wav")}}
         for code in sorted(set(codes) | set(cases)):
             if code == 200:
                 schema = op["response"] or ref("Plan")
@@ -236,6 +239,7 @@ def build():
                                              "description": "本机实例凭据。仅在受保护的本地通道获取，禁止写入日志或用例。"}},
             "schemas": schemas, "responses": responses},
         "x-ds-prd": dict(commit=BASE, sha256=PRD_HASH),
+        "x-ds-file-schemas": ["DS2SceneDocument", "DS2ReportDocument", "DS2InventoryRow", "DS2ImportedPeer"],
     }
     return spec, mocks, coverage, "\n".join(index) + "\n"
 

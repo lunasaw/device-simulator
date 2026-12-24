@@ -43,7 +43,7 @@ peer = scene + "/peers/{peerId}"
 lab = scene + "/labs/{labId}"
 session = scene + "/sessions/{sessionId}"
 task = scene + "/tasks/{taskId}"
-report = scene + "/reports/{reportId}"
+report = "/reports/{reportId}"
 template = "/templates/{templateId}"
 scope = "工作台 · 实例与能力"
 get("instance", "/instance", "选择实例与版本", "Instance", "核对 instanceId、runId 和契约版本。重连先取当前代次。")
@@ -77,8 +77,9 @@ write("createScene", "/scenes", "按内置场景模板创建", obj(name=NAME, te
       "scene", "默认空场景。初始停止，大规模模板只写生成和压力参数。")
 write("editScene", scene, "重命名与设置自启动", obj(name=NAME, autoStart=BOOL),
       "scene", "不改变当前运行状态。", "v", "PUT")
-write("importScene", "/scenes/import", "导入本地场景定义", obj(fileId=ID, name=NAME),
-      "scene", "按文件格式检查引用、身份、端口和凭据。原子导入为停止的新场景。", "p")
+write("importScene", "/scenes/import", "导入本地场景定义",
+      obj(fileId=ID, name=NAME, identity_=enum("REALLOCATE PRESERVE", "REALLOCATE")),
+      "scene", "按文件格式检查引用、身份、端口和凭据。支持重分配或保留原值，原子导入为停止的新场景。", "p")
 write("copyScene", scene + "/copies", "复制或另存场景",
       obj(name=NAME, identity_=enum("REALLOCATE PRESERVE", "REALLOCATE")), "scene devices",
       "预览旧值、新值及引用重映射。保留原值可带占用警告保存，启动仍须重检。", "vp")
@@ -152,9 +153,9 @@ write("openPreview", scene + "/previews", "打开独占预览或试听",
       obj(viewId=ID, source=PREVIEW_INPUT, **CONTEXT), "preview",
       "本地预览不发协议点播。接收画面只取指定会话的真实解码帧。")
 get("preview", scene + "/previews/{previewId}", "读取预览租期和媒体路径", "Preview",
-    "路径相对当前实例，按同源和实例约束访问。接收端无证据时不给画面。")
+    "路径相对当前实例，按同源、viewId 与实例约束访问。接收端无证据时不给画面。", **{"viewId!": ID})
 get("previewContent", scene + "/previews/{previewId}/content", "读取独占视听流", "File",
-    "只读当前视图的有效租约。视频返回分片 MP4，单独试听返回 WAV。失效后须重新开预览。")
+    "校验 viewId 归属与租期。视频返回分片 MP4，音频返回分片 MP4 或 WAV。失效后须重新开预览。", **{"viewId!": ID})
 write("previewLease", scene + "/previews/{previewId}/lease", "续租或关闭独占预览",
       obj(viewId=ID, action=enum("RENEW RELEASE")), "preview", "仅租约所属视图可操作，关闭不停止协议会话。")
 
@@ -168,8 +169,8 @@ write("copyTemplate", template + "/copies", "复制模板", obj(name=NAME), "tem
 write("editTemplate", template, "更新自定义模板", obj(name=NAME, value=TEMPLATE_VALUE),
       "template", "仅影响后续应用。禁止直接修改内置模板。", "v", "PUT")
 write("applyTemplate", device + "/templates", "重新应用指定版本模板",
-      obj(templateId=ID, templateRevision=POS, apply=CONFIG_MODE, faultScope_=FAULT_SCOPE),
-      "device", "设备模板替换可配置默认值，轨迹替换轨迹，故障追加规则。保留身份及独立引用。", "vp")
+      obj(templateId=ID, templateRevision=POS, apply=CONFIG_MODE, faultScope_=PERSISTENT_FAULT_SCOPE),
+      "device", "设备模板替换可配置默认值，轨迹替换轨迹，故障追加持久规则（禁止 SESSION）。保留身份及独立引用。", "vp")
 write("deleteTemplate", template + "/delete", "删除自定义模板", DELETE, "templates",
       "既有设备继续使用自己的配置快照。", "vpc")
 
@@ -195,7 +196,10 @@ write("deletePeer", peer + "/delete", "移除本地测试端或目标引用", DE
 listing("registrations", peer + "/registrations", "读取注册及心跳证据", "Registration",
         "国标上级列已知下级和设备，下级按上级列绑定，未注册的绑定也可在 peer.status.bindings 定位。", bindingId=ID, gbId=GB)
 listing("endpoints", "/endpoints", "查看获准地址和发现结果", "Endpoint",
-        "只返回可选别名和脱敏地址，无凭据值。发现不等于鉴权。", role=ROLE, sceneId=ID, peerId=ID, operationId=ID)
+        "只返回可选别名、脱敏地址与同窗能力声明，无凭据值。发现不等于鉴权。", role=ROLE, sceneId=ID, peerId=ID, operationId=ID)
+listing("credentials", "/credentials", "查看部署级凭据别名", "CredentialRef",
+        "只读返回部署配置中已登记的凭据别名及就绪状态，严禁返回口令或密钥值。",
+        protocol=enum("GB28181 ONVIF ANY"), scope=enum("LOCAL EXTERNAL ANY"), ready=BOOL)
 write("discover", peer + "/discovery", "ONVIF 单播或范围发现",
       obj(targetRef=ID, timeoutMs=DURATION, **CONTEXT), "endpoints",
       "限就绪的本地 ONVIF 客户端，targetRef 指向获准单地址或发现范围。")
@@ -215,6 +219,9 @@ write("quickPair", scene + "/labs/quick-pair", "准备本地对端并配对",
       "按用户选定角色准备本地服务并打开标签，保留外部关系。注册和访问需另行发起。")
 write("closeLab", lab + "/close", "关闭观察视图", obj(viewId=ID), "labView",
       "只回收本视图预览，不停止媒体、订阅、任务、设备或故障。")
+write("labExternalView", lab + "/external-view", "上报外部诊断视图可见状态",
+      obj(viewId=ID, state=enum("UNSELECTED AVAILABLE UNAVAILABLE EXPIRED")), "labView",
+      "仅由所属视图同步外部平台面板粗粒度状态，不传递登录态、令牌或平台记录 ID。本地对端拒绝。")
 write("query", lab + "/queries", "发送协议查询",
       choice(obj(type=enum(QUERY_NAMES), stream_=STREAM, profileToken_=ID, timeoutMs_=DURATION),
              obj(type=enum("RECORDINGS"), window=WINDOW, timeoutMs_=DURATION)),
@@ -250,7 +257,7 @@ write("subscriptionControl", scene + "/subscriptions/{subscriptionId}/control", 
       choice(obj(action=enum("RENEW"), leaseSeconds=POS), obj(action=enum("CANCEL"))),
       "subscriptions", "限原订阅，退订或过期后不再产生本租约的新通知。")
 listing("notifications", scene + "/subscriptions/{subscriptionId}/notifications", "核对实际收到的通知",
-        "Notification", "按租约和递增 seq 核对，退订不删除历史。无新的通知不代表已解除报警。", since=UTC, until=UTC, after=COUNT)
+        "Notification", "按租约和递增 seq 核对，退订不删除历史。after 与 cursor 互斥，无新通知不代表已解除报警。", since=UTC, until=UTC, after=COUNT)
 
 scope = "协议实验室 · 时间线与录制"
 get("timeline", scene + "/events", "续读脱敏信令与媒体时序", "EventPage",
@@ -316,13 +323,13 @@ write("retryItems", task + "/retries", "仅重试失败行或恢复项",
 
 
 scope = "测试中心 · 本地报告"
-listing("reports", "/reports", "检索报告与收藏", "Report", "场景已删除时仍可用原场景标识检索。",
+listing("reports", "/reports", "检索报告与收藏", "Report", "实例级检索，原场景已删除时仍可用原 sceneId 过滤。",
         sceneId=ID, type=REPORT_TYPE, favorite=BOOL, name=NAME, since=UTC, until=UTC)
-get("report", report, "查看测试条件与计数", "Report", "只读本地报告，保留原身份与运行条件。")
+get("report", report, "查看测试条件与计数", "Report", "只读本地实例级报告，不依赖原场景仍存在，保留原身份与运行条件。")
 listing("findings", report + "/items", "核对专项结果", "Finding",
         "实际执行和缺少证据逐项列明。", verdict=VERDICT, itemId=ID)
 listing("reportEvidence", report + "/evidence", "读取留存证据", "Evidence",
-        "按报告快照读取脱敏交互，不依赖原实例仍在线。", itemId=ID, evidenceId=ID)
+        "按报告快照读取脱敏交互，不依赖原实例或原场景仍在线。", itemId=ID, evidenceId=ID)
 write("saveReport", scene + "/reports", "保存手动调试或专项报告",
       choice(obj(name=NAME, labId=ID, selection=EXTRACT), obj(name=NAME, taskId=ID)),
       "report findings", "保存观测、条件及证据，不保存实际音视频。任务自动报告可另存。")
@@ -335,7 +342,7 @@ write("exportReport", report + "/exports", "导出离线报告", obj(format=enum
 get("compareReports", report + "/comparison", "比较基准与本轮趋势", "Comparison",
     "先展示条件差异，再比较同目标和动作。不可比较项单列。", **{"baselineId!": ID}, since=UTC, until=UTC)
 write("retest", report + "/retests", "复测所选兼容性失败项", obj(itemIds=IDS), "task report",
-      "重新校验目标和能力，只接受失败专项，新建任务和报告，原记录不变。", "p")
+      "重新校验原场景、目标和能力，只接受失败专项，原场景或目标已删除时拒绝；新建任务和报告，原记录不变。", "p")
 write("deleteReport", report + "/delete", "删除本地报告", DELETE, "reports",
       "仅移除本地快照和独占证据。", "vpc")
 
@@ -346,7 +353,7 @@ listing("ports", "/runtime/ports", "按地址与端口反查占用", "Port",
         sceneId=ID, deviceId=ID, taskId=ID)
 listing("streams", "/runtime/sessions", "追溯全局会话与媒体流", "Session",
         "按设备、任务或会话定位，两端传输观测分列。", sceneId=ID, sessionId=ID, taskId=ID, deviceId=ID, active=BOOL)
-listing("logs", "/runtime/logs", "查询系统日志", "Log", "按 seq 递增。实例级记录不伪造场景归属。",
+listing("logs", "/runtime/logs", "查询系统日志", "Log", "按 seq 递增。after 与 cursor 互斥，实例级记录不伪造场景归属。",
         sceneId=ID, operationId=ID, sessionId=ID, deviceId=ID, since=UTC, until=UTC,
         level=enum("DEBUG INFO WARN ERROR"), after=COUNT)
 
@@ -361,7 +368,7 @@ write("backup", "/backups", "创建完整本地备份", obj(name=NAME), "backups
       "仅备份本地持久数据和引用，排除凭据、登录态与运行会话。")
 write("restore", "/backups/{backupId}/restore", "覆盖恢复实例备份",
       obj(sha256=DIGEST, confirm=enum("RESTORE")), "settings scenes runtime",
-      "核对版本、摘要、全部受影响对象和会话。原子替换，回滚或报告遗留。", "vpc")
+      "核对版本、摘要、全部受影响对象和会话，由计划绑定当前实例版本。原子替换，回滚或报告遗留。", "pc")
 write("deleteBackup", "/backups/{backupId}/delete", "删除指定备份", DELETE, "backups",
       "只删除指定备份，活动环境不变。", "vpc")
 write("stageFile", "/files", "暂存受限导入文件",

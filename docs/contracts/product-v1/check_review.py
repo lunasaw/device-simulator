@@ -105,6 +105,47 @@ def review():
     data = io.StringIO(base64.b64decode(body("file.ok")["contentBase64"]).decode())
     inventory = csv.DictReader(data)
     expect("F21 inventory headers", inventory.fieldnames == list(fields("InventoryRow")))
+
+    # rc.3 audit regression checks (P0/P1/P2)
+    input_case("P0-3 applyTemplate forbids SESSION faultScope", "applyTemplate",
+               {"templateId": "faultCustom", "templateRevision": 1, "apply": "NOW",
+                "faultScope": {"scope": "SESSION", "sessionId": "M1"}}, False)
+    expect("P0-2 preview requires viewId",
+           any(p["name"] == "viewId" and p["in"] == "query" and p["required"] for p in ops["preview"]["parameters"]))
+    expect("P0-2 previewContent requires viewId",
+           any(p["name"] == "viewId" and p["in"] == "query" and p["required"] for p in ops["previewContent"]["parameters"]))
+    expect("P0-2 previewContent supports audio/mp4",
+           {"video/mp4", "audio/mp4", "audio/wav"} <= set(ops["previewContent"]["responses"]["200"]["content"]))
+    expect("P0-1 external diagnostic view contract",
+           "labExternalView" in ops and "externalViewUrl" in fields("Lab") and
+           {"diagnosticViewUrl", "embedSupport"} <= set(fields("Endpoint")))
+    expect("P0-4 instance-level report routes",
+           all(path.startswith("/sim/v2/reports/{reportId}")
+               for path, methods in spec["paths"].items() for op in methods.values()
+               if op["operationId"] in ("report", "findings", "reportEvidence", "markReport",
+                                        "exportReport", "compareReports", "retest", "deleteReport")))
+    input_case("P1-1 partial identity override on createDevice", "createDevice",
+               {"templateId": "ptz", "overrides": {"identity": {"gbId": "34020000001320000099"}}}, True)
+    input_case("P1-1 partial media patch on configureDevice", "configureDevice",
+               {"patch": {"media": {"mode": "SIGNAL_ONLY"}}, "apply": "NOW"}, True)
+    expect("P1-2 credentials listing and upper transport/realm",
+           "credentials" in ops and {"transport", "realm"} <= set(fields("Upper")))
+    input_case("P1-4 importScene supports identity strategy", "importScene",
+               {"fileId": "sceneFile", "name": "保留导入", "identity": "PRESERVE"}, True)
+    expect("P2-1 restore drops immutable backup If-Match",
+           all(p["name"] != "If-Match" for p in ops["restore"]["parameters"]))
+    expect("P2-2 empty EventPage valid",
+           accepts(models["DS2EventPage"], {"items": [], "earliestSeq": 0, "lastSeq": 0, "nextAfter": 0, "history": "COMPLETE"}))
+    expect("P2-3 DS2Alarm drops legacy notifications",
+           "notifications" not in fields("Alarm") and "deliveries" in models["DS2Alarm"]["required"])
+    input_case("P2-4 whitespace-only name rejected", "createScene", {"name": "   "}, False)
+    expect("P2-4 ONVIF path allows dot",
+           accepts(models["DS2OnvifAddress"], {"ip": "127.0.0.1", "port": 80, "scheme": "HTTP", "path": "/onvif/device_service.cgi"}))
+    expect("P2-4 Target BINDING requires deviceId or peerId",
+           not accepts(models["DS2Target"], {"kind": "BINDING", "id": "B1", "sceneId": "S1"}))
+    expect("P2-4 Target ALARM requires deviceId and channelId",
+           not accepts(models["DS2Target"], {"kind": "ALARM", "id": "A1", "sceneId": "S1", "deviceId": "D7"}))
+
     if failures:
         raise ValueError(f"{len(failures)}/{len(checks)} review regressions:\n" + "\n".join(failures))
     return len(checks)

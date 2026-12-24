@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0-rc.2",
+  "version": "2.0.0-rc.3",
   "header": "X-Voglander-Scenario",
   "cases": {
     "ds.v2.instance.ok": {
@@ -9,7 +9,7 @@
         "instanceId": "demo",
         "runId": "run1",
         "version": "candidate",
-        "contractVersion": "2.0.0-rc.2",
+        "contractVersion": "2.0.0-rc.3",
         "startedAt": "2026-12-23T09:00:00Z",
         "defaultSceneId": "S1",
         "supportedActions": [
@@ -81,6 +81,7 @@
           "deletePeer",
           "registrations",
           "endpoints",
+          "credentials",
           "discover",
           "relations",
           "labs",
@@ -88,6 +89,7 @@
           "openLab",
           "quickPair",
           "closeLab",
+          "labExternalView",
           "query",
           "queryResult",
           "remotePtz",
@@ -154,6 +156,23 @@
         "requestRetentionSeconds": 86400
       }
     },
+    "ds.v2.instance.originDenied": {
+      "action": "instance",
+      "status": 403,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-instance",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "ORIGIN_DENIED",
+          "message": "仅允许本机同源控制请求",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
+      }
+    },
     "ds.v2.instance.restarted": {
       "action": "instance",
       "status": 200,
@@ -161,7 +180,7 @@
         "instanceId": "demo",
         "runId": "run2",
         "version": "candidate",
-        "contractVersion": "2.0.0-rc.2",
+        "contractVersion": "2.0.0-rc.3",
         "startedAt": "2026-12-23T10:05:00Z",
         "defaultSceneId": "S1",
         "supportedActions": [
@@ -233,6 +252,7 @@
           "deletePeer",
           "registrations",
           "endpoints",
+          "credentials",
           "discover",
           "relations",
           "labs",
@@ -240,6 +260,7 @@
           "openLab",
           "quickPair",
           "closeLab",
+          "labExternalView",
           "query",
           "queryResult",
           "remotePtz",
@@ -867,7 +888,8 @@
             "state": "SUCCEEDED",
             "effect": "APPLIED"
           }
-        ]
+        ],
+        "deviceId": "D7"
       }
     },
     "ds.v2.operation.pressure": {
@@ -985,6 +1007,41 @@
         "labId": "L1"
       }
     },
+    "ds.v2.operation.externalView": {
+      "action": "operation",
+      "status": 200,
+      "body": {
+        "runId": "run1",
+        "operationId": "op-labExternalView",
+        "requestId": "req-labExternalView",
+        "action": "labExternalView",
+        "state": "SUCCEEDED",
+        "acceptedAt": "2026-12-23T10:00:00Z",
+        "effect": "APPLIED",
+        "targets": [
+          {
+            "kind": "LAB",
+            "id": "L2",
+            "sceneId": "S1"
+          }
+        ],
+        "finishedAt": "2026-12-23T10:00:05Z",
+        "stages": [],
+        "results": [
+          {
+            "target": {
+              "kind": "LAB",
+              "id": "L2",
+              "sceneId": "S1"
+            },
+            "state": "SUCCEEDED",
+            "effect": "APPLIED"
+          }
+        ],
+        "labId": "L2",
+        "viewId": "V2"
+      }
+    },
     "ds.v2.operation.unreachable": {
       "action": "operation",
       "status": 200,
@@ -1085,6 +1142,37 @@
           "code": "UNSUPPORTED",
           "message": "无适用 Profile",
           "phase": "PROFILE",
+          "retryable": false,
+          "next": "核对对象与输入"
+        }
+      }
+    },
+    "ds.v2.operation.peerRejected": {
+      "action": "operation",
+      "status": 200,
+      "body": {
+        "runId": "run1",
+        "operationId": "op-registration",
+        "requestId": "req-registration",
+        "action": "registration",
+        "state": "FAILED",
+        "acceptedAt": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "targets": [
+          {
+            "kind": "BINDING",
+            "id": "B2",
+            "sceneId": "S1",
+            "deviceId": "D7"
+          }
+        ],
+        "finishedAt": "2026-12-23T10:00:05Z",
+        "stages": [],
+        "results": [],
+        "issue": {
+          "code": "PEER_REJECTED",
+          "message": "外部上级拒绝本次注册请求",
+          "phase": "REGISTER",
           "retryable": false,
           "next": "核对对象与输入"
         }
@@ -1314,7 +1402,9 @@
             "target": {
               "kind": "ALARM",
               "id": "A1",
-              "sceneId": "S1"
+              "sceneId": "S1",
+              "deviceId": "D7",
+              "channelId": "C1"
             },
             "state": "SUCCEEDED",
             "effect": "APPLIED"
@@ -1349,7 +1439,8 @@
             "target": {
               "kind": "FAULT",
               "id": "F9",
-              "sceneId": "S1"
+              "sceneId": "S1",
+              "deviceId": "D7"
             },
             "state": "SUCCEEDED",
             "effect": "APPLIED"
@@ -1821,7 +1912,8 @@
             "target": {
               "kind": "FAULT",
               "id": "F10",
-              "sceneId": "S1"
+              "sceneId": "S1",
+              "deviceId": "D7"
             },
             "state": "SUCCEEDED",
             "effect": "APPLIED"
@@ -2030,7 +2122,8 @@
             "state": "SUCCEEDED",
             "effect": "APPLIED"
           }
-        ]
+        ],
+        "deviceId": "D7"
       }
     },
     "ds.v2.byRequest.pressure": {
@@ -3316,6 +3409,23 @@
         "revision": 7,
         "activeRevision": 7,
         "applyState": "ACTIVE"
+      }
+    },
+    "ds.v2.device.notFound": {
+      "action": "device",
+      "status": 404,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-device",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "NOT_FOUND",
+          "message": "指定设备不存在或不属于该场景",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
       }
     },
     "ds.v2.device.pending": {
@@ -7652,6 +7762,24 @@
         "requiresConfirmation": false
       }
     },
+    "ds.v2.createDevice.invalid": {
+      "action": "createDevice",
+      "status": 400,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-createDevice",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "INVALID_INPUT",
+          "message": "设备名称不可为空白",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围",
+          "field": "/overrides/name"
+        }
+      }
+    },
     "ds.v2.createDevice.conflict": {
       "action": "createDevice",
       "status": 409,
@@ -8006,6 +8134,29 @@
         "state": "ACCEPTED",
         "replayed": false,
         "acceptedAt": "2026-12-23T10:00:00Z"
+      }
+    },
+    "ds.v2.power.faultActive": {
+      "action": "power",
+      "status": 409,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-power",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "BUSY",
+          "message": "设备存在生效中的断电故障，请先恢复故障",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "调用 recoverFault 恢复断电故障后再开机",
+          "target": {
+            "kind": "FAULT",
+            "id": "F9",
+            "deviceId": "D7",
+            "sceneId": "S1"
+          }
+        }
       }
     },
     "ds.v2.protocolPower.ok": {
@@ -8484,7 +8635,7 @@
             "type": "MOTION",
             "state": "ACTIVE",
             "changedAt": "2026-12-23T10:00:00Z",
-            "notifications": []
+            "deliveries": []
           }
         ],
         "total": 1,
@@ -8511,7 +8662,6 @@
             "type": "MOTION",
             "state": "CLEARED",
             "changedAt": "2026-12-23T10:00:05Z",
-            "notifications": [],
             "deliveries": [
               {
                 "target": {
@@ -8557,7 +8707,7 @@
             "type": "MOTION",
             "state": "ACTIVE",
             "changedAt": "2026-12-23T10:00:00Z",
-            "notifications": []
+            "deliveries": []
           }
         ],
         "total": 1,
@@ -8575,7 +8725,7 @@
             "type": "MOTION",
             "state": "ACTIVE",
             "changedAt": "2026-12-23T10:00:00Z",
-            "notifications": []
+            "deliveries": []
           }
         ],
         "total": 1,
@@ -8910,6 +9060,23 @@
         "error": {
           "code": "EXPIRED",
           "message": "历史或租约已过期",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
+      }
+    },
+    "ds.v2.previewContent.wrongView": {
+      "action": "previewContent",
+      "status": 403,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-previewContent",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "TARGET_DENIED",
+          "message": "viewId 与该独占预览租约不匹配",
           "phase": "VALIDATE",
           "retryable": false,
           "next": "重新读取对象、修正输入或检查支持范围"
@@ -9840,6 +10007,55 @@
         "asOf": "2026-12-23T10:00:05Z"
       }
     },
+    "ds.v2.endpoints.platform": {
+      "action": "endpoints",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "targetRef": "voglander",
+            "alias": "Voglander 平台",
+            "role": "GB_UPPER",
+            "address": "127.0.0.1:5060",
+            "credentialReady": true,
+            "credentialRefs": [
+              "gb-upper-ext"
+            ],
+            "diagnosticViewUrl": "https://voglander.local/diagnostics",
+            "embedSupport": "SUPPORTED"
+          }
+        ],
+        "total": 1,
+        "asOf": "2026-12-23T10:00:05Z"
+      }
+    },
+    "ds.v2.credentials.ok": {
+      "action": "credentials",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "credentialRef": "gb-upper-a",
+            "alias": "本地测试上级凭据",
+            "protocol": "GB28181",
+            "scope": "LOCAL",
+            "ready": true,
+            "updatedAt": "2026-12-23T10:00:00Z"
+          }
+        ],
+        "total": 1,
+        "asOf": "2026-12-23T10:00:05Z"
+      }
+    },
+    "ds.v2.credentials.empty": {
+      "action": "credentials",
+      "status": 200,
+      "body": {
+        "items": [],
+        "total": 0,
+        "asOf": "2026-12-23T10:00:05Z"
+      }
+    },
     "ds.v2.discover.ok": {
       "action": "discover",
       "status": 202,
@@ -10071,7 +10287,8 @@
             "sessionIds": [],
             "activeFaultIds": [],
             "captureIds": [],
-            "externalView": "EXPIRED"
+            "externalView": "EXPIRED",
+            "externalViewUrl": "https://voglander.local/diagnostics"
           },
           {
             "labId": "L3",
@@ -10185,7 +10402,8 @@
         "sessionIds": [],
         "activeFaultIds": [],
         "captureIds": [],
-        "externalView": "EXPIRED"
+        "externalView": "EXPIRED",
+        "externalViewUrl": "https://voglander.local/diagnostics"
       }
     },
     "ds.v2.labView.demo": {
@@ -10253,6 +10471,36 @@
         "state": "ACCEPTED",
         "replayed": false,
         "acceptedAt": "2026-12-23T10:00:00Z"
+      }
+    },
+    "ds.v2.labExternalView.ok": {
+      "action": "labExternalView",
+      "status": 202,
+      "body": {
+        "runId": "run1",
+        "operationId": "op-labExternalView",
+        "requestId": "req-labExternalView",
+        "action": "labExternalView",
+        "state": "ACCEPTED",
+        "replayed": false,
+        "acceptedAt": "2026-12-23T10:00:00Z"
+      }
+    },
+    "ds.v2.labExternalView.localRejected": {
+      "action": "labExternalView",
+      "status": 422,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-labExternalView",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "ROLE_MISMATCH",
+          "message": "本地对端不使用外部诊断视图",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
       }
     },
     "ds.v2.query.ok": {
@@ -10541,7 +10789,7 @@
       "action": "play",
       "status": 403,
       "body": {
-        "runId": "run1",
+        "runId": "run2",
         "requestId": "req-play",
         "at": "2026-12-23T10:00:00Z",
         "effect": "NONE",
@@ -11482,7 +11730,7 @@
               "type": "MOTION",
               "state": "ACTIVE",
               "changedAt": "2026-12-23T10:00:00Z",
-              "notifications": []
+              "deliveries": []
             }
           }
         ],
@@ -11554,6 +11802,17 @@
         "history": "EXPIRED",
         "fromTime": "2026-12-23T09:00:00Z",
         "toTime": "2026-12-23T10:00:05Z"
+      }
+    },
+    "ds.v2.timeline.initial": {
+      "action": "timeline",
+      "status": 200,
+      "body": {
+        "items": [],
+        "earliestSeq": 0,
+        "lastSeq": 0,
+        "nextAfter": 0,
+        "history": "COMPLETE"
       }
     },
     "ds.v2.timeline.timeout": {
@@ -13468,6 +13727,23 @@
         "totalAllocations": 2
       }
     },
+    "ds.v2.startPressure.limitReached": {
+      "action": "startPressure",
+      "status": 429,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-startPressure",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "LIMIT_REACHED",
+          "message": "并发设备数超过当前实例限额",
+          "phase": "VALIDATE",
+          "retryable": true,
+          "next": "回读原请求状态后再重试"
+        }
+      }
+    },
     "ds.v2.startPressure.replay": {
       "action": "startPressure",
       "status": 202,
@@ -15228,7 +15504,6 @@
             "accepted": 1,
             "receiverObservation": "UNAVAILABLE",
             "concurrency": 0,
-            "successRate": 0,
             "p50Ms": 8,
             "p95Ms": 12,
             "p99Ms": 12,
@@ -16499,6 +16774,23 @@
         "requiresConfirmation": false
       }
     },
+    "ds.v2.retest.missingScene": {
+      "action": "retest",
+      "status": 422,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-retest",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "MISSING_REFERENCE",
+          "message": "原场景或目标已删除，无法复测历史报告",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
+      }
+    },
     "ds.v2.deleteReport.ok": {
       "action": "deleteReport",
       "status": 202,
@@ -17280,8 +17572,15 @@
         "revisions": [
           {
             "target": {
-              "kind": "BACKUP",
-              "id": "BK1"
+              "kind": "SETTINGS",
+              "id": "instance"
+            },
+            "revision": 7
+          },
+          {
+            "target": {
+              "kind": "SCENE",
+              "id": "S1"
             },
             "revision": 7
           }

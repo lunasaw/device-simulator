@@ -1,4 +1,4 @@
-# 协议与媒体契约 · DS2 2.0.0-rc.2
+# 协议与媒体契约 · DS2 2.0.0-rc.3
 
 适用范围为模拟 IPC、NVR、国标测试上级、模拟下级和 ONVIF 测试客户端。依据本仓[国标设计](../../protocols/gb28181/README.md)、[ONVIF 设计](../../protocols/onvif/README.md)、[媒体模型](../../media/media-session.md)、[能力矩阵](../../capabilities/README.md)和 [POM](../../../pom.xml)。控制 HTTP 和协议端口独立。以下是候选约定与合成报文，所有目标组合尚待各自验收。
 
@@ -16,7 +16,7 @@
 
 本地上级、模拟下级、ONVIF 客户端通过 `PeerConfig.source=LOCAL` 建立。`GB_LOWER` 在 `peer.status.bindings` 读取绑定，再按下级和绑定调用 `lowerRegistration`。generation 为 0 说明尚未启动。对同一场景内多个目录源，按 peerId、bindingId 和 channelId 查共享关系，不能跨绑定复用权限。
 
-外部目标用 `source=EXTERNAL`，不接受本地应答策略、autoStart 或宿主机网络参数。可使用允许范围内的 targetRef。只有 ONVIF_DEVICE 也可直接给出 address，包括 IPv4、端口、HTTP/HTTPS 和可选服务路径。未给路径按 `/onvif/device_service` 解析。发现结果、重定向、返回的服务和流地址每次都须复核部署授权，不因保存目标或发现服务而扩展可访问范围。导入文件中的外部对象只认已授权的别名。缺少凭据时返回待补字段，不发起访问。
+外部目标用 `source=EXTERNAL`，不接受本地应答策略、autoStart 或宿主机网络参数。可使用允许范围内的 targetRef；外部国标对端可选指定 SIP `transport`（UDP/TCP）和 `realm`，凭据别名通过只读 `credentials` 发现。只有 ONVIF_DEVICE 也可直接给出 address，包括 IPv4、端口、HTTP/HTTPS 和可选服务路径（允许包含 `.` 如 `/onvif/device_service.cgi`，禁止 `..` 路径穿越）。未给路径按 `/onvif/device_service` 解析。发现结果、重定向、返回的服务和流地址每次都须复核部署授权，不因保存目标或发现服务而扩展可访问范围。导入文件中的外部对象只认已授权的别名。缺少凭据时返回待补字段，不发起访问。若部署允许同窗嵌入外部平台诊断页，`Endpoint` 暴露 `embedSupport` 与脱敏 `diagnosticViewUrl`（不含令牌或会话），由 `Lab.externalViewUrl` 透出；前端面板仅通过 `labExternalView` 同步粗粒度可见状态，不向模拟器传递任何登录态或平台记录。
 
 ## 能力与版本门槛
 
@@ -71,7 +71,7 @@ ONVIF 服务命名空间与 Profile 资格分开记录。沿用仓库服务设�
 
 - `remotePtz` 先核对姿态控制的事务结果。对本地受控通道再读 `channel` 和 `timeline`，对外部目标可另发支持的 `query`，类型 PTZ_STATUS。`queryResult` 只能接收这次查询的 operationId。对端未提供状态读取能力时保留观测缺口。`remoteDevice` 仅面向本地受控设备，按新代设备状态及时间线核实。
 - NVR 的 DIRECT 来源直接共享本地 IPC 状态。ONVIF_RTSP 由 NVR 访问同场景关联 IPC，按实际路径记录 DISCOVERY 或 ADDRESS、AUTH、PROFILE、STREAM_URI、SETUP、FIRST_PACKET、DECODE。失败时用 `sourceStages` 标明首个失败阶段和未执行项。该链路与外部客户端点播 NVR 的会话分开，禁止退回 DIRECT。`channel.sourceFailed` 演示 SETUP 失败。
-- 对登录态失效、外部选取记录或需要平台确认的事项，仅记录选取依据、脱敏操作意图与证据缺口。`noteManualStep` 不代用户控制外部系统。`owner=MANUAL` 和 `owner=PLATFORM` 都不能仅凭本地保存成功而推断外部结果。
+- 对登录态失效、外部选取记录或需要平台确认的事项，仅记录选取依据、脱敏操作意图与证据缺口。`labExternalView` 只同步粗粒度视图可见态，`noteManualStep` 不代用户控制外部系统。`owner=MANUAL` 和 `owner=PLATFORM` 都不能仅凭本地保存成功而推断外部结果。
 
 ## 媒体、证据与释放
 
@@ -88,14 +88,15 @@ ONVIF 服务命名空间与 Profile 资格分开记录。沿用仓库服务设�
 - RTSP 按 SDP 的轨道映射建立 UDP 或 TCP 交织传输。音频独立方向、时钟与电平，PCMA 等编码以协商为准。单路流失败不终止其他租约。播放结束或超时回收读者、计时器、会话、音频、媒体名额和端口。
 - 对于本地受控设备向本地读者的实时点播，默认完成目标是解码首帧。无播放器时 PRESENT 未确认不影响解码这一目标。仅信令档只对信令判定。预期接收端不可观测时媒体目标未确认。断流用例的预期由外部用例定义，不能更改事实。观测窗口从本轮请求起算，超时后的迟到记录只追加到原会话。
 - 各时序项带 runId、sceneId、seq、发送方和接收方。可用时附 operationId、labId、sessionId、bindingId、subscriptionId、taskId 和 phase，用 relatedId 指向直接相关记录，correlation 表示有可靠依据的同组交互。局部观测 `SENT` 不自动变成 `RECEIVED`。无可靠共同标识时并列展示，禁止按时间靠近拼接。上游或外部结果不可见时保持未确认。
-- 时间线按场景单调递增，`after` 为排他下界。心跳过滤不改变保活本身。`nextAfter` 表示已扫描上界，空页也可前进。客户端按 runId、sceneId、seq 去重。短轮询或最长 30 秒长轮询，断开后从最后应用的 nextAfter 续查。早期记录已裁剪时 history=PARTIAL 或 EXPIRED，返回可用边界。实例重启禁止跨 runId 复用旧游标。
+- 时间线按场景单调递增，`after` 为排他下界。尚无事件的新场景返回 `items=[]`、`earliestSeq=0`、`lastSeq=0`、`nextAfter=0` 并省略 `fromTime`/`toTime`。心跳过滤不改变保活本身。`nextAfter` 表示已扫描上界，空页也可前进。客户端按 runId、sceneId、seq 去重。短轮询或最长 30 秒长轮询，断开后从最后应用的 nextAfter 续查。早期记录已裁剪时 history=PARTIAL 或 EXPIRED，返回可用边界。实例重启禁止跨 runId 复用旧游标。
 
 ## 制品与原生样例
 
 生产实现沿用 `io.github.lunasaw` 的 `gb28181-common / gb28181-client / gb28181-server / sip-common:1.8.12` 与 `onvif-client / onvif-server:0.1.4`。前者 sip-common 为运行时传递依赖。设备状态由模拟器持有，协议 SDK 各自拥有编解码、请求、事务和协议响应。现有制品与历史摘要见[历史运行输入](../../acceptance/contracts/full-1.txt)。本次没有新 SDK 方法、依赖升级或跨仓改动。缺少接口时先向对应 SDK 交接版本、最小输入、期望和实得，再单独锁定新制品。
 
-[原生样例目录](wire/) 只放无凭据的合成样例，换行以仓库 LF 保存，序列化 SIP/RTSP 时换为 CRLF，无消息体时在最后一个头后补一行空行。Content-Length 按线上消息体字节计算。样例文件之间有替代分支，不将成功和拒绝当作同一轮执行。
+[原生样例目录](wire/) 共 32 份无凭据合成样例，换行以仓库 LF 保存，序列化 SIP/RTSP 时换为 CRLF，无消息体时在最后一个头后补一行空行。Content-Length 按线上消息体字节计算。样例文件之间有替代分支，不将成功和拒绝当作同一轮执行。
 
-- [目录查询](wire/catalog-query.sip) 和[目录业务应答](wire/catalog-response.sip) 为两笔 MESSAGE，SN=701 相同，事务不同，省略各自 200。
-- [邀请](wire/01-invite.sip) 成功分支依次是 [200 与 SDP](wire/02-accepted.sip)、[ACK](wire/03-ack.sip)、[BYE](wire/04-bye.sip)、[结束响应](wire/05-released.sip)。拒绝分支用 [488](wire/02-rejected.sip) 和[失败 ACK](wire/03-rejected-ack.sip)。[PS/RTP 前缀](wire/ps-rtp.hex) 只用于核对包头、SSRC 及 PS 起始码，不能作为解码成功证据。
-- [设备查询](wire/get-device-information.xml) 对应[成功响应](wire/device-information.xml)或[鉴权 Fault](wire/not-authorized.xml)。RTSP 的 [PLAY](wire/play.rtsp) 对应[成功](wire/play-ok.rtsp)或[会话无效](wire/play-failed.rtsp)。本机地址与协议字段只作契约样例，禁止将其作为旧会话重放输入。
+- **国标注册与保活**：[初始 REGISTER](wire/register-01-initial.sip)、[401 质询](wire/register-02-challenge.sip)、[200 成功](wire/register-03-ok.sip)、[403 拒绝](wire/register-03-rejected.sip)、[Expires=0 注销](wire/register-04-unregister.sip) 与 [Keepalive](wire/keepalive.sip)（均不含原始 `Authorization` 凭据）。
+- **国标目录、订阅与控制**：[2016 目录查询](wire/catalog-query.sip) 与 [目录应答](wire/catalog-response.sip)（SN=701，ASCII 通道名示例 `Gate`，业务层按 Unicode 映射）、[2022 GB18030 目录查询](wire/catalog-2022.sip)、[报警订阅](wire/subscribe-alarm.sip) 与 [NOTIFY 通知](wire/notify-alarm.sip)、[云台控制](wire/ptz-control.sip)、[回放 MANSRTSP INFO](wire/playback-info.sip)。
+- **国标点播与媒体**：[邀请](wire/01-invite.sip) 成功分支依次是 [200 与 SDP](wire/02-accepted.sip)、[ACK](wire/03-ack.sip)、[BYE](wire/04-bye.sip)、[结束响应](wire/05-released.sip)；拒绝分支用 [488](wire/02-rejected.sip) 和 [失败 ACK](wire/03-rejected-ack.sip)。[PS/RTP 前缀](wire/ps-rtp.hex) 只用于核对包头、SSRC 及 PS 起始码，不能作为解码成功证据。
+- **ONVIF 与 RTSP**：[WS-Discovery Probe](wire/onvif-probe.xml) 与 [ProbeMatches](wire/onvif-probe-matches.xml)、[设备查询](wire/get-device-information.xml) 对应 [成功响应](wire/device-information.xml) 或 [鉴权 Fault](wire/not-authorized.xml)、[PullPoint 事件](wire/onvif-pull-messages.xml)。RTSP 包含 [SETUP](wire/rtsp-setup.rtsp)、[PLAY](wire/play.rtsp) 对应 [成功](wire/play-ok.rtsp) 或 [会话无效](wire/play-failed.rtsp) 以及 [TEARDOWN](wire/rtsp-teardown.rtsp)。本机地址与协议字段只作契约样例，禁止将其作为旧会话重放输入。

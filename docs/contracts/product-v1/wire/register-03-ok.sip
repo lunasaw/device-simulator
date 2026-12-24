@@ -1,0 +1,9 @@
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP 127.0.0.1:5062;branch=z9hG4bK-reg2
+From: <sip:34020000001320000007@3402000000>;tag=reg1
+To: <sip:34020000001320000007@3402000000>;tag=upper2
+Call-ID: reg-1@127.0.0.1
+CSeq: 2 REGISTER
+Date: 2026-12-23T10:00:00.000
+Expires: 3600
+Content-Length: 0

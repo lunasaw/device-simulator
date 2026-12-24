@@ -29,17 +29,17 @@
 | 明确确认 | `deleteScene.plan`、`deleteScene.stale`、`factoryReset.stale`、`restore.stale` | 变更影响集后旧计划不能执行。 |
 | 压测 | `startPressure.plan`、`startPressure.ok`、`startPressure.replay`、`operation.pressure`、`task.ok`、`metrics.ok` | 先预览身份，重复受理仍为同一任务。 |
 | 清理 | `task.unconfirmed`、`task.restoreFailed`、`task.clean` | 三种独立结果，区分远端未确认、原状态恢复失败与清理完成。按 taskItems 中的失败键重试。 |
-| 证据过期 | `timeline.expired`、`extract.missing`、`previewContent.expired` | 记录范围缺失与媒体租约失效独立判断，不生成伪记录或旧画面。 |
-| 报告比较 | `report.pressure`、`report.fresh`、`compareReports.identity`、`report.failure`、`compareReports.regression` | 先提示 RP1 与 RP4 的身份策略差异。另一组兼容性比较中，R2 的新增失败可定位到 i2。 |
+| 证据过期 | `timeline.initial`、`timeline.expired`、`extract.missing`、`previewContent.expired`、`previewContent.wrongView` | 空场景、记录范围缺失、租约失效与跨视图越权独立判断，不生成伪记录或旧画面。 |
+| 报告比较 | `report.pressure`、`report.fresh`、`compareReports.identity`、`report.failure`、`compareReports.regression`、`retest.missingScene` | 先提示 RP1 与 RP4 的身份策略差异；原场景已删除时报告仍可读，但复测拒绝。另一组兼容性比较中，R2 的新增失败可定位到 i2。 |
 
-全部选择值、HTTP 状态及响应见 [mock.json](mock.json)。按精确值命中单一端点，不能只按状态码匹配。`.ok` 对写入表示正常受理，`.plan` 是预览的固定结果，`.empty` 是有界列表空页。互斥结果分别测试，示例中的标识不能硬编码进真实回归。二进制预览只模拟失效 JSON。有效流按协议单独验收。
+全部选择值、HTTP 状态及响应见 [mock.json](mock.json)。按精确值命中单一端点，不能只按状态码匹配。`.ok` 对写入表示正常受理，`.plan` 是预览的固定结果，`.empty` 是有界列表空页。互斥结果分别测试，示例中的标识不能硬编码进真实回归。二进制预览只模拟失效与越权 JSON。有效流按协议单独验收。
 
 ## 从录制到复测
 
 1. 以 `ds.v2.labs.pairing` 查场景 S1 的实验室 L1 和视图 V1。`ds.v2.startCapture.ok` 只代表受理，`ds.v2.operation.capture` 给出 captureId=K1。用 `ds.v2.capture.recording` 查到查询与点播。录制期间不自动注入心跳或其他标签动作。
 2. 停止点播后再停止录制。按 labId、viewId、operationId=op-play 和 state=STOPPED 查 `ds.v2.captures.complete`，与 `ds.v2.capture.complete` 交叉核对。`ds.v2.extract.recording` 按 seq 给出 query、play、stopSession。`capture.ok` 及 `captures.ok` 是另一条只选取点播的短记录，分开核对。
 3. 从 `parameters` 重建各位置的输入，按同版 Schema 校验。跨轮复测以当轮的 sceneId、labId、operationId 和 sessionId 替换路径值，新的 stopSession 绑定新的播放结果。历史超时保留在 observed，预期按测试意图重定。缺记录时分别用 `ds.v2.extract.partial`、`ds.v2.extract.missing`，不猜参数。
-4. 另一组合 L2/V2 演示外部平台登录过期。`ds.v2.noteManualStep.ok`、`ds.v2.operation.manual` 和 `ds.v2.extract.manual` 表明本地已留存人工核对项，外部呈现仍未确认。登录、选档和播放由平台用户独立完成。
+4. 另一组合 L2/V2 演示外部平台登录过期。`ds.v2.endpoints.platform` 给出 `embedSupport=SUPPORTED` 与脱敏 `diagnosticViewUrl`，前端面板通过 `ds.v2.labExternalView.ok` 与 `ds.v2.operation.externalView` 仅同步粗粒度状态（`EXPIRED`），再以 `ds.v2.noteManualStep.ok`、`ds.v2.operation.manual` 和 `ds.v2.extract.manual` 留存人工核对项，外部呈现仍未确认。登录、选档和播放由平台用户独立完成。
 
 ## 同一对象的不同读回
 
@@ -49,13 +49,13 @@
 | 混合来源与复制 | `ds.v2.device.nvr` 的 C1 直接关联 D7，C11 在播，C12 协议关联 D7 且 SETUP 失败。`ds.v2.scene.nvrCopy`、`ds.v2.device.nvrCopy` 读 S2/N2，关联全部改指 D8，旧运行代、会话及故障未被复制。`ds.v2.channel.sourceFailed` 另配 createDevice 的 nvr 样例，使用三路中的 C3。 |
 | 混合导入 | 先选 stageFile 的 inventory 请求，`ds.v2.operation.inventory` 给出文件标识。选 batch 的 import 请求。实际执行分支 `ds.v2.operation.batch` 返回 J0 的部分失败。`ds.v2.task.batch` 和 `ds.v2.taskItems.batch` 指向清单第 3 行 i2。`ds.v2.retryItems.failed` 只重试 i2。预览发现重复编码时另选 `ds.v2.batch.duplicate`，该分支不提交。 |
 | 已有设备恢复 | `ds.v2.task.restoreFailed` 的 J2 业务项已通过，D8 本轮开机后恢复失败。按 `ds.v2.taskItems.restoreFailed` 和 remaining 找 i2。以 CLEANUP 重试，`ds.v2.operation.cleanupRetry` 关联 op-existing，`ds.v2.task.cleanupRetry`、`ds.v2.taskItems.cleanupRetry` 表明 J3 仅恢复这一台。旧任务结论保留。 |
-| 压测与外部观测 | startPressure 的 invite 请求对应 `ds.v2.metrics.invite`，检查请求并发、接收测量数、首包与解码。passive 对应 `ds.v2.metrics.passive`，不可观测时不虚构首包数量。压力观测不证明平台兼容或容量。 |
+| 压测与外部观测 | startPressure 的 invite 请求对应 `ds.v2.metrics.invite`，检查请求并发、接收测量数、首包与解码。passive 对应 `ds.v2.metrics.passive`，不可观测时不虚构首包数量且省略 `successRate`。压力观测不证明平台兼容或容量。 |
 
 ## Web 专属行为和三端边界
 
 | 入口 | 行为与不可越过的边界 | 对应决策 |
 |---|---|---|
-| 工作台 | 配置总数 0 空态、1 单机、2 至 8 卡片、至少 9 列表。NVR 算一台，临时设备不计。加载、错误、筛选无结果分别显示。手动卡片/列表按实例和场景记忆。筛选、刷新和上下线不自动换布局。 | P01、15、17 |
+| 工作台 | 配置总数 0 空态、1 单机、2 至 8 卡片、至少 9 列表。NVR 算一台，临时设备不计。加载、错误、筛选无结果分别显示。手动卡片/列表偏好由 Vben 前端按 `instanceId + sceneId` 保存在浏览器本地存储（非服务端字段）。筛选、刷新和上下线不自动换布局。 | P01、15、17 |
 | 模拟设备 | 模板抽屉常用字段优先，失败定位字段并保留输入。开机、注册、媒体状态分列。非中断保存保留通道、预览与焦点。危险动作先显示范围，取消不提交。 | P02、03、13、14 |
 | 预览 | 单机及详情自动预览当前可用通道。卡片静态，点一张只开该张。列表默认不播。NVR 按 1、4、9 分屏，页数向上取整。树选中时跳到对应页，手动翻页后选中项不可见则清空控制目标。放大还原保留原页和选中通道。 | P16、18 |
 | 测试端 | 同一批测试端在列表及关系图展示。筛选、拖动、缩放、平移不配置授权或修改注册目标。键盘可经列表完成业务操作。 | P04 |
@@ -67,4 +67,4 @@
 
 八个一级入口固定为工作台、模拟设备、测试端、协议实验室、测试中心、场景管理、运行中心、系统设置。设备模板在模拟设备中管理，轨迹和故障模板在相应配置内管理。布局、焦点、手势、筛选位置、屏幕适配是视觉交互要求，CLI/API 对应业务操作和结果。普通按钮只在范围内松开或键盘激活时提交，按下移出取消，进行中防重复。支持可见焦点、文字状态、减弱动效、增强对比、窄屏双侧切换且保持对象身份。关闭面板恢复焦点不会撤销已发操作。
 
-外部平台拥有自己的登录和诊断页面。外部用户独立选择记录与授权。平台不支持同窗、未登录或访问过期时，本端保持可操作，另一侧缺项未确认。缺少平台证据的单侧展示不能通过同窗验收。视图仅承载已获准的诊断入口，不向模拟器传递平台登录态或控制凭据。
+外部平台拥有自己的登录和诊断页面。外部用户独立选择记录与授权。平台不支持同窗、未登录或访问过期时，本端保持可操作，另一侧缺项未确认。缺少平台证据的单侧展示不能通过同窗验收。视图仅承载部署核准的 `diagnosticViewUrl`（透出至 `Lab.externalViewUrl`），仅通过 `labExternalView` 同步粗粒度可见状态，绝不向模拟器传递平台登录态、令牌或控制凭据。
