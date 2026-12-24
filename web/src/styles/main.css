@@ -1,0 +1,58 @@
+@import './tokens.css';
+@import './motion.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  min-height: 100%;
+}
+
+.ds-scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ds-border-strong) transparent;
+}
+
+.ds-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--ds-border);
+  background: var(--ds-canvas);
+}
+
+.ds-stage-pill[data-state='SUCCEEDED'] {
+  color: var(--ds-success);
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.08);
+}
+
+.ds-stage-pill[data-state='FAILED'],
+.ds-stage-pill[data-state='TIMEOUT'] {
+  color: var(--ds-danger);
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.08);
+}
+
+.ds-stage-pill[data-state='UNCONFIRMED'] {
+  color: var(--ds-warning);
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.08);
+}
+
+.ds-stage-pill[data-state='NOT_STARTED'],
+.ds-stage-pill[data-state='SKIPPED'] {
+  color: var(--ds-text-muted);
+}

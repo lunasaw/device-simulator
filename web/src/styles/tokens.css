@@ -1,0 +1,102 @@
+/* Vben 5 + Apple Design semantic tokens (light & dark) */
+:root {
+  --ds-primary: #1677ff;
+  --ds-primary-hover: #4096ff;
+  --ds-primary-soft: rgba(22, 119, 255, 0.1);
+  --ds-success: #16a34a;
+  --ds-warning: #d97706;
+  --ds-danger: #dc2626;
+  --ds-info: #0284c7;
+
+  --ds-canvas: #f4f6f9;
+  --ds-surface: #ffffff;
+  --ds-surface-elevated: #ffffff;
+  --ds-sidebar: #ffffff;
+  --ds-header-glass: rgba(255, 255, 255, 0.72);
+  --ds-border: rgba(15, 23, 42, 0.08);
+  --ds-border-strong: rgba(15, 23, 42, 0.16);
+
+  --ds-text: #0f172a;
+  --ds-text-secondary: #475569;
+  --ds-text-muted: #64748b;
+
+  --ds-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ds-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+  --ds-shadow-glass: 0 4px 20px rgba(15, 23, 42, 0.06);
+
+  --ds-sidebar-width: 224px;
+  --ds-sidebar-collapsed-width: 68px;
+  --ds-header-height: 56px;
+
+  --ds-font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Segoe UI', system-ui, sans-serif;
+  --ds-font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+html.dark {
+  --ds-primary: #3b82f6;
+  --ds-primary-hover: #60a5fa;
+  --ds-primary-soft: rgba(59, 130, 246, 0.18);
+  --ds-success: #22c55e;
+  --ds-warning: #f59e0b;
+  --ds-danger: #ef4444;
+  --ds-info: #38bdf8;
+
+  --ds-canvas: #0f141c;
+  --ds-surface: #171d27;
+  --ds-surface-elevated: #1e2633;
+  --ds-sidebar: #141922;
+  --ds-header-glass: rgba(20, 25, 34, 0.78);
+  --ds-border: rgba(248, 250, 252, 0.09);
+  --ds-border-strong: rgba(248, 250, 252, 0.18);
+
+  --ds-text: #f1f5f9;
+  --ds-text-secondary: #cbd5e1;
+  --ds-text-muted: #94a3b8;
+
+  --ds-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --ds-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --ds-shadow-glass: 0 4px 24px rgba(0, 0, 0, 0.36);
+}
+
+/* Optical sizing & tracking by typographic scale (Apple Typography) */
+body {
+  margin: 0;
+  font-family: var(--ds-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  letter-spacing: 0;
+  background: var(--ds-canvas);
+  color: var(--ds-text);
+  -webkit-font-smoothing: antialiased;
+  font-optical-sizing: auto;
+}
+
+.ds-page-title {
+  font-size: clamp(1.125rem, 1.4vw, 1.375rem);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--ds-text);
+  margin: 0;
+}
+
+.ds-section-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--ds-text);
+}
+
+.ds-caption {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--ds-text-muted);
+}
+
+.ds-mono {
+  font-family: var(--ds-font-mono);
+  font-variant-numeric: tabular-nums;
+}
