@@ -89,8 +89,10 @@ public final class SimulatorCli {
     private int serve(Path file,Path state,Properties config,int port,boolean web) throws Exception {
         if(Files.exists(file,LinkOption.NOFOLLOW_LINKS)) throw new IOException("instance exists");
         String token=UUID.randomUUID().toString();
+        String pageToken=UUID.randomUUID().toString();
         try(var manager=new DeviceManager(config,state,false);
-            var http=new ControlServer(manager,port,token,web)) {
+            var v2=new io.github.lunasaw.devicesimulator.v2.V2Application(state,manager.runId,token,pageToken,web,config);
+            var http=new ControlServer(manager,port,token,pageToken,web,v2.httpHandler())) {
             Path temp=Files.createTempFile(file.getParent(),".instance-",".tmp",
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             AtomicBoolean published=new AtomicBoolean();

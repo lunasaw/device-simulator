@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
 WORKDIR /src
 COPY pom.xml .
 COPY src ./src
+COPY docs/contracts/product-v1 ./docs/contracts/product-v1
 RUN mvn -B verify dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/app/lib \
  && mkdir -p /app/classes && cp -R target/classes/. /app/classes/
 

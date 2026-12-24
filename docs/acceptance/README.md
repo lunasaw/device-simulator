@@ -2,6 +2,7 @@
 
 本项目按 [Mock 契约](acceptance-standard.md)验收。
 
+- DS2 v2 控制面与 `sim v2` CLI（138 个 OpenAPI 操作）的契约验收范围、审查回归与边界见 [DS2 v2 Mock 契约验收](ds2-v2-mock-contracts.md)。
 - 接口契约见 [Apifox DS-029.3 归档](contracts/ds-029.3/README.md)，包含 51 个接口、434 条 Mock 规则和 65 个自动化场景的两轮逐步报告。
 - 设备能力的执行结果、脚本和边界见 [204 条全量验收](full-204.md)。[此前 33 条复核](remaining-33.md)保留上游依赖与开关说明。
 

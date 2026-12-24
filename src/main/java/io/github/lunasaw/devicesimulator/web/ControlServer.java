@@ -11,30 +11,43 @@ import java.util.*;
 import java.util.concurrent.*;
 import static io.github.lunasaw.devicesimulator.core.Inputs.*;
 
-final class ControlServer implements AutoCloseable {
+import io.github.lunasaw.devicesimulator.v2.http.V2HttpHandler;
+
+public final class ControlServer implements AutoCloseable {
     static final String ROOT="/sim/v1/";
+    static final String V2_ROOT="/sim/v2/";
     static final Set<String> GET=Set.of("status","metrics","snapshot");
     static final Set<String> POST=Set.of("devices","configure","delete","lifecycle","channels","sources",
             "position","alarms","faults","batch","recordings","shutdown");
     private final HttpServer http;
     private final DeviceManager manager;
     private final String token;
-    private final String pageToken=UUID.randomUUID().toString();
+    private final String pageToken;
     private final boolean web;
+    private final V2HttpHandler v2Handler;
     private final ExecutorService handlers=new ThreadPoolExecutor(4,12,30,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.CallerRunsPolicy());
     private final CountDownLatch stopped=new CountDownLatch(1);
     ControlServer(DeviceManager manager, int port, String token, boolean web) throws IOException {
+        this(manager, port, token, UUID.randomUUID().toString(), web, null);
+    }
+    public ControlServer(DeviceManager manager, int port, String token, boolean web, V2HttpHandler v2Handler) throws IOException {
+        this(manager, port, token, UUID.randomUUID().toString(), web, v2Handler);
+    }
+    public ControlServer(DeviceManager manager, int port, String token, String pageToken, boolean web, V2HttpHandler v2Handler) throws IOException {
         this.manager=manager;
         this.token=token;
+        this.pageToken=pageToken == null ? UUID.randomUUID().toString() : pageToken;
         this.web=web;
+        this.v2Handler=v2Handler;
         http=HttpServer.create(new InetSocketAddress("127.0.0.1",port),32);
         http.setExecutor(handlers);
         http.createContext("/",this::handle);
         http.start();
     }
     void await() throws InterruptedException { stopped.await(); }
-    int port() { return http.getAddress().getPort(); }
+    public int port() { return http.getAddress().getPort(); }
+    public String pageToken() { return pageToken; }
     private static ObjectNode query(String raw) {
         ObjectNode q=obj();
         if(raw!=null) for(String item:raw.split("&",-1)) {
@@ -47,11 +60,15 @@ final class ControlServer implements AutoCloseable {
     private void handle(HttpExchange exchange) throws IOException {
         boolean finish=false;
         try(exchange) {
+            String path=exchange.getRequestURI().getRawPath();
+            if (v2Handler != null && path != null && path.startsWith(V2_ROOT)) {
+                v2Handler.handle(exchange, port());
+                return;
+            }
             var headers=exchange.getResponseHeaders();
             headers.set("Cache-Control","no-store");
             headers.set("X-Content-Type-Options","nosniff");
             headers.set("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-            String path=exchange.getRequestURI().getRawPath();
             String operation=path.startsWith(ROOT)?path.substring(ROOT.length()):"unknown";
             int status=200;
             ObjectNode response;

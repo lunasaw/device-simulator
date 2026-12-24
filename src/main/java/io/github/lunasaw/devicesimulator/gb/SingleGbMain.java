@@ -64,6 +64,10 @@ public final class SingleGbMain {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0 && "v2".equals(args[0])) {
+            System.exit(io.github.lunasaw.devicesimulator.v2.cli.V2Cli.execute(java.util.Arrays.copyOfRange(args, 1, args.length)));
+            return;
+        }
         if (args.length>0 && args[0].matches("[a-z][a-z-]*")) {
             System.exit(io.github.lunasaw.devicesimulator.web.SimulatorCli.execute(args));
             return;
