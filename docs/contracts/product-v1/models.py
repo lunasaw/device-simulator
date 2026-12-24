@@ -60,8 +60,8 @@ def record(name, /, **fields):
 
 ID = string("D7", maxLength=96, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 IDS = array(ID, 1, uniqueItems=True)
-TEXT = string("本地测试", maxLength=512)
-NAME = string("南门球机", maxLength=96)
+TEXT = string("本地测试", maxLength=512, pattern=r".*\S.*")
+NAME = string("南门球机", maxLength=96, pattern=r".*\S.*")
 UTC = string("2026-12-23T10:00:00Z", format="date-time", pattern="Z$")
 COUNT = integer()
 POS = integer(1)
@@ -92,16 +92,21 @@ CODE = enum("INVALID_INPUT INVALID_METHOD TOO_LARGE UNSUPPORTED_MEDIA ORIGIN_DEN
             "NOT_SHARED UNSUPPORTED PRECONDITION LIMIT_REACHED PERSIST_FAILED APPLY_FAILED "
             "UNREACHABLE AUTH_FAILED PEER_REJECTED TIMEOUT OBSERVATION_MISSING RELEASE_PENDING "
             "RESTORE_FAILED INTERRUPTED INTERNAL")
-GLOBAL_KINDS = "INSTANCE SCENE TEMPLATE BACKUP SETTINGS PORT FILE OPERATION"
-SCENE_KINDS = "DEVICE BINDING PEER GROUP RULE LAB PREVIEW SESSION SUBSCRIPTION FAULT ALARM CAPTURE TASK REPORT"
-KIND = enum(GLOBAL_KINDS + " " + SCENE_KINDS + " CHANNEL")
+GLOBAL_KINDS = "INSTANCE SCENE TEMPLATE BACKUP SETTINGS PORT FILE OPERATION CREDENTIAL"
+SCENE_KINDS = "DEVICE PEER GROUP RULE LAB PREVIEW SESSION SUBSCRIPTION CAPTURE TASK REPORT"
+KIND = enum(GLOBAL_KINDS + " " + SCENE_KINDS + " CHANNEL BINDING FAULT ALARM")
 ownership = dict(channelId_=ID, protocol_=PROTOCOL, bindingId_=ID, taskId_=ID, generation_=POS)
+alarm_ownership = dict(protocol_=PROTOCOL, bindingId_=ID, taskId_=ID, generation_=POS)
 TARGET = model("Target", choice(
     obj(kind=enum(GLOBAL_KINDS), id=ID, sceneId_=ID, deviceId_=ID, peerId_=ID, **ownership),
     obj(kind=enum(SCENE_KINDS), id=ID, sceneId=ID, deviceId_=ID, peerId_=ID, **ownership),
     obj(kind=enum("CHANNEL"), id=ID, sceneId=ID, deviceId=ID, peerId_=ID, **ownership),
-    obj(kind=enum("CHANNEL"), id=ID, sceneId=ID, peerId=ID, **ownership)),
-    "场景内对象带 sceneId。设备通道附 deviceId，测试端目录通道附所属 peerId。两者均不可省略归属。")
+    obj(kind=enum("CHANNEL"), id=ID, sceneId=ID, peerId=ID, **ownership),
+    obj(kind=enum("BINDING"), id=ID, sceneId=ID, deviceId=ID, peerId_=ID, **ownership),
+    obj(kind=enum("BINDING"), id=ID, sceneId=ID, peerId=ID, **ownership),
+    obj(kind=enum("FAULT"), id=ID, sceneId=ID, deviceId=ID, peerId_=ID, **ownership),
+    obj(kind=enum("ALARM"), id=ID, sceneId=ID, deviceId=ID, channelId=ID, peerId_=ID, **alarm_ownership)),
+    "场景内对象带 sceneId。通道与绑定须附所属 deviceId 或 peerId；故障附 deviceId；报警附 deviceId 与 channelId。")
 DIFF = record("Change", path=string("/network/sipPort"), before_=TEXT, after_=TEXT,
               owner_=TARGET, row_=POS, itemId_=ID)
 ISSUE = record("Issue", code=CODE, message=TEXT, phase=PHASE, retryable=BOOL, next=TEXT,
@@ -132,7 +137,7 @@ record("Operation", runId=ID, operationId=ID, requestId=ID, action=ID, state=STA
        subscriptionId_=ID, faultId_=ID, alarmId_=ID, deviceId_=ID, peerId_=ID, parentOperationId_=ID)
 record("Instance", instanceId=ID, runId=ID, version=TEXT, contractVersion=TEXT, startedAt=UTC,
        defaultSceneId=ID, supportedActions=array(ID), historyFrom=UTC, requestRetentionSeconds=POS)
-record("Capability", action=ID, method=enum("GET POST PUT PATCH DELETE"), path=TEXT,
+record("Capability", action=ID, method=enum("GET POST PUT PATCH"), path=TEXT,
        parameters=array(TEXT), prerequisites=array(TEXT), example=TEXT,
        support=enum("SUPPORTED CONDITIONAL UNVERIFIED UNSUPPORTED"), available=BOOL,
        reason_=TEXT, version_=TEXT, role_=ROLE, networkMode_=MODE, evidenceIds_=IDS,
@@ -181,6 +186,10 @@ ALARM_KIND = enum("MOTION TAMPER VIDEO_LOSS INPUT STORAGE")
 ALARM_RULE = record("AlarmRule", type=ALARM_KIND, schedule=SCHEDULE, clearAfterSeconds_=POS, channelId_=ID)
 FAULT_KIND = enum("POWER_LOSS NETWORK_LOSS HEARTBEAT_PAUSE STREAM_LOSS AUTH_REJECT STORAGE_ERROR")
 FAULT_RULE = record("FaultRule", type=FAULT_KIND, schedule=FAULT_SCHEDULE, durationSeconds_=POS)
+PERSISTENT_FAULT_SCOPE = model("PersistentFaultScope", choice(
+    obj(scope=enum("DEVICE")), obj(scope=enum("CHANNEL"), channelId=ID),
+    obj(scope=enum("PROTOCOL"), protocol=PROTOCOL), obj(scope=enum("BINDING"), bindingId=ID)),
+    "持久故障规则作用域，禁止绑定一次性运行时会话。")
 FAULT_SCOPE = model("FaultScope", choice(
     obj(scope=enum("DEVICE")), obj(scope=enum("CHANNEL"), channelId=ID),
     obj(scope=enum("PROTOCOL"), protocol=PROTOCOL), obj(scope=enum("BINDING"), bindingId=ID),
@@ -189,7 +198,7 @@ record("Fault", faultId=ID, deviceId=ID, target=FAULT_SCOPE, rule=FAULT_RULE,
        state=enum("SCHEDULED ACTIVE RECOVERING RECOVERED FAILED"), affected=array(TARGET),
        startedAt_=UTC, remainingMs_=COUNT, recoveredAt_=UTC, issue_=ISSUE)
 record("Alarm", alarmId=ID, channelId=ID, type=ALARM_KIND, state=enum("ACTIVE CLEARED"),
-       changedAt=UTC, notifications=array(RESULT), deliveries_=array(obj(
+       changedAt=UTC, deliveries=array(obj(
            target=TARGET, subscriptionId_=ID, protocol=PROTOCOL,
            state=enum("PENDING SENT CONFIRMED UNCONFIRMED FAILED SKIPPED"),
            sentAt_=UTC, confirmedAt_=UTC, evidenceIds_=IDS, issue_=ISSUE)))
@@ -228,10 +237,14 @@ MEDIA = record("Media", mode=enum("ON_DEMAND CONTINUOUS SIGNAL_ONLY", "ON_DEMAND
                main=ENCODING, sub=ENCODING, audio=enum("BUILTIN ECHO MUTED", "BUILTIN"))
 ARCHIVE = record("Archive", enabled=BOOL, windows=array(WINDOW), gaps=array(WINDOW),
                  capacityBytes=COUNT, health=enum("HEALTHY FULL ERROR"))
-CLOCK = record("Clock", timeZone=string("Asia/Shanghai"), offsetMs={"type": "integer", "format": "int64"})
+CLOCK = record("Clock", timeZone=string("Asia/Shanghai", pattern=r".*\S.*"),
+               offsetMs={"type": "integer", "format": "int64"})
+REALM = string("3402000000", maxLength=64, pattern=r".*\S.*")
+SIP_TRANSPORT = enum("UDP TCP")
 POLICY = record("ChannelGrant", channelId=ID, gbId_=GB)
 UPPER = record("Upper", peerId=ID, gbId_=GB, grants_=array(POLICY), credentialRef_=ID,
-               version_=VERSION, expiresSeconds_=POS, heartbeatSeconds_=POS, reconnect_=TRUE)
+               version_=VERSION, expiresSeconds_=POS, heartbeatSeconds_=POS, reconnect_=TRUE,
+               transport_=SIP_TRANSPORT, realm_=REALM)
 CHANNEL_SOURCE = model("ChannelSource", choice(
     obj(type=enum("BUILTIN")), obj(type=enum("IPC"), ipcId=ID,
                                    access_=enum("DIRECT ONVIF_RTSP", "DIRECT"))))
@@ -243,13 +256,33 @@ CONFIG = record("DeviceConfig", name=NAME, kind=MODEL, identity=IDENTITY, networ
                 channels=array(CHANNEL, 1), media=MEDIA, archive=ARCHIVE, clock=CLOCK,
                 alarmRules=array(ALARM_RULE), faultRules=array(FAULT_CONFIG),
                 track_=TRACK, groupIds=array(ID, uniqueItems=True), autoStart=BOOL, onvifCredentialRef_=ID)
+IDENTITY_OVERRIDES = model("IdentityOverrides", dict(
+    obj(manufacturer_=NAME, model_=NAME, serial_=ID,
+        mac_=string("02:00:00:00:00:07", pattern=r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$"),
+        hardware_=TEXT, firmware_=TEXT, gbId_=GB,
+        onvifUuid_=string("00000000-0000-4000-8000-000000000007", format="uuid")),
+    minProperties=1), "新建设备时按需覆盖的固有身份子字段，未传字段沿用模板或由实例分配。")
+MEDIA_PATCH = model("MediaPatch", dict(
+    obj(mode_=enum("ON_DEMAND CONTINUOUS SIGNAL_ONLY"), main_=ENCODING, sub_=ENCODING,
+        audio_=enum("BUILTIN ECHO MUTED")),
+    minProperties=1), "局部修改媒体配置，未传子字段保留原值。")
+ARCHIVE_PATCH = model("ArchivePatch", dict(
+    obj(enabled_=BOOL, windows_=array(WINDOW), gaps_=array(WINDOW), capacityBytes_=COUNT,
+        health_=enum("HEALTHY FULL ERROR")),
+    minProperties=1), "局部修改模拟录像配置，未传子字段保留原值。")
+CLOCK_PATCH = model("ClockPatch", dict(
+    obj(timeZone_=string("Asia/Shanghai", pattern=r".*\S.*"),
+        offsetMs_={"type": "integer", "format": "int64"}),
+    minProperties=1), "局部修改时钟配置，未传子字段保留原值。")
+override_props = dict(schemas["DS2DeviceConfig"]["properties"], identity=IDENTITY_OVERRIDES,
+                      media=MEDIA_PATCH, archive=ARCHIVE_PATCH, clock=CLOCK_PATCH)
 OVERRIDES = model("DeviceOverrides", dict(type="object", additionalProperties=False,
-                  properties=schemas["DS2DeviceConfig"]["properties"], minProperties=1),
-                  "仅用于新建。按顶层字段替换，数组全量提交。")
+                  properties=override_props, minProperties=1),
+                  "仅用于新建。按顶层及局部子字段覆盖，数组全量提交。")
 PATCH = model("DevicePatch", dict(type="object", additionalProperties=False, minProperties=1,
-              properties={k: prop for k, prop in schemas["DS2DeviceConfig"]["properties"].items()
+              properties={k: prop for k, prop in override_props.items()
                           if k not in ("identity", "kind")}),
-              "编辑已存在设备时禁止换类型或固有身份。新建覆盖值与既有对象变更分开校验。")
+              "编辑已存在设备时禁止换类型或固有身份。支持局部修改媒体、录像与时钟，数组全量提交。")
 TEMPLATE_CHANNEL = record("TemplateChannel", channelId=ID, name=NAME, enabled=BOOL,
                           source=obj(type=enum("BUILTIN")),
                           capabilities_=schemas["DS2ChannelConfig"]["properties"]["capabilities"])
@@ -286,13 +319,14 @@ response_policy = enum("STANDARD REJECT_AUTH REJECT_BUSY", "STANDARD")
 local_peer = dict(name=NAME, source=enum("LOCAL"), network_=NETWORK, autoStart_=FALSE, credentialRef_=ID)
 external_peer = dict(name=NAME, source=enum("EXTERNAL"), credentialRef_=ID)
 DIRECT_ADDRESS = record("OnvifAddress", ip=IP, port=PORT, scheme=enum("HTTP HTTPS"),
-                        path_=string("/onvif/device_service", pattern=r"^/[A-Za-z0-9_/-]+$"))
+                        path_=string("/onvif/device_service", pattern=r"^/[A-Za-z0-9_./-]+$"))
 PEER_CONFIG = model("PeerConfig", choice(
     obj(**local_peer, role=enum("GB_UPPER"), gbId_=GB, version_=VERSION, responsePolicy_=response_policy),
     obj(**local_peer, role=enum("GB_LOWER"), gbId_=GB, version_=VERSION, responsePolicy_=response_policy,
         sharedSources_=array(obj(channelId=ID, deviceId=ID, sourceChannelId=ID)), uppers_=array(UPPER)),
     obj(**local_peer, role=enum("ONVIF_CLIENT"), profiles_=array(PROFILE, uniqueItems=True)),
-    obj(**external_peer, role=enum("GB_UPPER GB_LOWER GB_DEVICE"), targetRef=ID, gbId_=GB, version_=VERSION),
+    obj(**external_peer, role=enum("GB_UPPER GB_LOWER GB_DEVICE"), targetRef=ID, gbId_=GB, version_=VERSION,
+        transport_=SIP_TRANSPORT, realm_=REALM),
     obj(**external_peer, role=enum("ONVIF_DEVICE ONVIF_CLIENT"), targetRef=ID, profiles_=array(PROFILE)),
     obj(**external_peer, role=enum("ONVIF_DEVICE"), address=DIRECT_ADDRESS, profiles_=array(PROFILE))),
     "本地角色可启停。外部只保存连接设置，手工地址和授权引用二选一。地址须匹配部署允许范围。")
@@ -302,9 +336,13 @@ PEER_STATE = record("PeerState", peerId=ID, sceneId=ID, name=NAME, source=SOURCE
                     bindings_=array(BINDING), registeredCount_=COUNT, channelCount_=COUNT, lastHeartbeatAt_=UTC,
                     discoveredCount_=COUNT, visitedCount_=COUNT, credentialReady_=BOOL)
 record("Peer", saved=PEER_CONFIG, active=PEER_CONFIG, status=PEER_STATE, **REVISION)
+VIEW_URL = string("https://voglander.local/diagnostics", maxLength=512, pattern=r"^https?://\S+$")
 record("Endpoint", targetRef=ID, alias=NAME, role=ROLE, address=TEXT, reachable_=BOOL,
        authenticated_=BOOL, credentialReady=BOOL, detectedProfiles_=array(PROFILE),
-       discoveredAt_=UTC, issue_=ISSUE, credentialRefs_=array(ID), lastAccessAt_=UTC, peerId_=ID, sceneId_=ID)
+       discoveredAt_=UTC, issue_=ISSUE, credentialRefs_=array(ID), lastAccessAt_=UTC, peerId_=ID, sceneId_=ID,
+       diagnosticViewUrl_=VIEW_URL, embedSupport_=enum("SUPPORTED UNSUPPORTED UNKNOWN"))
+record("CredentialRef", credentialRef=ID, alias=NAME, protocol=enum("GB28181 ONVIF ANY"),
+       scope=enum("LOCAL EXTERNAL ANY"), ready=BOOL, updatedAt_=UTC)
 record("Registration", target=TARGET, state=BINDING, authenticated=BOOL, channelCount=COUNT)
 PAIR = record("Pair", protocol=PROTOCOL, initiator=TARGET, responder=TARGET, channelId_=ID)
 record("Relation", relationId=ID, pair=PAIR, source=SOURCE,
@@ -313,7 +351,8 @@ record("Relation", relationId=ID, pair=PAIR, source=SOURCE,
 record("Lab", labId=ID, sceneId=ID, viewId=ID, pair=PAIR, openedAt=UTC, sessionIds=array(ID),
        activeFaultIds=array(ID), captureIds=array(ID), closedAt_=UTC, previewIds_=array(ID),
        subscriptionIds_=array(ID), relationId_=ID,
-       externalView=enum("NOT_APPLICABLE UNSELECTED AVAILABLE UNAVAILABLE EXPIRED"))
+       externalView=enum("NOT_APPLICABLE UNSELECTED AVAILABLE UNAVAILABLE EXPIRED"),
+       externalViewUrl_=VIEW_URL)
 CONTEXT = dict(labId_=ID)
 QUERY_NAMES = ("CATALOG DEVICE_INFO STATUS SERVICES CAPABILITIES TIME PROFILES STREAM_URI "
                "SNAPSHOT_URI POSITION PTZ_STATUS PRESETS EVENTS STORAGE")
@@ -362,8 +401,8 @@ EVIDENCE = record("Evidence", evidenceId=ID, seq=POS, runId=ID, sceneId=ID, at=U
                   message=TEXT, fields=array(FIELD), raw_=string(maxLength=65536),
                   operationId_=ID, labId_=ID, sessionId_=ID, relatedId_=ID, change_=DIFF,
                   bindingId_=ID, subscriptionId_=ID, taskId_=ID, phase_=PHASE, correlation_=ID)
-record("EventPage", items=array(EVIDENCE), earliestSeq=POS, lastSeq=COUNT,
-       nextAfter=COUNT, history=enum("COMPLETE PARTIAL EXPIRED"), fromTime=UTC, toTime=UTC)
+record("EventPage", items=array(EVIDENCE), earliestSeq=COUNT, lastSeq=COUNT,
+       nextAfter=COUNT, history=enum("COMPLETE PARTIAL EXPIRED"), fromTime_=UTC, toTime_=UTC)
 record("Capture", captureId=ID, labId=ID, viewId=ID, state=enum("RECORDING STOPPED"),
        startedAt=UTC, endedAt_=UTC, operationIds=array(ID, uniqueItems=True), operationCount=COUNT)
 PARAMETER = record("RecordedParameter", key=string("/media/type", pattern=r"^/"), value=TEXT,
@@ -447,7 +486,7 @@ METRICS = record("Metrics", sampleAt=UTC, resources=RESOURCES, counts=COUNTS,
                  receiverObservation=enum("OBSERVED PARTIAL UNAVAILABLE NOT_APPLICABLE"),
                  receiverSamples_=COUNT, requestConcurrency_=COUNT, requestedConcurrency_=COUNT,
                  attemptedPerSecond_=dict(type="number", minimum=0), released_=COUNT, cleanupPending_=COUNT)
-TASK_TYPE = enum("BATCH PRESSURE COMPATIBILITY EXPORT")
+TASK_TYPE = enum("BATCH PRESSURE COMPATIBILITY")
 record("Task", taskId=ID, sceneId=ID, operationId=ID, type=TASK_TYPE,
        state=enum("QUEUED RUNNING STOPPING CLEANING SUCCEEDED FAILED PARTIAL CANCELLED UNCONFIRMED"),
        counts=COUNTS, startedAt_=UTC, endedAt_=UTC, pressure_=PRESSURE, batch_=BATCH,
@@ -488,7 +527,7 @@ record("Log", seq=POS, level=enum("DEBUG INFO WARN ERROR"), at=UTC, message=TEXT
 DIGEST = string("a" * 64, pattern="^[0-9a-f]{64}$")
 FILETYPE = enum("CSV XLSX JSON HTML PDF JPEG MP4 WAV")
 record("File", fileId=ID, format=FILETYPE, sizeBytes=COUNT, sha256=DIGEST, expiresAt=UTC,
-       contentBase64=string(format="byte"))
+       contentBase64={"type": "string", "format": "byte"})
 record("Backup", backupId=ID, name=NAME, createdAt=UTC, formatVersion=ID, sha256=DIGEST,
        revision=POS, sizeBytes=COUNT, objects=array(TARGET))
 

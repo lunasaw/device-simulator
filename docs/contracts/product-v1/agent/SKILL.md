@@ -1,6 +1,6 @@
 ---
 name: device-simulator-v2
-description: 使用同一实例的 Web、CLI 和 API 接续模拟设备调试、提取证据、执行获准的单次专项任务及整理 Apifox 用例。只适用于 2.0.0-rc.2 的候选 CLI。
+description: 使用同一实例的 Web、CLI 和 API 接续模拟设备调试、提取证据、执行获准的单次专项任务及整理 Apifox 用例。只适用于 2.0.0-rc.3 的候选 CLI。
 ---
 
 # Agent 接续调试
@@ -10,10 +10,10 @@ description: 使用同一实例的 Web、CLI 和 API 接续模拟设备调试、
 ## 统一调用约定
 
 - `sim` 代表 `java -jar "$JAR"`。`sim v2 <operationId> --instance "$INSTANCE" --json` 连接现有本地实例，不另起设备进程。`--instance` 是受保护描述文件。CLI 自动加载实例凭据、检查 X-DS-Run，禁止将令牌放命令行或输出。
-- [操作表](../operations.md)第一列给出 Web 入口，第二列是命令名，第三列是路径。路径和查询按同名长选项传入，例如 `--sceneId S1 --deviceId D7`。请求体由 `--body @file.json`、`--body -` 读取标准输入或直接给一段 JSON。禁止用字符串插值拼接未验证输入。对有界列表用 `--limit` 和 `--cursor`。
-- 写入必须显式传 `--requestId` 映射 Idempotency-Key。V 用 `--revision 7` 转成带双引号的 If-Match。P 用 `--preview`，执行用 `--execute --planId <id>`。只有[快速创建](../README.md#受理执行与恢复)可按条件省略 planId。C 仅在执行时追加 `--confirm`，转换为 X-DS-Confirm=YES。两种模式互斥。批量删除同样明确确认。取消时不提交执行请求。每次重试保留原键、正文、版本、计划和确认范围。
+- [操作表](../operations.md)第一列给出 Web 入口，第二列是命令名，第三列是路径。路径和查询按同名长选项传入，例如 `--sceneId S1 --deviceId D7`。布尔类查询参数必须显式传 `true` 或 `false`（例如 `--includeCandidates true`），不要作为无值开关使用。请求体由 `--body @file.json`、`--body -` 读取标准输入或直接给一段 JSON。禁止用字符串插值拼接未验证输入。对有界列表用 `--limit` 和 `--cursor`（`logs` 与 `notifications` 中 `--after` 与 `--cursor` 互斥）。
+- 写入必须显式传 `--requestId` 映射 Idempotency-Key。V 用 `--revision 7` 转成带双引号的 If-Match（`applyDevice`/`applyPeer`/`applySettings` 中 `--revision` 须与正文 `revision` 一致）。P 用 `--preview`，执行用 `--execute --planId <id>`。只有[快速创建](../README.md#受理执行与恢复)可按条件省略 planId。C 仅在执行时追加 `--confirm`，转换为 X-DS-Confirm=YES。两种模式互斥。批量删除同样明确确认。取消时不提交执行请求。每次重试保留原键、正文、版本、计划和确认范围。
 - 缺省等待终态 30 秒，`--timeout` 取 1 ms 至 1 h 内的 ms、s、m，`--async` 受理即返回。`sim v2 wait --operationId <id> --for terminal`、`--sceneId S1 --sessionId <id> --for FIRST_PACKET`、`--sceneId S1 --taskId <id> --for terminal` 分别轮询 operation、session、task，也可等待 DECODE、PRESENT、RELEASE。只检查指定运行代和对象。到期输出最后一次观测，不取消业务。
-- stdout 为对应 HTTP 的 JSON 对象，等待写入后是 DS2Operation。协议错误作为 DS2Issue 保留，CLI 本地连接失败用 `{"exitCode":3,"message":"实例不可达"}` 这类本地错误体。`previewContent` 必须加 `--output <file>`，媒体写文件，stdout 仅返回 previewId、写入字节数和中断原因。日志只到 stderr。退出码见[统一约定](../README.md#退出码)。
+- stdout 为对应 HTTP 的 JSON 对象，等待写入后是 DS2Operation。协议错误作为 DS2Issue 保留，CLI 本地连接失败使用固定本地错误体 `{"exitCode":3,"message":"实例不可达"}`（字段为 `exitCode` 整数与 `message` 字符串）。`preview` 与 `previewContent` 均须显式传 `--viewId <id>`；`previewContent` 还须加 `--output <file>`，媒体写文件，stdout 返回固定摘要对象 `{"previewId":"V7","contentType":"video/mp4","bytesWritten":4096,"interruptedReason":"..."}`（正常结束省略 `interruptedReason`）。日志只到 stderr。退出码见[统一约定](../README.md#退出码)。
 - 示例标识是假定的当轮返回值。自动化中从上一步实际 JSON 提取，替换示例 ID 和请求键。每次新业务动作分配不同请求键，保存原意图和键直到结果可核对。只清理本轮明确拥有的资源。绝不能用全局 shutdown 清理共享实例。
 
 ## 1. 无界面联调
@@ -23,6 +23,7 @@ description: 使用同一实例的 Web、CLI 和 API 接续模拟设备调试、
 ```sh
 ds_review() { java -jar "$JAR" v2 "$@" --instance "$INSTANCE" --json; }
 ds_review instance
+ds_review credentials
 ds_review resolve --kind DEVICE --name 南门球机
 ds_review relations --sceneId S1 --deviceId D7 --channelId C1 --includeCandidates true
 ds_review capabilities --sceneId S1 --deviceId D7 --channelId C1 --peerId P1 --action play
@@ -38,7 +39,7 @@ ds_review stopSession --sceneId S1 --sessionId M1 --requestId stop-17 --body '{"
 ds_review session --sceneId S1 --sessionId M1
 ```
 
-多候选返回给用户核对。缺本地测试端时显式 quickPair。若尚未注册，定位 bindingId 后 registration，等待当前代 REGISTERED。ONVIF 选择本地客户端，先 discover 或选择授权地址，再查询 SERVICES 和 PROFILES，从实际通道发起 play。不得调用国标注册。
+多候选返回给用户核对。缺本地测试端时显式 quickPair。若尚未注册，定位 `bindingId` 后同步调用 `registration`（默认等待该操作至终态，或 `--async` 后 `wait --operationId`），再回读 `device` 核对当前代 `bindings[].state=REGISTERED`。ONVIF 选择本地客户端，先 discover 或选择授权地址，再查询 SERVICES 和 PROFILES，从实际通道发起 play。不得调用国标注册。
 
 ## 2. 接续网页会话
 
@@ -52,9 +53,10 @@ ds_review extract --sceneId S1 --labId L1 --body '{"scope":"SELECTION","operatio
 ds_review extract --sceneId S1 --labId L1 --body '{"scope":"CAPTURE","captureId":"K1"}'
 ```
 
-没有录制时按仍可读取的历史提取。检查 availability、range、missingIds。只读接续不创建会话，不结束用户原来的媒体。对端已有平台记录必须由用户在其授权范围内选定。下面的 L2、V2 是独立的外部组合，仅在用户需要保存本地人工核对事项时执行。
+没有录制时按仍可读取的历史提取。检查 availability、range、missingIds。只读接续不创建会话，不结束用户原来的媒体。对端已有平台记录必须由用户在其授权范围内选定。下面的 L2、V2 是独立的外部组合，仅在用户需要同步外部面板粗粒度可见态或保存本地人工核对事项时执行。
 
 ```sh
+ds_review labExternalView --sceneId S1 --labId L2 --requestId extview-17 --body '{"viewId":"V2","state":"EXPIRED"}'
 ds_review noteManualStep --sceneId S1 --labId L2 --requestId note-17 --body '{"viewId":"V2","intent":"VERIFY_RESULT","note":"需在平台侧核实播放结果"}'
 ds_review extract --sceneId S1 --labId L2 --body '{"scope":"SELECTION","operationIds":["op-noteManualStep"]}'
 ```

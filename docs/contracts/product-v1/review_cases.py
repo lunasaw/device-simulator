@@ -43,7 +43,8 @@ p2, p3, p4 = [ref("PEER", code) for code in ("P2", "P3", "P4")]
 onvif_pair = dict(protocol="ONVIF", initiator=p3, responder=ex.DEVICE, channelId="C1")
 onvif_lab = dict(ex.LAB, labId="L3", pair=onvif_pair, viewId="V3", sessionIds=[])
 external_lab = dict(ex.LAB, labId="L2", viewId="V2", pair=dict(ex.PAIR, responder=p2),
-                    sessionIds=[], externalView="EXPIRED")
+                    sessionIds=[], externalView="EXPIRED",
+                    externalViewUrl="https://voglander.local/diagnostics")
 request("demo", "onvif", dict(protocol="ONVIF", viewId="V3"))
 request("openLab", "onvif", dict(pair=onvif_pair, viewId="V3"))
 request("query", "onvif", dict(type="DEVICE_INFO"))
@@ -53,8 +54,16 @@ request("createPeer", "direct", dict(name="测试目标", source="EXTERNAL", rol
 request("createPeer", "lower", dict(name="模拟下级", source="LOCAL", role="GB_LOWER",
         gbId="34020000002000000004", uppers=[dict(peerId="P1", grants=[dict(channelId="LC1")])],
         sharedSources=[dict(channelId="LC1", deviceId="D7", sourceChannelId="C1")]))
+request("importScene", "preserve", dict(fileId="sceneFile", name="保留原值导入", identity="PRESERVE"))
 case("labView", "onvif", onvif_lab)
 case("labView", "platformExpired", external_lab)
+case("labExternalView", "localRejected",
+     ex.failure(422, "labExternalView", "ROLE_MISMATCH", "本地对端不使用外部诊断视图"), 422)
+case("operation", "externalView", ex.operation("labExternalView", targets=[ref("LAB", "L2")], labId="L2",
+     viewId="V2", results=[outcome(ref("LAB", "L2"))]))
+case("endpoints", "platform", ex.page(dict(targetRef="voglander", alias="Voglander 平台", role="GB_UPPER",
+     address="127.0.0.1:5060", credentialReady=True, credentialRefs=["gb-upper-ext"],
+     diagnosticViewUrl="https://voglander.local/diagnostics", embedSupport="SUPPORTED")))
 case("labs", "pairing", ex.page(ex.LAB, external_lab, onvif_lab))
 case("relations", "pairing", ex.page(ex.READS["relations"]["items"][0],
      dict(relationId="rel2", pair=external_lab["pair"], source="EXTERNAL", state="FAILED",
@@ -71,6 +80,9 @@ for key, code, phase, message in [
         ("unsupported", "UNSUPPORTED", "PROFILE", "无适用 Profile")]:
     case("operation", key, ex.operation("query", "FAILED", "NONE", [ref("PEER", "EX1")],
          stages=[ex.stage(phase, "FAILED")], issue=ex.issue(code, message, phase)))
+case("operation", "peerRejected", ex.operation("registration", "FAILED", "NONE",
+     [ref("BINDING", "B2", deviceId="D7")],
+     issue=ex.issue("PEER_REJECTED", "外部上级拒绝本次注册请求", "REGISTER")))
 case("queryResult", "onvif", dict(operationId="op-info", type="DEVICE_INFO", complete=True, total=1,
      entries=[dict(target=ex.DEVICE, name=ex.CONFIG["name"],
                    fields=[dict(key="SerialNumber", value=ex.IDENTITY["serial"])])]))
@@ -90,6 +102,9 @@ request("createDevice", "nvr", dict(templateId="nvr-4", channelCount=3,
         overrides=dict(protocols=["ONVIF"], uppers=[], profiles=["S"], channels=channels)))
 request("createDevice", "off", dict(templateId="ptz", startNow=False))
 request("createDevice", "customPort", dict(templateId="ptz", overrides=dict(network=dict(ex.NET, sipPort=5064))))
+request("createDevice", "partialIdentity", dict(templateId="ptz",
+        overrides=dict(identity=dict(gbId="34020000001320000099"))))
+request("configureDevice", "partialMedia", dict(patch=dict(media=dict(mode="SIGNAL_ONLY")), apply="NOW"))
 request("registration", "unregister", dict(action="UNREGISTER"))
 request("registration", "retryB", dict(action="REGISTER", labId="L2"))
 request("applyDevice", "pending", dict(action="APPLY", revision=8))
@@ -165,6 +180,7 @@ soap = [
           {"action": "GetDeviceInformation"}, **soap_context),
     event("SOAP2", 83, 50, ex.DEVICE, p3, "SOAP", "GetDeviceInformationResponse", "device-information.xml",
           {"SerialNumber": ex.IDENTITY["serial"]}, relatedId="SOAP1", **soap_context)]
+case("timeline", "initial", dict(items=[], earliestSeq=0, lastSeq=0, nextAfter=0, history="COMPLETE"))
 case("timeline", "timeout", dict(ex.READS["timeline"], items=sip))
 case("timeline", "onvif", dict(ex.READS["timeline"], items=soap, lastSeq=83, nextAfter=83))
 case("evidence", "onvif", soap[-1])
@@ -205,9 +221,10 @@ case("operation", "preview", ex.operation("openPreview", previewId="V7", results
 case("operation", "capture", ex.operation("startCapture", targets=[ref("LAB", "L1")], labId="L1", captureId="K1",
                                          finishedAt=ex.BEGIN, viewId="V1",
                                          results=[outcome(ref("CAPTURE", "K1"))]))
-case("operation", "alarm", ex.operation("alarm", alarmId="A1", labId="L1", results=[outcome(ref("ALARM", "A1"))]))
+case("operation", "alarm", ex.operation("alarm", alarmId="A1", labId="L1",
+                                        results=[outcome(ref("ALARM", "A1", deviceId="D7", channelId="C1"))]))
 case("operation", "fault", ex.operation("injectFault", faultId="F9", targets=[ex.DEVICE],
-                                       results=[outcome(ref("FAULT", "F9"))]))
+                                       results=[outcome(ref("FAULT", "F9", deviceId="D7"))]))
 case("operation", "subscription", ex.operation("subscribe", labId="L1", subscriptionId="U1",
                                               results=[outcome(ref("SUBSCRIPTION", "U1"))]))
 case("operation", "staged", ex.operation("stageFile", targets=[dict(kind="FILE", id="trackFile")], fileId="trackFile",
@@ -265,9 +282,9 @@ case("startPressure", "wrongRole", ex.failure(422, "startPressure", "ROLE_MISMAT
 case("metrics", "invite", ex.page(dict(ex.METRIC, requestedConcurrency=2, requestConcurrency=2,
      receiverObservation="OBSERVED", receiverSamples=2, firstPackets=1, firstFrames=1,
      counts=dict(ex.COUNTS, passed=1, failed=1), successRate=0.5)))
-case("metrics", "passive", ex.page(dict(ex.METRIC, requests=1, accepted=1, requestConcurrency=1,
-     receiverObservation="UNAVAILABLE", concurrency=0,
-     counts=dict(ex.COUNTS, passed=0, executed=1, notStarted=1, unconfirmed=1), successRate=0)))
+case("metrics", "passive", ex.page(dict({k: v for k, v in ex.METRIC.items() if k != "successRate"},
+     requests=1, accepted=1, requestConcurrency=1, receiverObservation="UNAVAILABLE", concurrency=0,
+     counts=dict(ex.COUNTS, passed=0, executed=1, notStarted=1, unconfirmed=1))))
 case("taskItems", "temporary", ex.page(*[
     dict(itemId=f"i{i}", ordinal=i, target=ref("DEVICE", f"temp{i}", taskId="J1"),
          allocation=a, state="PASSED", device=dict(ex.STATUS, deviceId=f"temp{i}", name=a["identity"]["serial"],
@@ -382,13 +399,13 @@ case("operation", "pending", ex.operation("configureDevice", effect="PENDING", t
 case("operation", "attempt", {k: v for k, v in ex.operation("registration", state="RUNNING", effect="NONE",
      targets=[ref("BINDING", "B1", deviceId="D7")], stages=[ex.stage("REGISTER", "WAITING")]).items()
      if k != "finishedAt"})
-case("play", "oldRun", ex.failure(403, "play", "INSTANCE_MISMATCH", "原进程已退出，请重新选择实例"), 403)
+case("play", "oldRun", dict(ex.failure(403, "play", "INSTANCE_MISMATCH", "原进程已退出，请重新选择实例"), runId="run2"), 403)
 case("registration", "onvif", ex.failure(422, "registration", "ROLE_MISMATCH", "ONVIF 设备没有国标注册动作"), 422)
 case("faults", "lost", ex.page(dict(ex.FAULT, faultId="F10", target=REQUESTS["injectFault"]["loss"]["target"],
      rule=REQUESTS["injectFault"]["loss"]["rule"], affected=[ref("SESSION", "M1")], remainingMs=0,
      state="RECOVERED", recoveredAt=ex.T1)))
 case("operation", "loss", ex.operation("injectFault", targets=[ref("SESSION", "M1")], faultId="F10",
-     results=[outcome(ref("FAULT", "F10"))]))
+     results=[outcome(ref("FAULT", "F10", deviceId="D7"))]))
 
 
 # AC-32, 67 and 73–76. A single 16-channel NVR with mixed sources in two scopes.

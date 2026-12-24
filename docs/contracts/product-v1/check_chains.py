@@ -45,8 +45,15 @@ def check_chains(spec, cases):
         expect(name + "/inventory", instance["contractVersion"] == spec["info"]["version"] and
                sorted(instance["supportedActions"]) == sorted(ops))
     expect("stale process", body("instance.restarted")["runId"] != body("instance.ok")["runId"] and
+           body("play.oldRun")["runId"] == body("instance.restarted")["runId"] and
            body("play.oldRun")["error"]["code"] == "INSTANCE_MISMATCH" and
            body("operation.interrupted")["effect"] == "UNKNOWN")
+    expect("external diagnostic url", body("labView.platformExpired")["externalViewUrl"] ==
+           items("endpoints.platform")[0]["diagnosticViewUrl"] and
+           items("endpoints.platform")[0]["embedSupport"] == "SUPPORTED")
+    expect("empty timeline", body("timeline.initial")["earliestSeq"] == body("timeline.initial")["lastSeq"] == 0 and
+           body("timeline.initial")["items"] == [])
+    expect("created deviceId", body("operation.created")["deviceId"] == "D7")
     for n in (0, 1, 2, 8, 9):
         page = body("workspace." + (f"size{n}" if n != 1 else "ok"))
         expect(f"workspace/{n}", page["configured"] == page["scene"]["deviceCount"] ==
@@ -228,7 +235,7 @@ def check_chains(spec, cases):
            body("startPressure.collision")["issues"][0]["changes"][0]["owner"]["sceneId"] != "S1")
     expect("observations", items("metrics.invite")[0]["firstFrames"] <= items("metrics.invite")[0]["firstPackets"]
            <= items("metrics.invite")[0]["receiverSamples"] and
-           not {"firstPackets", "firstFrames", "requestedConcurrency"}.intersection(items("metrics.passive")[0]))
+           not {"firstPackets", "firstFrames", "requestedConcurrency", "successRate"}.intersection(items("metrics.passive")[0]))
 
     for key in ("batch", "cleanupRetry"):
         op, task = body("operation." + key), body("task." + key)
@@ -283,8 +290,8 @@ def check_chains(spec, cases):
             if "latest" in value and c != value["latest"]["counts"]:
                 return False
             if "successRate" in value:
-                finished = c["executed"] - c["inProgress"]
-                if not finished or abs(value["successRate"] - c["passed"] / finished) > 1e-9:
+                confirmed = c["passed"] + c["failed"]
+                if not confirmed or abs(value["successRate"] - c["passed"] / confirmed) > 1e-9:
                     return False
         return all(balanced(v) for v in value.values())
 

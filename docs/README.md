@@ -2,7 +2,7 @@
 
 **产品规划**　[Device Simulator 产品需求文档 v1.0](product/device-simulator-prd.md) 定义独立模拟器、协议实验室、Agent 操作与首期验收范围。以下运行说明和验收记录描述各自对应的版本。
 
-**首期契约评审**　[控制面 2.0.0-rc.2](contracts/product-v1/README.md) · [PR #19 复核](contracts/product-v1/audit.md) · [三端操作](contracts/product-v1/operations.md) · [协议与媒体](contracts/product-v1/protocols.md) · [逐项验收](contracts/product-v1/traceability.md)。新路径 `/sim/v2` 为待评审定义，现行接口与历史验收范围保持不变。
+**首期契约评审**　[控制面 2.0.0-rc.3](contracts/product-v1/README.md) · [审核与修订](contracts/product-v1/audit.md) · [三端操作](contracts/product-v1/operations.md) · [协议与媒体](contracts/product-v1/protocols.md) · [逐项验收](contracts/product-v1/traceability.md)。新路径 `/sim/v2` 为待评审定义，现行接口与历史验收范围保持不变。
 
 当前进度见 [Apifox DS-029.3 契约与两轮 Mock 报告](acceptance/contracts/ds-029.3/README.md)、[204 条设备能力全量 Mock 验收](acceptance/full-204.md)和[发布版 SDK 配置](roadmap/extended-build.md)。下方原始设计、默认构建和历史验收结果保留作对照。
 

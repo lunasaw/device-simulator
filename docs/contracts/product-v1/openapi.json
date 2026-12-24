@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Device Simulator",
-    "version": "2.0.0-rc.2",
+    "version": "2.0.0-rc.3",
     "description": "Device Simulator 产品 v1.0 控制面评审稿。既有 /sim/v1 保持。默认仅本机，无产品账号。所有已受理操作跨客户端回读，协议与平台证据分别确认。示例均为合成数据。"
   },
   "servers": [
@@ -99,7 +99,7 @@
                       "instanceId": "demo",
                       "runId": "run1",
                       "version": "candidate",
-                      "contractVersion": "2.0.0-rc.2",
+                      "contractVersion": "2.0.0-rc.3",
                       "startedAt": "2026-12-23T09:00:00Z",
                       "defaultSceneId": "S1",
                       "supportedActions": [
@@ -171,6 +171,7 @@
                         "deletePeer",
                         "registrations",
                         "endpoints",
+                        "credentials",
                         "discover",
                         "relations",
                         "labs",
@@ -178,6 +179,7 @@
                         "openLab",
                         "quickPair",
                         "closeLab",
+                        "labExternalView",
                         "query",
                         "queryResult",
                         "remotePtz",
@@ -249,7 +251,7 @@
                       "instanceId": "demo",
                       "runId": "run2",
                       "version": "candidate",
-                      "contractVersion": "2.0.0-rc.2",
+                      "contractVersion": "2.0.0-rc.3",
                       "startedAt": "2026-12-23T10:05:00Z",
                       "defaultSceneId": "S1",
                       "supportedActions": [
@@ -321,6 +323,7 @@
                         "deletePeer",
                         "registrations",
                         "endpoints",
+                        "credentials",
                         "discover",
                         "relations",
                         "labs",
@@ -328,6 +331,7 @@
                         "openLab",
                         "quickPair",
                         "closeLab",
+                        "labExternalView",
                         "query",
                         "queryResult",
                         "remotePtz",
@@ -402,7 +406,31 @@
             "$ref": "#/components/responses/DS2Error400"
           },
           "403": {
-            "$ref": "#/components/responses/DS2Error403"
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.instance.originDenied": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-instance",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "ORIGIN_DENIED",
+                        "message": "仅允许本机同源控制请求",
+                        "phase": "VALIDATE",
+                        "retryable": false,
+                        "next": "重新读取对象、修正输入或检查支持范围"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/DS2Error404"
@@ -792,8 +820,8 @@
                 "PORT",
                 "FILE",
                 "OPERATION",
+                "CREDENTIAL",
                 "DEVICE",
-                "BINDING",
                 "PEER",
                 "GROUP",
                 "RULE",
@@ -801,12 +829,13 @@
                 "PREVIEW",
                 "SESSION",
                 "SUBSCRIPTION",
-                "FAULT",
-                "ALARM",
                 "CAPTURE",
                 "TASK",
                 "REPORT",
-                "CHANNEL"
+                "CHANNEL",
+                "BINDING",
+                "FAULT",
+                "ALARM"
               ]
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -819,6 +848,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 96,
+              "pattern": ".*\\S.*",
               "example": "南门球机"
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -1318,7 +1348,7 @@
         "tags": [
           "工作台 · 实例与能力"
         ],
-        "description": "200 只保证读到记录。按 state、effect、阶段与清理项判定业务结果。\n\nCLI `sim v2 operation`。关联场景 AC-01, AC-02, AC-06, AC-10, AC-14, AC-17, AC-26, AC-27, AC-30, AC-34, AC-47, AC-54, AC-55, AC-57, AC-79, AC-80, AC-84。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "200 只保证读到记录。按 state、effect、阶段与清理项判定业务结果。\n\nCLI `sim v2 operation`。关联场景 AC-01, AC-02, AC-06, AC-10, AC-14, AC-15, AC-17, AC-26, AC-27, AC-30, AC-34, AC-47, AC-54, AC-55, AC-57, AC-79, AC-80, AC-84。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "operationId",
@@ -1361,6 +1391,7 @@
           "AC-06",
           "AC-10",
           "AC-14",
+          "AC-15",
           "AC-17",
           "AC-26",
           "AC-27",
@@ -1628,7 +1659,8 @@
                           "state": "SUCCEEDED",
                           "effect": "APPLIED"
                         }
-                      ]
+                      ],
+                      "deviceId": "D7"
                     }
                   },
                   "ds.v2.operation.pressure": {
@@ -1740,6 +1772,39 @@
                       "labId": "L1"
                     }
                   },
+                  "ds.v2.operation.externalView": {
+                    "value": {
+                      "runId": "run1",
+                      "operationId": "op-labExternalView",
+                      "requestId": "req-labExternalView",
+                      "action": "labExternalView",
+                      "state": "SUCCEEDED",
+                      "acceptedAt": "2026-12-23T10:00:00Z",
+                      "effect": "APPLIED",
+                      "targets": [
+                        {
+                          "kind": "LAB",
+                          "id": "L2",
+                          "sceneId": "S1"
+                        }
+                      ],
+                      "finishedAt": "2026-12-23T10:00:05Z",
+                      "stages": [],
+                      "results": [
+                        {
+                          "target": {
+                            "kind": "LAB",
+                            "id": "L2",
+                            "sceneId": "S1"
+                          },
+                          "state": "SUCCEEDED",
+                          "effect": "APPLIED"
+                        }
+                      ],
+                      "labId": "L2",
+                      "viewId": "V2"
+                    }
+                  },
                   "ds.v2.operation.unreachable": {
                     "value": {
                       "runId": "run1",
@@ -1834,6 +1899,35 @@
                         "code": "UNSUPPORTED",
                         "message": "无适用 Profile",
                         "phase": "PROFILE",
+                        "retryable": false,
+                        "next": "核对对象与输入"
+                      }
+                    }
+                  },
+                  "ds.v2.operation.peerRejected": {
+                    "value": {
+                      "runId": "run1",
+                      "operationId": "op-registration",
+                      "requestId": "req-registration",
+                      "action": "registration",
+                      "state": "FAILED",
+                      "acceptedAt": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "targets": [
+                        {
+                          "kind": "BINDING",
+                          "id": "B2",
+                          "sceneId": "S1",
+                          "deviceId": "D7"
+                        }
+                      ],
+                      "finishedAt": "2026-12-23T10:00:05Z",
+                      "stages": [],
+                      "results": [],
+                      "issue": {
+                        "code": "PEER_REJECTED",
+                        "message": "外部上级拒绝本次注册请求",
+                        "phase": "REGISTER",
                         "retryable": false,
                         "next": "核对对象与输入"
                       }
@@ -2053,7 +2147,9 @@
                           "target": {
                             "kind": "ALARM",
                             "id": "A1",
-                            "sceneId": "S1"
+                            "sceneId": "S1",
+                            "deviceId": "D7",
+                            "channelId": "C1"
                           },
                           "state": "SUCCEEDED",
                           "effect": "APPLIED"
@@ -2086,7 +2182,8 @@
                           "target": {
                             "kind": "FAULT",
                             "id": "F9",
-                            "sceneId": "S1"
+                            "sceneId": "S1",
+                            "deviceId": "D7"
                           },
                           "state": "SUCCEEDED",
                           "effect": "APPLIED"
@@ -2536,7 +2633,8 @@
                           "target": {
                             "kind": "FAULT",
                             "id": "F10",
-                            "sceneId": "S1"
+                            "sceneId": "S1",
+                            "deviceId": "D7"
                           },
                           "state": "SUCCEEDED",
                           "effect": "APPLIED"
@@ -2832,7 +2930,8 @@
                           "state": "SUCCEEDED",
                           "effect": "APPLIED"
                         }
-                      ]
+                      ],
+                      "deviceId": "D7"
                     }
                   },
                   "ds.v2.byRequest.pressure": {
@@ -3912,6 +4011,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 96,
+              "pattern": ".*\\S.*",
               "example": "南门球机"
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -4482,7 +4582,7 @@
         "tags": [
           "场景管理 · 导入与复制"
         ],
-        "description": "按文件格式检查引用、身份、端口和凭据。原子导入为停止的新场景。\n\nCLI `sim v2 importScene`。关联场景 EXT-02。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 scene。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "按文件格式检查引用、身份、端口和凭据。支持重分配或保留原值，原子导入为停止的新场景。\n\nCLI `sim v2 importScene`。关联场景 EXT-02。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 scene。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "X-DS-Run",
@@ -4561,9 +4661,17 @@
               },
               "example": {
                 "fileId": "sceneFile",
-                "name": "导入联调"
+                "name": "导入联调",
+                "identity": "REALLOCATE"
               }
             }
+          }
+        },
+        "x-ds-request-examples": {
+          "preserve": {
+            "fileId": "sceneFile",
+            "name": "保留原值导入",
+            "identity": "PRESERVE"
           }
         },
         "responses": {
@@ -6385,6 +6493,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 96,
+              "pattern": ".*\\S.*",
               "example": "南门球机"
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -6782,6 +6891,14 @@
                 "soapPort": 9090
               }
             }
+          },
+          "partialIdentity": {
+            "templateId": "ptz",
+            "overrides": {
+              "identity": {
+                "gbId": "34020000001320000099"
+              }
+            }
           }
         },
         "responses": {
@@ -6853,7 +6970,32 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/DS2Error400"
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.createDevice.invalid": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-createDevice",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "INVALID_INPUT",
+                        "message": "设备名称不可为空白",
+                        "phase": "VALIDATE",
+                        "retryable": false,
+                        "next": "重新读取对象、修正输入或检查支持范围",
+                        "field": "/overrides/name"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/DS2Error403"
@@ -11600,7 +11742,31 @@
             "$ref": "#/components/responses/DS2Error403"
           },
           "404": {
-            "$ref": "#/components/responses/DS2Error404"
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.device.notFound": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-device",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "NOT_FOUND",
+                        "message": "指定设备不存在或不属于该场景",
+                        "phase": "VALIDATE",
+                        "retryable": false,
+                        "next": "重新读取对象、修正输入或检查支持范围"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "405": {
             "$ref": "#/components/responses/DS2Error405"
@@ -12017,6 +12183,14 @@
           }
         },
         "x-ds-request-examples": {
+          "partialMedia": {
+            "patch": {
+              "media": {
+                "mode": "SIGNAL_ONLY"
+              }
+            },
+            "apply": "NOW"
+          },
           "grants": {
             "patch": {
               "uppers": [
@@ -12674,7 +12848,37 @@
             "$ref": "#/components/responses/DS2Error405"
           },
           "409": {
-            "$ref": "#/components/responses/DS2Error409"
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.power.faultActive": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-power",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "BUSY",
+                        "message": "设备存在生效中的断电故障，请先恢复故障",
+                        "phase": "VALIDATE",
+                        "retryable": false,
+                        "next": "调用 recoverFault 恢复断电故障后再开机",
+                        "target": {
+                          "kind": "FAULT",
+                          "id": "F9",
+                          "deviceId": "D7",
+                          "sceneId": "S1"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "410": {
             "$ref": "#/components/responses/DS2Error410"
@@ -15161,7 +15365,7 @@
                           "type": "MOTION",
                           "state": "ACTIVE",
                           "changedAt": "2026-12-23T10:00:00Z",
-                          "notifications": []
+                          "deliveries": []
                         }
                       ],
                       "total": 1,
@@ -15184,7 +15388,6 @@
                           "type": "MOTION",
                           "state": "CLEARED",
                           "changedAt": "2026-12-23T10:00:05Z",
-                          "notifications": [],
                           "deliveries": [
                             {
                               "target": {
@@ -15228,7 +15431,7 @@
                           "type": "MOTION",
                           "state": "ACTIVE",
                           "changedAt": "2026-12-23T10:00:00Z",
-                          "notifications": []
+                          "deliveries": []
                         }
                       ],
                       "total": 1,
@@ -15244,7 +15447,7 @@
                           "type": "MOTION",
                           "state": "ACTIVE",
                           "changedAt": "2026-12-23T10:00:00Z",
-                          "notifications": []
+                          "deliveries": []
                         }
                       ],
                       "total": 1,
@@ -16711,7 +16914,7 @@
         "tags": [
           "模拟设备 · 通道与物理状态"
         ],
-        "description": "路径相对当前实例，按同源和实例约束访问。接收端无证据时不给画面。\n\nCLI `sim v2 preview`。关联场景 AC-07, AC-33, AC-34, AC-44, AC-71, AC-72, AC-75。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "路径相对当前实例，按同源、viewId 与实例约束访问。接收端无证据时不给画面。\n\nCLI `sim v2 preview`。关联场景 AC-07, AC-33, AC-34, AC-44, AC-71, AC-72, AC-75。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "sceneId",
@@ -16740,6 +16943,20 @@
             },
             "description": "精确定位，必须属于路径中的父对象或实例。",
             "example": "V7"
+          },
+          {
+            "name": "viewId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "独占预览租约所属视图标识，与租约归属不符时拒绝。",
+            "example": "V1"
           },
           {
             "name": "X-DS-Run",
@@ -16874,7 +17091,7 @@
         "tags": [
           "模拟设备 · 通道与物理状态"
         ],
-        "description": "只读当前视图的有效租约。视频返回分片 MP4，单独试听返回 WAV。失效后须重新开预览。\n\nCLI `sim v2 previewContent`。关联场景 AC-07, AC-11, AC-34, AC-85。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "校验 viewId 归属与租期。视频返回分片 MP4，音频返回分片 MP4 或 WAV。失效后须重新开预览。\n\nCLI `sim v2 previewContent`。关联场景 AC-07, AC-11, AC-34, AC-85。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "sceneId",
@@ -16903,6 +17120,20 @@
             },
             "description": "精确定位，必须属于路径中的父对象或实例。",
             "example": "V7"
+          },
+          {
+            "name": "viewId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "独占预览租约所属视图标识，与租约归属不符时拒绝。",
+            "example": "V1"
           },
           {
             "name": "X-DS-Run",
@@ -16934,9 +17165,27 @@
         "x-ds-readback": [],
         "responses": {
           "200": {
-            "description": "按来源返回视频或音频流",
+            "description": "按来源返回视频分片 MP4（fMP4）或音频流（fMP4 / WAV）",
+            "headers": {
+              "X-DS-Media-Codec": {
+                "required": false,
+                "description": "可选 RFC 6381 编解码字符串（供浏览器 MSE SourceBuffer 初始化）",
+                "schema": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "example": "avc1.42E01E"
+                }
+              }
+            },
             "content": {
               "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mp4": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -16954,7 +17203,31 @@
             "$ref": "#/components/responses/DS2Error400"
           },
           "403": {
-            "$ref": "#/components/responses/DS2Error403"
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.previewContent.wrongView": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-previewContent",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "TARGET_DENIED",
+                        "message": "viewId 与该独占预览租约不匹配",
+                        "phase": "VALIDATE",
+                        "retryable": false,
+                        "next": "重新读取对象、修正输入或检查支持范围"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/DS2Error404"
@@ -17194,6 +17467,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 96,
+              "pattern": ".*\\S.*",
               "example": "南门球机"
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -18267,7 +18541,7 @@
         "tags": [
           "模拟设备 · 全局模板"
         ],
-        "description": "设备模板替换可配置默认值，轨迹替换轨迹，故障追加规则。保留身份及独立引用。\n\nCLI `sim v2 applyTemplate`。关联场景 AC-69, AC-87。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 device。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "设备模板替换可配置默认值，轨迹替换轨迹，故障追加持久规则（禁止 SESSION）。保留身份及独立引用。\n\nCLI `sim v2 applyTemplate`。关联场景 AC-69, AC-87。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 device。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "sceneId",
@@ -18847,6 +19121,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 96,
+              "pattern": ".*\\S.*",
               "example": "南门球机"
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -20725,7 +21000,7 @@
         "tags": [
           "测试端 · 上下级与客户端"
         ],
-        "description": "只返回可选别名和脱敏地址，无凭据值。发现不等于鉴权。\n\nCLI `sim v2 endpoints`。关联场景 AC-14。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "只返回可选别名、脱敏地址与同窗能力声明，无凭据值。发现不等于鉴权。\n\nCLI `sim v2 endpoints`。关联场景 AC-14, AC-15, AC-42。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "role",
@@ -20829,7 +21104,9 @@
         ],
         "x-apifox-status": "developing",
         "x-ds-acceptance": [
-          "AC-14"
+          "AC-14",
+          "AC-15",
+          "AC-42"
         ],
         "x-ds-readback": [],
         "responses": {
@@ -20858,6 +21135,192 @@
                     }
                   },
                   "ds.v2.endpoints.empty": {
+                    "value": {
+                      "items": [],
+                      "total": 0,
+                      "asOf": "2026-12-23T10:00:05Z"
+                    }
+                  },
+                  "ds.v2.endpoints.platform": {
+                    "value": {
+                      "items": [
+                        {
+                          "targetRef": "voglander",
+                          "alias": "Voglander 平台",
+                          "role": "GB_UPPER",
+                          "address": "127.0.0.1:5060",
+                          "credentialReady": true,
+                          "credentialRefs": [
+                            "gb-upper-ext"
+                          ],
+                          "diagnosticViewUrl": "https://voglander.local/diagnostics",
+                          "embedSupport": "SUPPORTED"
+                        }
+                      ],
+                      "total": 1,
+                      "asOf": "2026-12-23T10:00:05Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/DS2Error400"
+          },
+          "403": {
+            "$ref": "#/components/responses/DS2Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/DS2Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/DS2Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/DS2Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/DS2Error410"
+          },
+          "422": {
+            "$ref": "#/components/responses/DS2Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/DS2Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/DS2Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/DS2Error503"
+          }
+        }
+      }
+    },
+    "/sim/v2/credentials": {
+      "get": {
+        "operationId": "credentials",
+        "summary": "查看部署级凭据别名",
+        "tags": [
+          "测试端 · 上下级与客户端"
+        ],
+        "description": "只读返回部署配置中已登记的凭据别名及就绪状态，严禁返回口令或密钥值。\n\nCLI `sim v2 credentials`。关联场景 AC-14, AC-30。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "parameters": [
+          {
+            "name": "protocol",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GB28181",
+                "ONVIF",
+                "ANY"
+              ]
+            },
+            "description": "限定查询范围。多个条件取交集。"
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "LOCAL",
+                "EXTERNAL",
+                "ANY"
+              ]
+            },
+            "description": "限定查询范围。多个条件取交集。"
+          },
+          {
+            "name": "ready",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "限定查询范围。多个条件取交集。"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "上一页 nextCursor，改变条件后清空。"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 50,
+              "maximum": 200
+            },
+            "description": "最多返回项数。"
+          },
+          {
+            "name": "X-DS-Run",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "instance 返回的 runId，防止跨进程误写。",
+            "example": "run1"
+          }
+        ],
+        "security": [
+          {
+            "DS2Local": []
+          }
+        ],
+        "x-apifox-status": "developing",
+        "x-ds-acceptance": [
+          "AC-14",
+          "AC-30"
+        ],
+        "x-ds-readback": [],
+        "responses": {
+          "200": {
+            "description": "读取成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2CredentialsPage"
+                },
+                "examples": {
+                  "ds.v2.credentials.ok": {
+                    "value": {
+                      "items": [
+                        {
+                          "credentialRef": "gb-upper-a",
+                          "alias": "本地测试上级凭据",
+                          "protocol": "GB28181",
+                          "scope": "LOCAL",
+                          "ready": true,
+                          "updatedAt": "2026-12-23T10:00:00Z"
+                        }
+                      ],
+                      "total": 1,
+                      "asOf": "2026-12-23T10:00:05Z"
+                    }
+                  },
+                  "ds.v2.credentials.empty": {
                     "value": {
                       "items": [],
                       "total": 0,
@@ -21465,7 +21928,7 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
               "example": "D7"
             },
-            "description": "限定查询范围。多个条件取交集。"
+            "description": "独占预览租约所属视图标识，与租约归属不符时拒绝。"
           },
           {
             "name": "relationId",
@@ -21659,7 +22122,8 @@
                           "sessionIds": [],
                           "activeFaultIds": [],
                           "captureIds": [],
-                          "externalView": "EXPIRED"
+                          "externalView": "EXPIRED",
+                          "externalViewUrl": "https://voglander.local/diagnostics"
                         },
                         {
                           "labId": "L3",
@@ -22058,7 +22522,8 @@
                       "sessionIds": [],
                       "activeFaultIds": [],
                       "captureIds": [],
-                      "externalView": "EXPIRED"
+                      "externalView": "EXPIRED",
+                      "externalViewUrl": "https://voglander.local/diagnostics"
                     }
                   },
                   "ds.v2.labView.demo": {
@@ -22415,6 +22880,186 @@
           },
           "422": {
             "$ref": "#/components/responses/DS2Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/DS2Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/DS2Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/DS2Error503"
+          }
+        }
+      }
+    },
+    "/sim/v2/scenes/{sceneId}/labs/{labId}/external-view": {
+      "post": {
+        "operationId": "labExternalView",
+        "summary": "上报外部诊断视图可见状态",
+        "tags": [
+          "协议实验室 · 信令与媒体"
+        ],
+        "description": "仅由所属视图同步外部平台面板粗粒度状态，不传递登录态、令牌或平台记录 ID。本地对端拒绝。\n\nCLI `sim v2 labExternalView`。关联场景 AC-15, AC-42。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 labView。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "parameters": [
+          {
+            "name": "sceneId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "精确定位，必须属于路径中的父对象或实例。",
+            "example": "S1"
+          },
+          {
+            "name": "labId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "精确定位，必须属于路径中的父对象或实例。",
+            "example": "L2"
+          },
+          {
+            "name": "X-DS-Run",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "instance 返回的 runId，防止跨进程误写。",
+            "example": "run1"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "example": "D7"
+            },
+            "description": "同次执行重试保留此值。预览不占用执行键。",
+            "example": "req-labExternalView"
+          }
+        ],
+        "security": [
+          {
+            "DS2Local": []
+          }
+        ],
+        "x-apifox-status": "developing",
+        "x-ds-acceptance": [
+          "AC-15",
+          "AC-42"
+        ],
+        "x-ds-readback": [
+          "labView"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DS2LabExternalViewInput"
+              },
+              "example": {
+                "viewId": "V2",
+                "state": "EXPIRED"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "请求已受理，按 operationId 回读",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Receipt"
+                },
+                "examples": {
+                  "ds.v2.labExternalView.ok": {
+                    "value": {
+                      "runId": "run1",
+                      "operationId": "op-labExternalView",
+                      "requestId": "req-labExternalView",
+                      "action": "labExternalView",
+                      "state": "ACCEPTED",
+                      "replayed": false,
+                      "acceptedAt": "2026-12-23T10:00:00Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/DS2Error400"
+          },
+          "403": {
+            "$ref": "#/components/responses/DS2Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/DS2Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/DS2Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/DS2Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/DS2Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/DS2Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/DS2Error415"
+          },
+          "422": {
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.labExternalView.localRejected": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-labExternalView",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "ROLE_MISMATCH",
+                        "message": "本地对端不使用外部诊断视图",
+                        "phase": "VALIDATE",
+                        "retryable": false,
+                        "next": "重新读取对象、修正输入或检查支持范围"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/DS2Error429"
@@ -23483,7 +24128,7 @@
                   },
                   "ds.v2.play.oldRun": {
                     "value": {
-                      "runId": "run1",
+                      "runId": "run2",
                       "requestId": "req-play",
                       "at": "2026-12-23T10:00:00Z",
                       "effect": "NONE",
@@ -25702,7 +26347,7 @@
         "tags": [
           "协议实验室 · 信令与媒体"
         ],
-        "description": "按租约和递增 seq 核对，退订不删除历史。无新的通知不代表已解除报警。\n\nCLI `sim v2 notifications`。关联场景 AC-10, AC-13。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "按租约和递增 seq 核对，退订不删除历史。after 与 cursor 互斥，无新通知不代表已解除报警。\n\nCLI `sim v2 notifications`。关联场景 AC-10, AC-13。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "sceneId",
@@ -25848,7 +26493,7 @@
                             "type": "MOTION",
                             "state": "ACTIVE",
                             "changedAt": "2026-12-23T10:00:00Z",
-                            "notifications": []
+                            "deliveries": []
                           }
                         }
                       ],
@@ -26204,6 +26849,15 @@
                       "history": "EXPIRED",
                       "fromTime": "2026-12-23T09:00:00Z",
                       "toTime": "2026-12-23T10:00:05Z"
+                    }
+                  },
+                  "ds.v2.timeline.initial": {
+                    "value": {
+                      "items": [],
+                      "earliestSeq": 0,
+                      "lastSeq": 0,
+                      "nextAfter": 0,
+                      "history": "COMPLETE"
                     }
                   },
                   "ds.v2.timeline.timeout": {
@@ -26838,7 +27492,7 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
               "example": "D7"
             },
-            "description": "限定查询范围。多个条件取交集。"
+            "description": "独占预览租约所属视图标识，与租约归属不符时拒绝。"
           },
           {
             "name": "state",
@@ -31011,7 +31665,31 @@
             "$ref": "#/components/responses/DS2Error428"
           },
           "429": {
-            "$ref": "#/components/responses/DS2Error429"
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.startPressure.limitReached": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-startPressure",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "LIMIT_REACHED",
+                        "message": "并发设备数超过当前实例限额",
+                        "phase": "VALIDATE",
+                        "retryable": true,
+                        "next": "回读原请求状态后再重试"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "500": {
             "$ref": "#/components/responses/DS2Error500"
@@ -31329,8 +32007,7 @@
               "enum": [
                 "BATCH",
                 "PRESSURE",
-                "COMPATIBILITY",
-                "EXPORT"
+                "COMPATIBILITY"
               ]
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -33266,7 +33943,6 @@
                           "accepted": 1,
                           "receiverObservation": "UNAVAILABLE",
                           "concurrency": 0,
-                          "successRate": 0,
                           "p50Ms": 8,
                           "p95Ms": 12,
                           "p99Ms": 12,
@@ -33734,7 +34410,7 @@
         "tags": [
           "测试中心 · 本地报告"
         ],
-        "description": "场景已删除时仍可用原场景标识检索。\n\nCLI `sim v2 reports`。关联场景 AC-20, AC-58。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "实例级检索，原场景已删除时仍可用原 sceneId 过滤。\n\nCLI `sim v2 reports`。关联场景 AC-20, AC-58。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "sceneId",
@@ -33780,6 +34456,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 96,
+              "pattern": ".*\\S.*",
               "example": "南门球机"
             },
             "description": "限定查询范围。多个条件取交集。"
@@ -33970,29 +34647,15 @@
         }
       }
     },
-    "/sim/v2/scenes/{sceneId}/reports/{reportId}": {
+    "/sim/v2/reports/{reportId}": {
       "get": {
         "operationId": "report",
         "summary": "查看测试条件与计数",
         "tags": [
           "测试中心 · 本地报告"
         ],
-        "description": "只读本地报告，保留原身份与运行条件。\n\nCLI `sim v2 report`。关联场景 AC-19, AC-20, AC-57, AC-58, AC-60, AC-62。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "只读本地实例级报告，不依赖原场景仍存在，保留原身份与运行条件。\n\nCLI `sim v2 report`。关联场景 AC-19, AC-20, AC-57, AC-58, AC-60, AC-62。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
-          {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
           {
             "name": "reportId",
             "in": "path",
@@ -34462,20 +35125,6 @@
         "description": "只改索引属性，不改历史事实。\n\nCLI `sim v2 markReport`。关联场景 AC-20, EXT-06。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 report。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
-          {
             "name": "reportId",
             "in": "path",
             "required": true,
@@ -34627,7 +35276,7 @@
         }
       }
     },
-    "/sim/v2/scenes/{sceneId}/reports/{reportId}/items": {
+    "/sim/v2/reports/{reportId}/items": {
       "get": {
         "operationId": "findings",
         "summary": "核对专项结果",
@@ -34636,20 +35285,6 @@
         ],
         "description": "实际执行和缺少证据逐项列明。\n\nCLI `sim v2 findings`。关联场景 AC-20, AC-23, AC-60。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
-          {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
           {
             "name": "reportId",
             "in": "path",
@@ -35003,29 +35638,15 @@
         }
       }
     },
-    "/sim/v2/scenes/{sceneId}/reports/{reportId}/evidence": {
+    "/sim/v2/reports/{reportId}/evidence": {
       "get": {
         "operationId": "reportEvidence",
         "summary": "读取留存证据",
         "tags": [
           "测试中心 · 本地报告"
         ],
-        "description": "按报告快照读取脱敏交互，不依赖原实例仍在线。\n\nCLI `sim v2 reportEvidence`。关联场景 AC-20, EXT-06。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "按报告快照读取脱敏交互，不依赖原实例或原场景仍在线。\n\nCLI `sim v2 reportEvidence`。关联场景 AC-20, EXT-06。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
-          {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
           {
             "name": "reportId",
             "in": "path",
@@ -35695,7 +36316,7 @@
         }
       }
     },
-    "/sim/v2/scenes/{sceneId}/reports/{reportId}/exports": {
+    "/sim/v2/reports/{reportId}/exports": {
       "post": {
         "operationId": "exportReport",
         "summary": "导出离线报告",
@@ -35704,20 +36325,6 @@
         ],
         "description": "JSON 使用 DS2ReportDocument。脱敏后生成本地文件，不携带脚本、登录态或媒体。\n\nCLI `sim v2 exportReport`。关联场景 AC-20, AC-64。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 file。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
-          {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
           {
             "name": "reportId",
             "in": "path",
@@ -35850,7 +36457,7 @@
         }
       }
     },
-    "/sim/v2/scenes/{sceneId}/reports/{reportId}/comparison": {
+    "/sim/v2/reports/{reportId}/comparison": {
       "get": {
         "operationId": "compareReports",
         "summary": "比较基准与本轮趋势",
@@ -35859,20 +36466,6 @@
         ],
         "description": "先展示条件差异，再比较同目标和动作。不可比较项单列。\n\nCLI `sim v2 compareReports`。关联场景 AC-20, AC-62。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
-          {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
           {
             "name": "reportId",
             "in": "path",
@@ -36169,29 +36762,15 @@
         }
       }
     },
-    "/sim/v2/scenes/{sceneId}/reports/{reportId}/retests": {
+    "/sim/v2/reports/{reportId}/retests": {
       "post": {
         "operationId": "retest",
         "summary": "复测所选兼容性失败项",
         "tags": [
           "测试中心 · 本地报告"
         ],
-        "description": "重新校验目标和能力，只接受失败专项，新建任务和报告，原记录不变。\n\nCLI `sim v2 retest`。关联场景 AC-20。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 task report。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "重新校验原场景、目标和能力，只接受失败专项，原场景或目标已删除时拒绝；新建任务和报告，原记录不变。\n\nCLI `sim v2 retest`。关联场景 AC-20。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 task report。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
-          {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
           {
             "name": "reportId",
             "in": "path",
@@ -36373,7 +36952,31 @@
             "$ref": "#/components/responses/DS2Error415"
           },
           "422": {
-            "$ref": "#/components/responses/DS2Error422"
+            "description": "业务拒绝或异常，按 error.code、effect 和阶段处理",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DS2Error"
+                },
+                "examples": {
+                  "ds.v2.retest.missingScene": {
+                    "value": {
+                      "runId": "run1",
+                      "requestId": "req-retest",
+                      "at": "2026-12-23T10:00:00Z",
+                      "effect": "NONE",
+                      "error": {
+                        "code": "MISSING_REFERENCE",
+                        "message": "原场景或目标已删除，无法复测历史报告",
+                        "phase": "VALIDATE",
+                        "retryable": false,
+                        "next": "重新读取对象、修正输入或检查支持范围"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "428": {
             "$ref": "#/components/responses/DS2Error428"
@@ -36390,7 +36993,7 @@
         }
       }
     },
-    "/sim/v2/scenes/{sceneId}/reports/{reportId}/delete": {
+    "/sim/v2/reports/{reportId}/delete": {
       "post": {
         "operationId": "deleteReport",
         "summary": "删除本地报告",
@@ -36399,20 +37002,6 @@
         ],
         "description": "仅移除本地快照和独占证据。\n\nCLI `sim v2 deleteReport`。关联场景 EXT-06。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 reports。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\n执行需 X-DS-Confirm=YES。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
-          {
-            "name": "sceneId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 96,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
-              "example": "D7"
-            },
-            "description": "精确定位，必须属于路径中的父对象或实例。",
-            "example": "S1"
-          },
           {
             "name": "reportId",
             "in": "path",
@@ -37251,7 +37840,7 @@
         "tags": [
           "运行中心 · 归属与日志"
         ],
-        "description": "按 seq 递增。实例级记录不伪造场景归属。\n\nCLI `sim v2 logs`。关联场景 EXT-08。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "按 seq 递增。after 与 cursor 互斥，实例级记录不伪造场景归属。\n\nCLI `sim v2 logs`。关联场景 EXT-08。\n\n读取无业务副作用。查询成功不代表被查询的动作已成功。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "sceneId",
@@ -38659,7 +39248,7 @@
         "tags": [
           "系统设置 · 配置与备份"
         ],
-        "description": "核对版本、摘要、全部受影响对象和会话。原子替换，回滚或报告遗留。\n\nCLI `sim v2 restore`。关联场景 AC-86。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 settings scenes runtime。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\n执行需 X-DS-Confirm=YES。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
+        "description": "核对版本、摘要、全部受影响对象和会话，由计划绑定当前实例版本。原子替换，回滚或报告遗留。\n\nCLI `sim v2 restore`。关联场景 AC-86。\n\n202 仅受理。用 operationId 查 operation，丢失响应按原键查 byRequest。再读 settings scenes runtime。重试同键同内容，异参拒绝。4xx 拒绝无变更，5xx 先查 effect。\n\n先用 PREVIEW 取得影响与 planId。确认后原样 EXECUTE，范围变化返回 409 STALE_PLAN。\n\n执行需 X-DS-Confirm=YES。\n\nMock 在 X-Voglander-Scenario 传精确选择值，仅使用 ds.v2. 开头的响应样例名。",
         "parameters": [
           {
             "name": "backupId",
@@ -38702,19 +39291,6 @@
             },
             "description": "同次执行重试保留此值。预览不占用执行键。",
             "example": "req-restore"
-          },
-          {
-            "name": "If-Match",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "^\"[1-9][0-9]*\"$",
-              "example": "\"7\""
-            },
-            "description": "目标已保存版本的强 ETag。预览与执行用同一版本。",
-            "example": "\"7\""
           },
           {
             "name": "X-DS-Mode",
@@ -38842,8 +39418,15 @@
                       "revisions": [
                         {
                           "target": {
-                            "kind": "BACKUP",
-                            "id": "BK1"
+                            "kind": "SETTINGS",
+                            "id": "instance"
+                          },
+                          "revision": 7
+                        },
+                        {
+                          "target": {
+                            "kind": "SCENE",
+                            "id": "S1"
                           },
                           "revision": 7
                         }
@@ -38924,9 +39507,6 @@
           },
           "410": {
             "$ref": "#/components/responses/DS2Error410"
-          },
-          "412": {
-            "$ref": "#/components/responses/DS2Error412"
           },
           "413": {
             "$ref": "#/components/responses/DS2Error413"
@@ -39490,7 +40070,8 @@
                   "SETTINGS",
                   "PORT",
                   "FILE",
-                  "OPERATION"
+                  "OPERATION",
+                  "CREDENTIAL"
                 ]
               },
               "id": {
@@ -39567,7 +40148,6 @@
                 "type": "string",
                 "enum": [
                   "DEVICE",
-                  "BINDING",
                   "PEER",
                   "GROUP",
                   "RULE",
@@ -39575,8 +40155,6 @@
                   "PREVIEW",
                   "SESSION",
                   "SUBSCRIPTION",
-                  "FAULT",
-                  "ALARM",
                   "CAPTURE",
                   "TASK",
                   "REPORT"
@@ -39797,9 +40375,315 @@
               "sceneId",
               "peerId"
             ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "BINDING"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "sceneId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "deviceId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "peerId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "channelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "GB28181",
+                  "ONVIF"
+                ]
+              },
+              "bindingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "sceneId",
+              "deviceId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "BINDING"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "sceneId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "peerId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "channelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "GB28181",
+                  "ONVIF"
+                ]
+              },
+              "bindingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "sceneId",
+              "peerId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "FAULT"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "sceneId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "deviceId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "peerId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "channelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "GB28181",
+                  "ONVIF"
+                ]
+              },
+              "bindingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "sceneId",
+              "deviceId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ALARM"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "sceneId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "deviceId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "channelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "peerId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "GB28181",
+                  "ONVIF"
+                ]
+              },
+              "bindingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "generation": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "sceneId",
+              "deviceId",
+              "channelId"
+            ]
           }
         ],
-        "description": "场景内对象带 sceneId。设备通道附 deviceId，测试端目录通道附所属 peerId。两者均不可省略归属。"
+        "description": "场景内对象带 sceneId。通道与绑定须附所属 deviceId 或 peerId；故障附 deviceId；报警附 deviceId 与 channelId。"
       },
       "DS2Change": {
         "type": "object",
@@ -39814,12 +40698,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "after": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "owner": {
@@ -39887,6 +40773,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "phase": {
@@ -39926,6 +40813,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "target": {
@@ -39935,6 +40823,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "evidenceIds": {
@@ -40105,6 +40994,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 512,
+              "pattern": ".*\\S.*",
               "example": "本地测试"
             },
             "minItems": 0
@@ -40374,12 +41264,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "after": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "resourceIds": {
@@ -40700,12 +41592,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "contractVersion": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "startedAt": {
@@ -40774,14 +41668,14 @@
               "GET",
               "POST",
               "PUT",
-              "PATCH",
-              "DELETE"
+              "PATCH"
             ]
           },
           "path": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "parameters": {
@@ -40790,6 +41684,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 512,
+              "pattern": ".*\\S.*",
               "example": "本地测试"
             },
             "minItems": 0
@@ -40800,6 +41695,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 512,
+              "pattern": ".*\\S.*",
               "example": "本地测试"
             },
             "minItems": 0
@@ -40808,6 +41704,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "support": {
@@ -40826,12 +41723,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "version": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "role": {
@@ -40899,6 +41798,7 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 512,
+                  "pattern": ".*\\S.*",
                   "example": "本地测试"
                 },
                 "required": {
@@ -40908,6 +41808,7 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 512,
+                  "pattern": ".*\\S.*",
                   "example": "本地测试"
                 },
                 "minimum": {
@@ -40924,6 +41825,7 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 512,
+                    "pattern": ".*\\S.*",
                     "example": "本地测试"
                   },
                   "minItems": 0
@@ -40959,12 +41861,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "sceneName": {
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "role": {
@@ -40981,6 +41885,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           }
         },
@@ -41201,12 +42106,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "model": {
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "serial": {
@@ -41226,12 +42133,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "firmware": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "gbId": {
@@ -41696,6 +42605,95 @@
           "schedule"
         ]
       },
+      "DS2PersistentFaultScope": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "DEVICE"
+                ]
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "CHANNEL"
+                ]
+              },
+              "channelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              }
+            },
+            "required": [
+              "scope",
+              "channelId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "PROTOCOL"
+                ]
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "GB28181",
+                  "ONVIF"
+                ]
+              }
+            },
+            "required": [
+              "scope",
+              "protocol"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "BINDING"
+                ]
+              },
+              "bindingId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              }
+            },
+            "required": [
+              "scope",
+              "bindingId"
+            ]
+          }
+        ],
+        "description": "持久故障规则作用域，禁止绑定一次性运行时会话。"
+      },
       "DS2FaultScope": {
         "oneOf": [
           {
@@ -41921,13 +42919,6 @@
             "pattern": "Z$",
             "example": "2026-12-23T10:00:00Z"
           },
-          "notifications": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DS2Result"
-            },
-            "minItems": 0
-          },
           "deliveries": {
             "type": "array",
             "items": {
@@ -42007,7 +42998,7 @@
           "type",
           "state",
           "changedAt",
-          "notifications"
+          "deliveries"
         ]
       },
       "DS2FaultConfig": {
@@ -42274,6 +43265,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "pose": {
@@ -42383,6 +43375,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               }
             },
@@ -42498,6 +43491,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "speed": {
@@ -42643,6 +43637,7 @@
           "timeZone": {
             "type": "string",
             "minLength": 1,
+            "pattern": ".*\\S.*",
             "example": "Asia/Shanghai"
           },
           "offsetMs": {
@@ -42727,6 +43722,20 @@
           "reconnect": {
             "type": "boolean",
             "default": true
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "UDP",
+              "TCP"
+            ]
+          },
+          "realm": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": ".*\\S.*",
+            "example": "3402000000"
           }
         },
         "required": [
@@ -42798,6 +43807,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "enabled": {
@@ -42845,6 +43855,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "kind": {
@@ -42966,6 +43977,152 @@
           "autoStart"
         ]
       },
+      "DS2IdentityOverrides": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "manufacturer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": ".*\\S.*",
+            "example": "南门球机"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": ".*\\S.*",
+            "example": "南门球机"
+          },
+          "serial": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+            "example": "D7"
+          },
+          "mac": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^([0-9A-F]{2}:){5}[0-9A-F]{2}$",
+            "example": "02:00:00:00:00:07"
+          },
+          "hardware": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": ".*\\S.*",
+            "example": "本地测试"
+          },
+          "firmware": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": ".*\\S.*",
+            "example": "本地测试"
+          },
+          "gbId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[0-9]{20}$",
+            "example": "34020000001320000007"
+          },
+          "onvifUuid": {
+            "type": "string",
+            "minLength": 1,
+            "format": "uuid",
+            "example": "00000000-0000-4000-8000-000000000007"
+          }
+        },
+        "minProperties": 1,
+        "description": "新建设备时按需覆盖的固有身份子字段，未传字段沿用模板或由实例分配。"
+      },
+      "DS2MediaPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "ON_DEMAND",
+              "CONTINUOUS",
+              "SIGNAL_ONLY"
+            ]
+          },
+          "main": {
+            "$ref": "#/components/schemas/DS2Encoding"
+          },
+          "sub": {
+            "$ref": "#/components/schemas/DS2Encoding"
+          },
+          "audio": {
+            "type": "string",
+            "enum": [
+              "BUILTIN",
+              "ECHO",
+              "MUTED"
+            ]
+          }
+        },
+        "minProperties": 1,
+        "description": "局部修改媒体配置，未传子字段保留原值。"
+      },
+      "DS2ArchivePatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DS2Window"
+            },
+            "minItems": 0
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DS2Window"
+            },
+            "minItems": 0
+          },
+          "capacityBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "health": {
+            "type": "string",
+            "enum": [
+              "HEALTHY",
+              "FULL",
+              "ERROR"
+            ]
+          }
+        },
+        "minProperties": 1,
+        "description": "局部修改模拟录像配置，未传子字段保留原值。"
+      },
+      "DS2ClockPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "timeZone": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "example": "Asia/Shanghai"
+          },
+          "offsetMs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "minProperties": 1,
+        "description": "局部修改时钟配置，未传子字段保留原值。"
+      },
       "DS2DeviceOverrides": {
         "type": "object",
         "additionalProperties": false,
@@ -42974,6 +44131,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "kind": {
@@ -42984,7 +44142,7 @@
             ]
           },
           "identity": {
-            "$ref": "#/components/schemas/DS2Identity"
+            "$ref": "#/components/schemas/DS2IdentityOverrides"
           },
           "network": {
             "$ref": "#/components/schemas/DS2Network"
@@ -43029,13 +44187,13 @@
             "minItems": 1
           },
           "media": {
-            "$ref": "#/components/schemas/DS2Media"
+            "$ref": "#/components/schemas/DS2MediaPatch"
           },
           "archive": {
-            "$ref": "#/components/schemas/DS2Archive"
+            "$ref": "#/components/schemas/DS2ArchivePatch"
           },
           "clock": {
-            "$ref": "#/components/schemas/DS2Clock"
+            "$ref": "#/components/schemas/DS2ClockPatch"
           },
           "alarmRules": {
             "type": "array",
@@ -43078,7 +44236,7 @@
           }
         },
         "minProperties": 1,
-        "description": "仅用于新建。按顶层字段替换，数组全量提交。"
+        "description": "仅用于新建。按顶层及局部子字段覆盖，数组全量提交。"
       },
       "DS2DevicePatch": {
         "type": "object",
@@ -43089,6 +44247,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "network": {
@@ -43134,13 +44293,13 @@
             "minItems": 1
           },
           "media": {
-            "$ref": "#/components/schemas/DS2Media"
+            "$ref": "#/components/schemas/DS2MediaPatch"
           },
           "archive": {
-            "$ref": "#/components/schemas/DS2Archive"
+            "$ref": "#/components/schemas/DS2ArchivePatch"
           },
           "clock": {
-            "$ref": "#/components/schemas/DS2Clock"
+            "$ref": "#/components/schemas/DS2ClockPatch"
           },
           "alarmRules": {
             "type": "array",
@@ -43182,7 +44341,7 @@
             "example": "D7"
           }
         },
-        "description": "编辑已存在设备时禁止换类型或固有身份。新建覆盖值与既有对象变更分开校验。"
+        "description": "编辑已存在设备时禁止换类型或固有身份。支持局部修改媒体、录像与时钟，数组全量提交。"
       },
       "DS2TemplateChannel": {
         "type": "object",
@@ -43199,6 +44358,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "enabled": {
@@ -43253,6 +44413,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "protocols": {
@@ -43526,6 +44687,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "kind": {
@@ -43797,6 +44959,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "deviceIds": {
@@ -43844,7 +45007,7 @@
           "path": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^/[A-Za-z0-9_/-]+$",
+            "pattern": "^/[A-Za-z0-9_./-]+$",
             "example": "/onvif/device_service"
           }
         },
@@ -43864,6 +45027,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -43930,6 +45094,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -44039,6 +45204,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -44096,6 +45262,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -44139,6 +45306,20 @@
                   "2016",
                   "2022"
                 ]
+              },
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "UDP",
+                  "TCP"
+                ]
+              },
+              "realm": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": ".*\\S.*",
+                "example": "3402000000"
               }
             },
             "required": [
@@ -44156,6 +45337,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -44214,6 +45396,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -44284,6 +45467,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "source": {
@@ -44433,6 +45617,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "role": {
@@ -44449,6 +45634,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "reachable": {
@@ -44514,6 +45700,21 @@
             "maxLength": 96,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
             "example": "D7"
+          },
+          "diagnosticViewUrl": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^https?://\\S+$",
+            "example": "https://voglander.local/diagnostics"
+          },
+          "embedSupport": {
+            "type": "string",
+            "enum": [
+              "SUPPORTED",
+              "UNSUPPORTED",
+              "UNKNOWN"
+            ]
           }
         },
         "required": [
@@ -44522,6 +45723,59 @@
           "role",
           "address",
           "credentialReady"
+        ]
+      },
+      "DS2CredentialRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "credentialRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+            "example": "D7"
+          },
+          "alias": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": ".*\\S.*",
+            "example": "南门球机"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "GB28181",
+              "ONVIF",
+              "ANY"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "LOCAL",
+              "EXTERNAL",
+              "ANY"
+            ]
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
+            "minLength": 1,
+            "format": "date-time",
+            "pattern": "Z$",
+            "example": "2026-12-23T10:00:00Z"
+          }
+        },
+        "required": [
+          "credentialRef",
+          "alias",
+          "protocol",
+          "scope",
+          "ready"
         ]
       },
       "DS2Registration": {
@@ -44754,6 +46008,13 @@
               "UNAVAILABLE",
               "EXPIRED"
             ]
+          },
+          "externalViewUrl": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^https?://\\S+$",
+            "example": "https://voglander.local/diagnostics"
           }
         },
         "required": [
@@ -44779,6 +46040,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "online": {
@@ -44801,6 +46063,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "encoding": {
@@ -44836,12 +46099,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "value": {
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           }
         },
@@ -45489,6 +46754,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "issue": {
@@ -45701,6 +46967,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "fields": {
@@ -45833,7 +47100,7 @@
           },
           "earliestSeq": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 0
           },
           "lastSeq": {
             "type": "integer",
@@ -45871,9 +47138,7 @@
           "earliestSeq",
           "lastSeq",
           "nextAfter",
-          "history",
-          "fromTime",
-          "toTime"
+          "history"
         ]
       },
       "DS2Capture": {
@@ -45963,6 +47228,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "type": {
@@ -46046,6 +47312,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 512,
+              "pattern": ".*\\S.*",
               "example": "本地测试"
             },
             "minItems": 0
@@ -46079,6 +47346,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "missingParameters": {
@@ -46087,6 +47355,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 512,
+              "pattern": ".*\\S.*",
               "example": "本地测试"
             },
             "minItems": 0
@@ -46185,6 +47454,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "revision": {
@@ -46372,6 +47642,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "revision": {
@@ -46411,6 +47682,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "seed": {
@@ -47697,6 +48969,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "revision": {
@@ -47994,8 +49267,7 @@
             "enum": [
               "BATCH",
               "PRESSURE",
-              "COMPATIBILITY",
-              "EXPORT"
+              "COMPATIBILITY"
             ]
           },
           "state": {
@@ -48378,6 +49650,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "type": {
@@ -48724,6 +49997,7 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 96,
+                  "pattern": ".*\\S.*",
                   "example": "南门球机"
                 },
                 "state": {
@@ -48796,6 +50070,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "state": {
@@ -48846,6 +50121,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "target": {
@@ -48916,7 +50192,6 @@
           },
           "contentBase64": {
             "type": "string",
-            "minLength": 1,
             "format": "byte"
           }
         },
@@ -48944,6 +50219,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "createdAt": {
@@ -49003,6 +50279,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -49069,6 +50346,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -49178,6 +50456,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -49235,6 +50514,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -49278,6 +50558,20 @@
                   "2016",
                   "2022"
                 ]
+              },
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "UDP",
+                  "TCP"
+                ]
+              },
+              "realm": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": ".*\\S.*",
+                "example": "3402000000"
               }
             },
             "required": [
@@ -49295,6 +50589,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "source": {
@@ -49362,6 +50657,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "devices": {
@@ -49429,6 +50725,7 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 96,
+                  "pattern": ".*\\S.*",
                   "example": "南门球机"
                 },
                 "deviceIds": {
@@ -49461,6 +50758,7 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 96,
+                  "pattern": ".*\\S.*",
                   "example": "南门球机"
                 },
                 "recipe": {
@@ -49534,6 +50832,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "templateId": {
@@ -49790,6 +51089,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "template": {
@@ -49822,6 +51122,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "autoStart": {
@@ -49848,7 +51149,16 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
+          },
+          "identity": {
+            "type": "string",
+            "enum": [
+              "REALLOCATE",
+              "PRESERVE"
+            ],
+            "default": "REALLOCATE"
           }
         },
         "required": [
@@ -49864,6 +51174,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "identity": {
@@ -49954,6 +51265,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "deviceIds": {
@@ -49981,6 +51293,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "deviceIds": {
@@ -50059,6 +51372,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           }
         },
@@ -50926,6 +52240,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "value": {
@@ -50945,6 +52260,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           }
         },
@@ -50960,6 +52276,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "value": {
@@ -50995,7 +52312,7 @@
             "default": "NOW"
           },
           "faultScope": {
-            "$ref": "#/components/schemas/DS2FaultScope"
+            "$ref": "#/components/schemas/DS2PersistentFaultScope"
           }
         },
         "required": [
@@ -51226,6 +52543,42 @@
           "asOf"
         ]
       },
+      "DS2CredentialsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DS2CredentialRef"
+            },
+            "minItems": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nextCursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+            "example": "D7"
+          },
+          "asOf": {
+            "type": "string",
+            "minLength": 1,
+            "format": "date-time",
+            "pattern": "Z$",
+            "example": "2026-12-23T10:00:00Z"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "asOf"
+        ]
+      },
       "DS2DiscoverInput": {
         "type": "object",
         "additionalProperties": false,
@@ -51401,6 +52754,32 @@
         },
         "required": [
           "viewId"
+        ]
+      },
+      "DS2LabExternalViewInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "viewId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+            "example": "D7"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "UNSELECTED",
+              "AVAILABLE",
+              "UNAVAILABLE",
+              "EXPIRED"
+            ]
+          }
+        },
+        "required": [
+          "viewId",
+          "state"
         ]
       },
       "DS2QueryInput": {
@@ -51881,6 +53260,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
+            "pattern": ".*\\S.*",
             "example": "本地测试"
           },
           "relatedOperationId": {
@@ -52030,6 +53410,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "recipe": {
@@ -52049,6 +53430,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           },
           "recipe": {
@@ -52403,6 +53785,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "labId": {
@@ -52430,6 +53813,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 96,
+                "pattern": ".*\\S.*",
                 "example": "南门球机"
               },
               "taskId": {
@@ -52727,6 +54111,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 96,
+            "pattern": ".*\\S.*",
             "example": "南门球机"
           }
         },
@@ -53268,5 +54653,11 @@
   "x-ds-prd": {
     "commit": "4f0b78b4e90a1f06f36c7878b222872d7bf8890e",
     "sha256": "139d763c2167133958da6cc21f12f5e1a93ad2bc8be9fd2ef106e174090dbe03"
-  }
+  },
+  "x-ds-file-schemas": [
+    "DS2SceneDocument",
+    "DS2ReportDocument",
+    "DS2InventoryRow",
+    "DS2ImportedPeer"
+  ]
 }

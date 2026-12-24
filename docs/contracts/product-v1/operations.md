@@ -27,7 +27,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 核对场景及自启动 | `scene` | `GET /scenes/{sceneId}` | 配置与运行分别读取。停止状态也能编辑。 | — | 直接返回 |
 | 按内置场景模板创建 | `createScene` | `POST /scenes` | 默认空场景。初始停止，大规模模板只写生成和压力参数。 | — | scene |
 | 重命名与设置自启动 | `editScene` | `PUT /scenes/{sceneId}` | 不改变当前运行状态。 | V | scene |
-| 导入本地场景定义 | `importScene` | `POST /scenes/import` | 按文件格式检查引用、身份、端口和凭据。原子导入为停止的新场景。 | P | scene |
+| 导入本地场景定义 | `importScene` | `POST /scenes/import` | 按文件格式检查引用、身份、端口和凭据。支持重分配或保留原值，原子导入为停止的新场景。 | P | scene |
 | 复制或另存场景 | `copyScene` | `POST /scenes/{sceneId}/copies` | 预览旧值、新值及引用重映射。保留原值可带占用警告保存，启动仍须重检。 | VP | scene devices |
 | 启动或停止场景 | `runScene` | `POST /scenes/{sceneId}/lifecycle` | 仅处理该场景，启动前整体检查冲突。返回逐项结果和受影响会话。 | VP | scene devices peers |
 | 删除场景 | `deleteScene` | `POST /scenes/{sceneId}/delete` | 确认关联、任务和会话。先停止并清理，保留独立报告和平台档案。 | VPC | scenes |
@@ -71,8 +71,8 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 检索模拟录像区间 | `segments` | `GET /scenes/{sceneId}/devices/{deviceId}/channels/{channelId}/recordings` | 只返回请求范围与可用窗口的交集，扣除全部缺口。 | — | 直接返回 |
 | 获取本地静态图 | `snapshot` | `GET /scenes/{sceneId}/devices/{deviceId}/channels/{channelId}/snapshot` | 通道在线且素材可用时返回 JPEG，不产生点播。 | — | 直接返回 |
 | 打开独占预览或试听 | `openPreview` | `POST /scenes/{sceneId}/previews` | 本地预览不发协议点播。接收画面只取指定会话的真实解码帧。 | — | preview |
-| 读取预览租期和媒体路径 | `preview` | `GET /scenes/{sceneId}/previews/{previewId}` | 路径相对当前实例，按同源和实例约束访问。接收端无证据时不给画面。 | — | 直接返回 |
-| 读取独占视听流 | `previewContent` | `GET /scenes/{sceneId}/previews/{previewId}/content` | 只读当前视图的有效租约。视频返回分片 MP4，单独试听返回 WAV。失效后须重新开预览。 | — | 直接返回 |
+| 读取预览租期和媒体路径 | `preview` | `GET /scenes/{sceneId}/previews/{previewId}` | 路径相对当前实例，按同源、viewId 与实例约束访问。接收端无证据时不给画面。 | — | 直接返回 |
+| 读取独占视听流 | `previewContent` | `GET /scenes/{sceneId}/previews/{previewId}/content` | 校验 viewId 归属与租期。视频返回分片 MP4，音频返回分片 MP4 或 WAV。失效后须重新开预览。 | — | 直接返回 |
 | 续租或关闭独占预览 | `previewLease` | `POST /scenes/{sceneId}/previews/{previewId}/lease` | 仅租约所属视图可操作，关闭不停止协议会话。 | — | preview |
 
 ## 模拟设备 · 全局模板
@@ -84,7 +84,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 保存自定义模板 | `createTemplate` | `POST /templates` | 模板不得包含具体场景的运行资源或登录态。 | — | template |
 | 复制模板 | `copyTemplate` | `POST /templates/{templateId}/copies` | 可复制内置模板，新模板独立演进。 | V | template |
 | 更新自定义模板 | `editTemplate` | `PUT /templates/{templateId}` | 仅影响后续应用。禁止直接修改内置模板。 | V | template |
-| 重新应用指定版本模板 | `applyTemplate` | `POST /scenes/{sceneId}/devices/{deviceId}/templates` | 设备模板替换可配置默认值，轨迹替换轨迹，故障追加规则。保留身份及独立引用。 | VP | device |
+| 重新应用指定版本模板 | `applyTemplate` | `POST /scenes/{sceneId}/devices/{deviceId}/templates` | 设备模板替换可配置默认值，轨迹替换轨迹，故障追加持久规则（禁止 SESSION）。保留身份及独立引用。 | VP | device |
 | 删除自定义模板 | `deleteTemplate` | `POST /templates/{templateId}/delete` | 既有设备继续使用自己的配置快照。 | VPC | templates |
 
 ## 测试端 · 上下级与客户端
@@ -100,7 +100,8 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 控制模拟下级的注册 | `lowerRegistration` | `POST /scenes/{sceneId}/peers/{peerId}/bindings/{bindingId}/registration` | 限本地下级的指定上级，暂停心跳不改其他绑定。 | — | registrations |
 | 移除本地测试端或目标引用 | `deletePeer` | `POST /scenes/{sceneId}/peers/{peerId}/delete` | 引用未解除时拒绝。外部目标不调用关机或平台删除。 | VPC | peers |
 | 读取注册及心跳证据 | `registrations` | `GET /scenes/{sceneId}/peers/{peerId}/registrations` | 国标上级列已知下级和设备，下级按上级列绑定，未注册的绑定也可在 peer.status.bindings 定位。 | — | 直接返回 |
-| 查看获准地址和发现结果 | `endpoints` | `GET /endpoints` | 只返回可选别名和脱敏地址，无凭据值。发现不等于鉴权。 | — | 直接返回 |
+| 查看获准地址和发现结果 | `endpoints` | `GET /endpoints` | 只返回可选别名、脱敏地址与同窗能力声明，无凭据值。发现不等于鉴权。 | — | 直接返回 |
+| 查看部署级凭据别名 | `credentials` | `GET /credentials` | 只读返回部署配置中已登记的凭据别名及就绪状态，严禁返回口令或密钥值。 | — | 直接返回 |
 | ONVIF 单播或范围发现 | `discover` | `POST /scenes/{sceneId}/peers/{peerId}/discovery` | 限就绪的本地 ONVIF 客户端，targetRef 指向获准单地址或发现范围。 | — | endpoints |
 | 查看方向与配对候选 | `relations` | `GET /scenes/{sceneId}/relations` | 保留失败与过期关系。选择对象时包含可用候选，不发出命令。 | — | 直接返回 |
 
@@ -113,6 +114,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 打开或复用调试组合 | `openLab` | `POST /scenes/{sceneId}/labs` | 同视图同组合默认复用。离线可查，角色冲突拒绝，不改变注册目标。 | — | labView |
 | 准备本地对端并配对 | `quickPair` | `POST /scenes/{sceneId}/labs/quick-pair` | 按用户选定角色准备本地服务并打开标签，保留外部关系。注册和访问需另行发起。 | — | labView peer |
 | 关闭观察视图 | `closeLab` | `POST /scenes/{sceneId}/labs/{labId}/close` | 只回收本视图预览，不停止媒体、订阅、任务、设备或故障。 | — | labView |
+| 上报外部诊断视图可见状态 | `labExternalView` | `POST /scenes/{sceneId}/labs/{labId}/external-view` | 仅由所属视图同步外部平台面板粗粒度状态，不传递登录态、令牌或平台记录 ID。本地对端拒绝。 | — | labView |
 | 发送协议查询 | `query` | `POST /scenes/{sceneId}/labs/{labId}/queries` | 本地上级或客户端已就绪。检索录像必填区间，目录按当前授权过滤。 | — | queryResult timeline |
 | 读取目录、能力或录像结果 | `queryResult` | `GET /scenes/{sceneId}/labs/{labId}/queries/{operationId}` | 只读已收到的响应。按 complete 区分对端缺批和本地分页。 | — | 直接返回 |
 | 由测试端发起云台操作 | `remotePtz` | `POST /scenes/{sceneId}/labs/{labId}/ptz` | 要求可控且已授权。本地查 channel。外部另发 PTZ_STATUS 查询，以新查询的 operationId 查 queryResult。 | — | timeline channel |
@@ -126,7 +128,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 订阅报警、事件、目录或位置 | `subscribe` | `POST /scenes/{sceneId}/labs/{labId}/subscriptions` | 按角色和共享范围建立独立租约。位置上报周期为正数。 | — | subscriptions notifications |
 | 查看订阅和到期时间 | `subscriptions` | `GET /scenes/{sceneId}/subscriptions` | 租约和最近通知分别判定。 | — | 直接返回 |
 | 续订或退订 | `subscriptionControl` | `POST /scenes/{sceneId}/subscriptions/{subscriptionId}/control` | 限原订阅，退订或过期后不再产生本租约的新通知。 | — | subscriptions |
-| 核对实际收到的通知 | `notifications` | `GET /scenes/{sceneId}/subscriptions/{subscriptionId}/notifications` | 按租约和递增 seq 核对，退订不删除历史。无新的通知不代表已解除报警。 | — | 直接返回 |
+| 核对实际收到的通知 | `notifications` | `GET /scenes/{sceneId}/subscriptions/{subscriptionId}/notifications` | 按租约和递增 seq 核对，退订不删除历史。after 与 cursor 互斥，无新通知不代表已解除报警。 | — | 直接返回 |
 
 ## 协议实验室 · 时间线与录制
 
@@ -170,17 +172,17 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 
 | Web 操作 | CLI 动作 | HTTP | 前提与结果 | 约束 | 读回 |
 |---|---|---|---|---|---|
-| 检索报告与收藏 | `reports` | `GET /reports` | 场景已删除时仍可用原场景标识检索。 | — | 直接返回 |
-| 查看测试条件与计数 | `report` | `GET /scenes/{sceneId}/reports/{reportId}` | 只读本地报告，保留原身份与运行条件。 | — | 直接返回 |
-| 核对专项结果 | `findings` | `GET /scenes/{sceneId}/reports/{reportId}/items` | 实际执行和缺少证据逐项列明。 | — | 直接返回 |
-| 读取留存证据 | `reportEvidence` | `GET /scenes/{sceneId}/reports/{reportId}/evidence` | 按报告快照读取脱敏交互，不依赖原实例仍在线。 | — | 直接返回 |
+| 检索报告与收藏 | `reports` | `GET /reports` | 实例级检索，原场景已删除时仍可用原 sceneId 过滤。 | — | 直接返回 |
+| 查看测试条件与计数 | `report` | `GET /reports/{reportId}` | 只读本地实例级报告，不依赖原场景仍存在，保留原身份与运行条件。 | — | 直接返回 |
+| 核对专项结果 | `findings` | `GET /reports/{reportId}/items` | 实际执行和缺少证据逐项列明。 | — | 直接返回 |
+| 读取留存证据 | `reportEvidence` | `GET /reports/{reportId}/evidence` | 按报告快照读取脱敏交互，不依赖原实例或原场景仍在线。 | — | 直接返回 |
 | 保存手动调试或专项报告 | `saveReport` | `POST /scenes/{sceneId}/reports` | 保存观测、条件及证据，不保存实际音视频。任务自动报告可另存。 | — | report findings |
-| 收藏报告或标记基准 | `markReport` | `PUT /scenes/{sceneId}/reports/{reportId}` | 只改索引属性，不改历史事实。 | V | report |
+| 收藏报告或标记基准 | `markReport` | `PUT /reports/{reportId}` | 只改索引属性，不改历史事实。 | V | report |
 | 导入离线报告 | `importReport` | `POST /scenes/{sceneId}/reports/import` | 只接受同主版本报告 JSON，按新标识隔离，不启动测试。 | — | report |
-| 导出离线报告 | `exportReport` | `POST /scenes/{sceneId}/reports/{reportId}/exports` | JSON 使用 DS2ReportDocument。脱敏后生成本地文件，不携带脚本、登录态或媒体。 | — | file |
-| 比较基准与本轮趋势 | `compareReports` | `GET /scenes/{sceneId}/reports/{reportId}/comparison` | 先展示条件差异，再比较同目标和动作。不可比较项单列。 | — | 直接返回 |
-| 复测所选兼容性失败项 | `retest` | `POST /scenes/{sceneId}/reports/{reportId}/retests` | 重新校验目标和能力，只接受失败专项，新建任务和报告，原记录不变。 | P | task report |
-| 删除本地报告 | `deleteReport` | `POST /scenes/{sceneId}/reports/{reportId}/delete` | 仅移除本地快照和独占证据。 | VPC | reports |
+| 导出离线报告 | `exportReport` | `POST /reports/{reportId}/exports` | JSON 使用 DS2ReportDocument。脱敏后生成本地文件，不携带脚本、登录态或媒体。 | — | file |
+| 比较基准与本轮趋势 | `compareReports` | `GET /reports/{reportId}/comparison` | 先展示条件差异，再比较同目标和动作。不可比较项单列。 | — | 直接返回 |
+| 复测所选兼容性失败项 | `retest` | `POST /reports/{reportId}/retests` | 重新校验原场景、目标和能力，只接受失败专项，原场景或目标已删除时拒绝；新建任务和报告，原记录不变。 | P | task report |
+| 删除本地报告 | `deleteReport` | `POST /reports/{reportId}/delete` | 仅移除本地快照和独占证据。 | VPC | reports |
 
 ## 运行中心 · 归属与日志
 
@@ -189,7 +191,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 查看启动自检、服务及资源 | `runtime` | `GET /runtime` | 返回全实例采样，不更改当前场景。 | — | 直接返回 |
 | 按地址与端口反查占用 | `ports` | `GET /runtime/ports` | 共享监听列所有归属。外部占用仅显示可确认信息，不抢占。 | — | 直接返回 |
 | 追溯全局会话与媒体流 | `streams` | `GET /runtime/sessions` | 按设备、任务或会话定位，两端传输观测分列。 | — | 直接返回 |
-| 查询系统日志 | `logs` | `GET /runtime/logs` | 按 seq 递增。实例级记录不伪造场景归属。 | — | 直接返回 |
+| 查询系统日志 | `logs` | `GET /runtime/logs` | 按 seq 递增。after 与 cursor 互斥，实例级记录不伪造场景归属。 | — | 直接返回 |
 
 ## 系统设置 · 配置与备份
 
@@ -200,7 +202,7 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 | 处理待应用设置 | `applySettings` | `POST /settings/pending` | 复查运行范围，应用失败回退。 | VP | settings runtime |
 | 查看实例级备份 | `backups` | `GET /backups` | 只列本实例完整备份，无单场景打包入口。 | — | 直接返回 |
 | 创建完整本地备份 | `backup` | `POST /backups` | 仅备份本地持久数据和引用，排除凭据、登录态与运行会话。 | — | backups |
-| 覆盖恢复实例备份 | `restore` | `POST /backups/{backupId}/restore` | 核对版本、摘要、全部受影响对象和会话。原子替换，回滚或报告遗留。 | VPC | settings scenes runtime |
+| 覆盖恢复实例备份 | `restore` | `POST /backups/{backupId}/restore` | 核对版本、摘要、全部受影响对象和会话，由计划绑定当前实例版本。原子替换，回滚或报告遗留。 | PC | settings scenes runtime |
 | 删除指定备份 | `deleteBackup` | `POST /backups/{backupId}/delete` | 只删除指定备份，活动环境不变。 | VPC | backups |
 | 暂存受限导入文件 | `stageFile` | `POST /files` | 只暂存。JSON 分别使用 DS2SceneDocument、DS2Track、DS2ReportDocument，清单按 DS2InventoryRow 解列。无自动导入或协议交互。 | — | operation |
 | 读取脱敏导出或下载文件 | `file` | `GET /files/{fileId}` | 仅允许未过期的本轮输出。校验摘要和长度。 | — | 直接返回 |

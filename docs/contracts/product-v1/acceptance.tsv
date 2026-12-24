@@ -12,13 +12,13 @@ AC-10	stageFile importTrack track position device alarm alarms subscribe notific
 AC-11	play session openPreview previewContent stopSession	广播单向、对讲双向，电平按方向取证。结束无本轮读者和端口。	session.broadcast session.talk stopSession.ok
 AC-12	injectFault faults closeLab recoverFault device instance	仅暂停上级甲心跳，乙不变。关视图仍能恢复，实例重启无旧故障。	faults.ok faults.recovered instance.restarted
 AC-13	createPeer peer peerPower lowerRegistration registrations query queryResult play session stopSession subscribe notifications subscriptionControl subscriptions	上下级完成注册目录和媒体。换外部下级单独核对授权及证据。	peer.lower registrations.ok queryResult.ok session.ok subscriptions.ok
-AC-14	endpoints discover createPeer peer query queryResult capabilities operation	不可达、鉴权失败、能力缺失分开返回，外部设备无故障入口。	operation.unreachable operation.auth operation.unsupported
-AC-15	labView timeline recoverFault extract	平台登录过期仅影响平台侧，恢复本地故障成功，缺失的外部结果未确认。	labView.platformExpired extract.manual
+AC-14	endpoints credentials discover createPeer peer query queryResult capabilities operation	不可达、鉴权失败、能力缺失分开返回，外部设备无故障入口。	credentials.ok operation.unreachable operation.auth operation.unsupported
+AC-15	endpoints labView labExternalView timeline recoverFault extract operation	平台登录过期仅影响平台侧，同步粗粒度视图状态不传凭据，恢复本地故障成功。	endpoints.platform labView.platformExpired labExternalView.ok operation.externalView extract.manual
 AC-16	openLab closeLab timeline labs labView	多视图独立游标和筛选，关闭一处后其他会话继续，迟到事件保持原归属。	labs.pairing labView.onvif
 AC-17	play operation session stopSession	每个通道使用新操作和会话标识，停止用当轮返回值，无 Apifox 依赖。	play.ok operation.ok session.ok stopSession.ok session.released
 AC-18	stageFile batch task taskItems retryItems saveRecipe recipes	混合导入预览给出冲突行号。执行后仅重试失败项，成功行仍只有一个对象。	batch.duplicate task.batch taskItems.batch retryItems.failed recipes.saved
 AC-19	batch startPressure task metrics stopTask taskItems report	紧急停止受理后新增负载为零，已执行、未执行及待清理可对账。	task.stopped taskItems.stopped stopTask.ok
-AC-20	checkCompatibility reports report markReport compareReports findings reportEvidence retest exportReport file	重启仍可查原报告，先看条件差异，再重测新增失败项。导出无秘密。	report.failure findings.failure reportEvidence.failure compareReports.regression
+AC-20	checkCompatibility reports report markReport compareReports findings reportEvidence retest exportReport file	重启仍可查原报告，先看条件差异，再重测新增失败项，原场景已删时拒绝复测。导出无秘密。	report.failure findings.failure reportEvidence.failure compareReports.regression retest.missingScene
 AC-21	runScene workspace ports	并行时占用可反查所属设备与场景。手动端口不被改写，切换不触发启停。	ports.conflict workspace.conflict
 AC-22	instance editScene clock factoryReset device	仅自启动项进入新运行代。校时限单机，重置保留固有身份。	instance.restarted factoryReset.plan device.off
 AC-23	capabilities checkCompatibility findings	按版本、角色和网络核对支持等级，未验证项无通过结论。	capabilities.unverified findings.skipped
@@ -28,7 +28,7 @@ AC-26	registration operation	纯交互需另验按下移出零次提交、键盘
 AC-27	templates createDevice device operation	内置 ptz 模板不需外部参数，只新增一台，默认开机。	templates.ok createDevice.ok operation.created
 AC-28	createDevice device channel	仅 ONVIF 时无上级、无 REGISTER，混合来源逐路可见。	createDevice.ok device.nvr channel.sourceFailed
 AC-29	createDevice ports device	端口冲突指向字段且保留草稿。startNow=false 只保存不发协议请求。	createDevice.conflict device.off
-AC-30	device configureDevice registration timeline operation	单绑定拒绝不回滚创建或开机。修复乙不改变甲会话或设备身份。	operation.partialStart device.rejected device.registered
+AC-30	credentials device configureDevice registration timeline operation	单绑定拒绝不回滚创建或开机。按凭据别名修复乙不改变甲会话或设备身份。	credentials.ok operation.partialStart operation.peerRejected device.rejected device.registered
 AC-31	capabilities device channel openLab	枪机、球机、移动设备能力不同，实验室与详情读同一状态。	capabilities.ok channel.preset
 AC-32	channel alarm alarms timeline device	选中 C2 后只在 C2 触发，C1 迟到消息不得覆盖。	alarms.channel2 device.nvr
 AC-33	configureDevice preview device	非中断设置保存前后 previewId 不变。取消无写入，返回原焦点。	configureDevice.plan preview.ok
@@ -40,7 +40,7 @@ AC-38	relations openLab labView	唯一组合可直达，通道正确，不自动
 AC-39	relations timeline device	多组合保留离线或拒绝项，进入乙不重试、不切换到甲。	relations.pairing device.rejected
 AC-40	quickPair peer labView	缺少本地端时显式创建，保留外部连接，不提前宣称鉴权成功。	quickPair.ok labView.ok
 AC-41	labs openLab labView	同视图同组合复用，改任一端、场景或通道均独立定位。	labs.pairing labView.onvif
-AC-42	labView evidence	外部平台未选记录不可推断业务成功，仅本端证据不足以验收同窗。	labView.platformExpired
+AC-42	endpoints labView labExternalView evidence	外部平台未选记录不可推断业务成功，仅本端证据不足以验收同窗。	endpoints.platform labView.platformExpired labExternalView.localRejected
 AC-43	subscribe play subscriptions sessions	切换专项和自由模式时原订阅、点播标识保持，信令无新增动作。	subscriptions.ok sessions.ok
 AC-44	openPreview preview play injectFault session timeline	源可用时断流，接收端无旧画面替代，缺证据明确标记。	session.unknown preview.missing
 AC-45	capabilities remotePtz channel query registration	球机动作须读回，枪机拒绝，ONVIF 不能调用国标注册。	remotePtz.unsupported registration.onvif
@@ -83,7 +83,7 @@ AC-81	configureSettings ports applySettings settings	冲突显示归属，生效
 AC-82	capabilities instance	逐动作交叉核对入口表、退出码和只读视觉清单。版本不匹配不执行。	instance.ok capabilities.ok
 AC-83	configureDevice device	同版本写入只允许一个成功，旧版得到 412 和差异。其他对象独立更新。	configureDevice.conflict device.pending
 AC-84	createDevice play startPressure byRequest operation device session task	响应丢失后同键同参同 operationId。改参 409，新轮换键可执行。	createDevice.replay play.replay startPressure.replay byRequest.created byRequest.pressure createDevice.mismatch play.mismatch startPressure.mismatch
-AC-85	openPreview previewLease startPressure task stopTask previewContent	断开释放独占预览，任务继续，重连用原 taskId 停止。	task.ok previewContent.expired task.stopped
+AC-85	openPreview previewLease startPressure task stopTask previewContent	断开释放独占预览，其他视图读取拒绝，任务继续，重连用原 taskId 停止。	task.ok previewContent.expired previewContent.wrongView task.stopped
 AC-86	deleteScene factoryReset restore	取消无变化。新增受影响会话后旧计划 409，重检确认后只改清单内对象。	deleteScene.unconfirmedPlan deleteScene.stale factoryReset.unconfirmedPlan factoryReset.stale restore.unconfirmedPlan restore.stale
 AC-87	createTemplate editTemplate applyTemplate deleteTemplate device templates template	三类模板均检查快照隔离、主动重用和删除后可用性。	templates.kinds template.custom template.updated deleteTemplate.builtIn
 EXT-01	createGroup editGroup groups deleteGroup	跨场景成员拒绝。删除组后设备、协议身份和会话不变。	groups.ok deleteGroup.plan
