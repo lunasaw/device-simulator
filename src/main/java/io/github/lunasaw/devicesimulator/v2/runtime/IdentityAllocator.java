@@ -165,7 +165,7 @@ public final class IdentityAllocator {
     }
 
     private static String formatMac(long n) {
-        return String.format(Locale.ROOT, "02:%02x:%02x:%02x:%02x:%02x",
+        return String.format(Locale.ROOT, "02:%02X:%02X:%02X:%02X:%02X",
                 (n >> 32) & 0xff, (n >> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff);
     }
 

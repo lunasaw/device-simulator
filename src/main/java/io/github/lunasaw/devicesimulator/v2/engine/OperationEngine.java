@@ -103,7 +103,7 @@ public final class OperationEngine implements AutoCloseable {
                 if ("NONE".equals(op.path("effect").asText("NONE"))) op.put("effect", "UNKNOWN");
                 op.put("finishedAt", StrictJson.nowUtc());
                 op.set("issue", V2Exception.of(200, "INTERRUPTED", "进程重启，原进行中操作已中断，未自动重发",
-                        "EXECUTE", false, "检查目标对象实际状态后再决定是否换键重发").toIssueNode());
+                        "APPLY", false, "检查目标对象实际状态后再决定是否换键重发").toIssueNode());
                 changed = true;
             }
             LedgerEntry entry = new LedgerEntry(reqId, fp, opId, op);

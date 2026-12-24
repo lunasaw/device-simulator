@@ -68,7 +68,7 @@ public final class V2Exception extends RuntimeException {
     }
 
     public static V2Exception notFound(String message) {
-        return of(404, "NOT_FOUND", message, "LOOKUP", false, "核对对象标识与所属父级范围");
+        return of(404, "NOT_FOUND", message, "VALIDATE", false, "核对对象标识与所属父级范围");
     }
 
     public static V2Exception invalidMethod(String message) {
@@ -107,7 +107,7 @@ public final class V2Exception extends RuntimeException {
     }
 
     public static V2Exception expired(String message) {
-        return of(410, "EXPIRED", message, "LOOKUP", false, "刷新游标、重新开预览或按最新范围重查");
+        return of(410, "EXPIRED", message, "VALIDATE", false, "刷新游标、重新开预览或按最新范围重查");
     }
 
     public static V2Exception staleRevision(String message, long currentRevision, ArrayNode changes) {
@@ -128,11 +128,11 @@ public final class V2Exception extends RuntimeException {
     }
 
     public static V2Exception persistFailed(String message) {
-        return of(500, "PERSIST_FAILED", message, "PERSIST", true, "检查本地状态目录权限与磁盘空间后重试");
+        return of(500, "PERSIST_FAILED", message, "SAVE", true, "检查本地状态目录权限与磁盘空间后重试");
     }
 
     public static V2Exception internal(String message) {
-        return of(500, "INTERNAL", message, "EXECUTE", true, "回读当前对象状态与原请求后再决定是否重试");
+        return of(500, "INTERNAL", message, "APPLY", true, "回读当前对象状态与原请求后再决定是否重试");
     }
 
     public ObjectNode toErrorBody(String runId, String requestId, String at) {

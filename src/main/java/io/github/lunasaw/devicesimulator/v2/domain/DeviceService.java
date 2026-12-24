@@ -1044,6 +1044,85 @@ public final class DeviceService {
         return out;
     }
 
+    public record DeviceBaseline(String deviceId, long revision, String power, ObjectNode savedCopy) {}
+
+    public synchronized DeviceBaseline captureBaseline(String sceneId, String deviceId) {
+        DeviceRecord rec = requireRecord(sceneId, deviceId);
+        return new DeviceBaseline(deviceId, rec.revision, rec.power, rec.saved.deepCopy());
+    }
+
+    /** Restores baseline only if revision has not drifted externally (unless force=true via cleanup retry). */
+    public synchronized boolean restoreBaseline(String sceneId, DeviceBaseline baseline, boolean force) {
+        DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(baseline.deviceId());
+        if (rec == null) return true;
+        if (!force && rec.revision != baseline.revision()) {
+            return false; // External concurrent modification detected: do not silently overwrite!
+        }
+        if ("ON".equals(baseline.power())) startDeviceLocked(rec);
+        else stopDeviceLocked(rec);
+        persistDeviceLocked(rec);
+        return true;
+    }
+
+    public synchronized ObjectNode deviceStateSnapshot(String sceneId, String deviceId) {
+        return (ObjectNode) toDeviceView(requireRecord(sceneId, deviceId)).path("status").deepCopy();
+    }
+
+    public synchronized void setPowerDirectly(String sceneId, String deviceId, String action) {
+        DeviceRecord rec = requireRecord(sceneId, deviceId);
+        switch (action) {
+            case "START" -> startDeviceLocked(rec);
+            case "STOP" -> stopDeviceLocked(rec);
+            case "RESTART" -> { stopDeviceLocked(rec); startDeviceLocked(rec); }
+            default -> throw V2Exception.invalidInput("不支持的电源动作: " + action, "/action");
+        }
+        persistDeviceLocked(rec);
+    }
+
+    public synchronized void patchDeviceDirectly(String sceneId, String deviceId, ObjectNode patch, String apply) {
+        DeviceRecord rec = requireRecord(sceneId, deviceId);
+        ObjectNode next = rec.saved.deepCopy();
+        patch.fields().forEachRemaining(e -> next.set(e.getKey(), e.getValue().deepCopy()));
+        rec.saved = next;
+        rec.revision++;
+        if (!"LATER".equals(apply)) {
+            rec.active = next.deepCopy();
+            rec.activeRevision = rec.revision;
+            rec.applyState = "ACTIVE";
+            rec.initRuntimeChannelsFromActive();
+        } else {
+            rec.applyState = "PENDING_APPLY";
+        }
+        persistDeviceLocked(rec);
+        runtime.bumpInstanceRevision();
+    }
+
+    public synchronized void deleteDeviceDirectly(String sceneId, String deviceId) {
+        DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).remove(deviceId);
+        if (rec == null) return;
+        stopDeviceLocked(rec);
+        ids.releaseOwner(deviceId);
+        ports.releaseOwner(deviceId);
+        groups.removeDeviceFromAllGroups(sceneId, deviceId);
+        store.deleteIfExists(store.resolve("scenes", sceneId, "devices", deviceId + ".json"));
+        runtime.bumpInstanceRevision();
+    }
+
+    public synchronized void linkNvrChannelDirectly(String sceneId, String nvrDeviceId, String channelId, String ipcDeviceId, String access) {
+        DeviceRecord nvr = requireRecord(sceneId, nvrDeviceId);
+        requireRecord(sceneId, ipcDeviceId);
+        ObjectNode src = StrictJson.obj().put("type", "IPC").put("ipcId", ipcDeviceId).put("access", access == null ? "DIRECT" : access);
+        for (JsonNode ch : nvr.saved.path("channels")) {
+            if (channelId.equals(ch.path("channelId").asText())) ((ObjectNode) ch).set("source", src.deepCopy());
+        }
+        for (JsonNode ch : nvr.active.path("channels")) {
+            if (channelId.equals(ch.path("channelId").asText())) ((ObjectNode) ch).set("source", src.deepCopy());
+        }
+        ObjectNode chState = nvr.channels.get(channelId);
+        if (chState != null) chState.set("source", src.deepCopy());
+        persistDeviceLocked(nvr);
+    }
+
     private void startDeviceLocked(DeviceRecord rec) {
         if ("ON".equals(rec.power)) return;
         rec.generation++;
