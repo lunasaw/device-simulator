@@ -200,6 +200,7 @@ def build():
         if name == "previewContent":
             statuses["200"] = {"description": "按来源返回视频分片 MP4（fMP4）或音频流（fMP4 / WAV）",
                                "headers": {"X-DS-Media-Codec": {
+                                   "required": False,
                                    "description": "可选 RFC 6381 编解码字符串（供浏览器 MSE SourceBuffer 初始化）",
                                    "schema": string("avc1.42E01E", maxLength=128)}},
                                "content": {t: dict(schema=dict(type="string", format="binary"))
