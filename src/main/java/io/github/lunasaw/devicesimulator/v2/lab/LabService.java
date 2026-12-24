@@ -879,6 +879,16 @@ public final class LabService {
                 .map(s -> s.path("sessionId").asText()).toList();
     }
 
+    public List<ObjectNode> listAllSessions(String deviceId) {
+        List<ObjectNode> out = new ArrayList<>();
+        for (ObjectNode s : sessions.values()) {
+            if (deviceId != null && !deviceId.equals(s.path("target").path("deviceId").asText())
+                    && !deviceId.equals(s.path("target").path("id").asText())) continue;
+            out.add(s.deepCopy());
+        }
+        return out;
+    }
+
     public void stopSceneSessions(String sceneId) {
         for (ObjectNode s : sessions.values()) {
             if (sceneId.equals(s.path("sceneId").asText()) && !"RELEASED".equals(s.path("state").asText())) {
