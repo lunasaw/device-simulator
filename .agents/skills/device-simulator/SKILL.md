@@ -23,6 +23,14 @@ description: "你有一套可用的虚拟摄像机和协议压测设备。验收
 
 从仓库根目录运行 `scripts/mock-contracts.sh`。默认 Maven 构建已包含 ONVIF 设备适配器和国标报警历史 SDK，验收只需本仓和发布版依赖。按 docs/acceptance/full-204.md 核对制品摘要、Apifox 导出、两轮设备编号及断言，运行 `python3 docs/capabilities/matrix.py` 复核归档。区分部署时的 extended、shared 和 alarmHistory 开关。下面的专项实测只在用户明确要求时执行。
 
+## 新环境依赖与基线
+
+配合 `$voglander-workflow` 的公共预检，在本仓全新环境中按需补齐以下本仓专属依赖：
+
+- **构建与契约校验**：JDK 17+（编译参数 `-Dmaven.compiler.release=17`）、Maven 3.9+（直接拉取 Maven Central 的 `Sip-Proxy` 与 `Onvif-Proxy` 发布版）、Python 3.11+（`pip install pyyaml jsonschema openapi-spec-validator`）、Node.js 18+（需要同步或导出 Apifox 项目 `6629203` 模块 `9078889` 时安装 `apifox-cli@2.2.12`）。
+- **按需工具与设计 Skill**：仅在需要真实 H.264 合成推流、单设备画面预览或 `live-smoke` 时安装 `ffmpeg`/`ffprobe`（确认支持 `libx264` 与 `setts`）；涉及 PRD v1.0 独立前端交互时另按 [PRD](../../../docs/product/device-simulator-prd.md) 锁定提交 `emilkowalski/skills@5feb47473c2b4f0b160c7d82f5361e0669e6864f` 安装 `apple-design`。
+- **离线基线命令**：`mvn -B -Dmaven.compiler.release=17 test`、`scripts/mock-contracts.sh`、`python3 docs/capabilities/matrix.py`；涉及 `/sim/v2` 契约时在 `docs/contracts/product-v1/` 运行 `python3 build.py && python3 verify.py --oas && python3 check_apifox.py && sha256sum -c SHA256SUMS`。
+
 ## 我能用它测什么
 
 | 想回答的问题 | 可用的模拟能力 | 能取得的证据 |
