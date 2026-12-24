@@ -29,19 +29,23 @@ class V2FileStoreTest {
         store.writeAtomic(target, StrictJson.obj().put("revision", 1));
         assertThat(store.readObject(target).path("revision").asInt()).isEqualTo(1);
 
-        // Simulate write failure by replacing parent dir permission or passing read-only target directory
-        Path lockedDir = store.root().resolve("readonly");
-        Files.createDirectories(lockedDir);
-        Path lockedFile = lockedDir.resolve("doc.json");
-        store.writeAtomic(lockedFile, StrictJson.obj().put("v", "safe"));
-        lockedDir.toFile().setWritable(false);
-        try {
-            assertThatThrownBy(() -> store.writeAtomic(lockedFile, StrictJson.obj().put("v", "broken")))
-                    .isInstanceOf(V2Exception.class)
-                    .extracting("code").isEqualTo("PERSIST_FAILED");
-            assertThat(store.readObject(lockedFile).path("v").asText()).isEqualTo("safe");
-        } finally {
-            lockedDir.toFile().setWritable(true);
+        // 1) Parent path is an existing regular file -> fails deterministically even under root (Docker)
+        assertThatThrownBy(() -> store.writeAtomic(target.resolve("nested.json"), StrictJson.obj().put("revision", 2)))
+                .isInstanceOf(V2Exception.class)
+                .extracting("code").isEqualTo("PERSIST_FAILED");
+        assertThat(store.readObject(target).path("revision").asInt()).isEqualTo(1);
+
+        // 2) Target path is a non-empty directory -> atomic move fails even under root and cleans up .tmp file
+        Path blockedDir = store.root().resolve("blocked");
+        Files.createDirectories(blockedDir);
+        Path preserved = blockedDir.resolve("doc.json");
+        store.writeAtomic(preserved, StrictJson.obj().put("v", "safe"));
+        assertThatThrownBy(() -> store.writeAtomic(blockedDir, StrictJson.obj().put("v", "broken")))
+                .isInstanceOf(V2Exception.class)
+                .extracting("code").isEqualTo("PERSIST_FAILED");
+        assertThat(store.readObject(preserved).path("v").asText()).isEqualTo("safe");
+        try (var entries = Files.list(store.root())) {
+            assertThat(entries.map(p -> p.getFileName().toString())).noneMatch(n -> n.endsWith(".tmp"));
         }
     }
 
