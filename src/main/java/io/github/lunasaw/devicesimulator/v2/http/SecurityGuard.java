@@ -37,8 +37,10 @@ public final class SecurityGuard {
             throw V2Exception.originDenied("拒绝非本机或跨站请求");
         }
         String supplied = h.getFirst("X-DS-Token");
-        boolean sameSite = web && "same-origin".equals(fetchSite) && pageToken != null && pageToken.equals(supplied);
-        if (!sameSite && (supplied == null || !MessageDigest.isEqual(supplied.getBytes(StandardCharsets.UTF_8), tokenBytes))) {
+        byte[] suppliedBytes = supplied == null ? null : supplied.getBytes(StandardCharsets.UTF_8);
+        boolean sameSite = web && "same-origin".equals(fetchSite) && pageToken != null && suppliedBytes != null
+                && MessageDigest.isEqual(suppliedBytes, pageToken.getBytes(StandardCharsets.UTF_8));
+        if (!sameSite && (suppliedBytes == null || !MessageDigest.isEqual(suppliedBytes, tokenBytes))) {
             throw V2Exception.originDenied("缺少或无效的本机实例凭据 X-DS-Token");
         }
     }

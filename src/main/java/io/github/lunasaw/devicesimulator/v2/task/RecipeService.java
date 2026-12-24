@@ -102,15 +102,15 @@ public final class RecipeService {
                 persist(sceneId, rid, doc);
                 runtime.bumpInstanceRevision();
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED");
-                res.set("target", StrictJson.obj().put("kind", "SCENE").put("id", sceneId));
-                return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("recipeId", rid, "sceneId", sceneId));
+                res.set("target", StrictJson.obj().put("kind", "RULE").put("id", rid).put("sceneId", sceneId));
+                return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("sceneId", sceneId));
             }
         });
     }
 
     public ObjectNode editRecipe(OperationEngine ops, String requestId, String fingerprint,
                                  String sceneId, String recipeId, Long ifMatch, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", sceneId);
+        ObjectNode target = StrictJson.obj().put("kind", "RULE").put("id", recipeId).put("sceneId", sceneId);
         return ops.submit(requestId, fingerprint, "editRecipe", List.of(target), () -> {
             ObjectNode cur = getRecipe(sceneId, recipeId);
             RevisionGuard.requireMatch(ifMatch, cur.path("revision").asLong(), () -> RevisionGuard.diff(cur.path("recipe"), body.path("recipe")));
@@ -125,7 +125,7 @@ public final class RecipeService {
                 runtime.bumpInstanceRevision();
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED");
                 res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("recipeId", recipeId, "sceneId", sceneId));
+                return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("sceneId", sceneId));
             }
         });
     }
@@ -133,7 +133,7 @@ public final class RecipeService {
     public synchronized ObjectNode previewDelete(String sceneId, String recipeId, Long ifMatch, ObjectNode body, String bodyFp) {
         ObjectNode cur = getRecipe(sceneId, recipeId);
         RevisionGuard.requireMatch(ifMatch, cur.path("revision").asLong(), StrictJson::arr);
-        ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", sceneId);
+        ObjectNode target = StrictJson.obj().put("kind", "RULE").put("id", recipeId).put("sceneId", sceneId);
         return plans.create("deleteRecipe", bodyFp, "delRec:" + sceneId + ":" + recipeId + ":" + cur.path("revision").asLong(),
                 true, false, true, List.of(target), List.of(), StrictJson.arr(), List.of(), List.of(),
                 List.of(), List.of(), "IMMEDIATE", false, null);
@@ -141,11 +141,12 @@ public final class RecipeService {
 
     public ObjectNode executeDelete(OperationEngine ops, String requestId, String fingerprint,
                                     String sceneId, String recipeId, Long ifMatch, String planId, boolean confirmed, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", sceneId);
+        ObjectNode target = StrictJson.obj().put("kind", "RULE").put("id", recipeId).put("sceneId", sceneId);
         return ops.submit(requestId, fingerprint, "deleteRecipe", List.of(target), () -> {
             ObjectNode cur = getRecipe(sceneId, recipeId);
             RevisionGuard.requireMatch(ifMatch, cur.path("revision").asLong(), StrictJson::arr);
             plans.verify(planId, "deleteRecipe", fingerprint, "delRec:" + sceneId + ":" + recipeId + ":" + cur.path("revision").asLong(), confirmed);
+            if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除配方必须 confirm=DELETE");
         }, handle -> {
             synchronized (this) {
                 byScene.getOrDefault(sceneId, Map.of()).remove(recipeId);
@@ -153,7 +154,7 @@ public final class RecipeService {
                 runtime.bumpInstanceRevision();
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("recipeId", recipeId));
+                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("sceneId", sceneId));
             }
         });
     }

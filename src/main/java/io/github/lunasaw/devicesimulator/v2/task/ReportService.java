@@ -183,9 +183,15 @@ public final class ReportService {
         return out;
     }
 
+    private ObjectNode reportTarget(String reportId) {
+        ReportRecord rr = reports.get(reportId);
+        String sid = rr != null && rr.report.has("sceneId") ? rr.report.path("sceneId").asText("S1") : "S1";
+        return StrictJson.obj().put("kind", "REPORT").put("id", reportId).put("sceneId", sid);
+    }
+
     public ObjectNode markReport(OperationEngine ops, String requestId, String fingerprint,
                                  String reportId, Long ifMatch, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "REPORT").put("id", reportId);
+        ObjectNode target = reportTarget(reportId);
         return ops.submit(requestId, fingerprint, "markReport", List.of(target), () -> {
             ReportRecord rr = requireReport(reportId);
             RevisionGuard.requireMatch(ifMatch, rr.report.path("revision").asLong(), StrictJson::arr);
@@ -296,7 +302,7 @@ public final class ReportService {
 
     public ObjectNode exportReport(OperationEngine ops, String requestId, String fingerprint,
                                    String reportId, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "REPORT").put("id", reportId);
+        ObjectNode target = reportTarget(reportId);
         return ops.submit(requestId, fingerprint, "exportReport", List.of(target), () -> {
             requireReport(reportId);
         }, handle -> {
@@ -325,19 +331,17 @@ public final class ReportService {
         ArrayNode incomparable = out.putArray("incomparable");
         ArrayNode trend = out.putArray("trend");
 
-        String basePolicy = base.report.path("conditions").path("identityPolicy").asText("");
-        String curPolicy = cur.report.path("conditions").path("identityPolicy").asText("");
+        JsonNode bc = base.report.path("conditions");
+        JsonNode cc = cur.report.path("conditions");
+        String basePolicy = bc.path("identityPolicy").asText("");
+        String curPolicy = cc.path("identityPolicy").asText("");
         boolean identityMismatch = !basePolicy.equals(curPolicy) || "FRESH".equals(curPolicy) || "FRESH".equals(basePolicy);
-        if (!basePolicy.equals(curPolicy)) {
-            diffs.add(StrictJson.obj().put("path", "/conditions/identityPolicy")
-                    .put("before", basePolicy.isEmpty() ? "NONE" : basePolicy)
-                    .put("after", curPolicy.isEmpty() ? "NONE" : curPolicy));
-        }
-        String baseType = base.report.path("type").asText();
-        String curType = cur.report.path("type").asText();
-        if (!baseType.equals(curType)) {
-            diffs.add(StrictJson.obj().put("path", "/type").put("before", baseType).put("after", curType));
-        }
+        addDiffIfChanged(diffs, "/conditions/identityPolicy", basePolicy, curPolicy);
+        addDiffIfChanged(diffs, "/type", base.report.path("type").asText(""), cur.report.path("type").asText(""));
+        addDiffIfChanged(diffs, "/conditions/standard/protocol", bc.path("standard").path("protocol").asText(""), cc.path("standard").path("protocol").asText(""));
+        addDiffIfChanged(diffs, "/conditions/standard/version", bc.path("standard").path("version").asText(""), cc.path("standard").path("version").asText(""));
+        addDiffIfChanged(diffs, "/conditions/role", bc.path("role").asText(""), cc.path("role").asText(""));
+        addDiffIfChanged(diffs, "/conditions/networkMode", bc.path("networkMode").asText(""), cc.path("networkMode").asText(""));
 
         Map<String, ObjectNode> baseByKey = new HashMap<>();
         for (ObjectNode f : base.findings) baseByKey.put(findingKey(f), f);
@@ -369,6 +373,28 @@ public final class ReportService {
         return out;
     }
 
+    private static void addDiffIfChanged(ArrayNode diffs, String path, String before, String after) {
+        if (!before.equals(after)) {
+            diffs.add(StrictJson.obj().put("path", path)
+                    .put("before", before.isEmpty() ? "NONE" : before)
+                    .put("after", after.isEmpty() ? "NONE" : after));
+        }
+    }
+
+    private String retestImpactSignature(String sceneId, ReportRecord rr, Set<String> wanted) {
+        StringBuilder sb = new StringBuilder("retest:").append(rr.reportId).append(":").append(rr.report.path("revision").asLong());
+        for (ObjectNode f : rr.findings) {
+            if (wanted.contains(f.path("itemId").asText())) {
+                JsonNode t = f.path("target");
+                sb.append('|').append(f.path("itemId").asText()).append('=').append(t.path("kind").asText()).append(':').append(t.path("id").asText());
+                if ("DEVICE".equals(t.path("kind").asText()) && devices.existsInScene(sceneId, t.path("id").asText())) {
+                    sb.append('@').append(devices.deviceRevision(sceneId, t.path("id").asText()));
+                }
+            }
+        }
+        return sb.toString();
+    }
+
     public synchronized ObjectNode previewRetest(String reportId, ObjectNode body, String bodyFp) {
         ReportRecord rr = requireReport(reportId);
         String sceneId = rr.report.path("sceneId").asText();
@@ -390,21 +416,34 @@ public final class ReportService {
             }
         }
         if (targets.isEmpty()) throw V2Exception.notFound("未找到要重测的报告明细项");
-        return plans.create("retest", bodyFp, "retest:" + reportId + ":" + bodyFp,
+        return plans.create("retest", bodyFp, retestImpactSignature(sceneId, rr, wanted),
                 true, false, false, targets, List.of(), StrictJson.arr(), List.of(), List.of(),
                 List.of(), List.of(), "IMMEDIATE", false, null);
     }
 
     public ObjectNode executeRetest(OperationEngine ops, String requestId, String fingerprint,
                                     String reportId, String planId, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "REPORT").put("id", reportId);
+        ObjectNode target = reportTarget(reportId);
         return ops.submit(requestId, fingerprint, "retest", List.of(target), () -> {
-            ReportRecord rr = requireReport(reportId);
-            String sceneId = rr.report.path("sceneId").asText();
-            if (!scenes.exists(sceneId)) {
-                throw V2Exception.unprocessable("MISSING_REFERENCE", "报告所属场景已删除，无法重测", "请核对场景存在性");
+            synchronized (this) {
+                ReportRecord rr = requireReport(reportId);
+                String sceneId = rr.report.path("sceneId").asText();
+                if (!scenes.exists(sceneId)) {
+                    throw V2Exception.unprocessable("MISSING_REFERENCE", "报告所属场景已删除，无法重测", "请核对场景存在性");
+                }
+                Set<String> wanted = new HashSet<>();
+                for (JsonNode id : body.path("itemIds")) wanted.add(id.asText());
+                for (ObjectNode f : rr.findings) {
+                    if (wanted.contains(f.path("itemId").asText())) {
+                        JsonNode t = f.path("target");
+                        if ("DEVICE".equals(t.path("kind").asText()) && !devices.existsInScene(sceneId, t.path("id").asText())) {
+                            throw V2Exception.unprocessable("MISSING_REFERENCE",
+                                    "重测目标设备 " + t.path("id").asText() + " 已不存在", "请移除已删除对象后重试");
+                        }
+                    }
+                }
+                plans.verify(planId, "retest", fingerprint, retestImpactSignature(sceneId, rr, wanted), false);
             }
-            plans.verify(planId, "retest", fingerprint, "retest:" + reportId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
         }, handle -> {
             synchronized (this) {
                 ReportRecord rr = requireReport(reportId);
@@ -416,18 +455,33 @@ public final class ReportService {
                 ReportRecord child = new ReportRecord(newId, rep);
                 Set<String> wanted = new HashSet<>();
                 for (JsonNode id : body.path("itemIds")) wanted.add(id.asText());
+                int passed = 0, failed = 0;
                 for (ObjectNode f : rr.findings) {
                     if (wanted.contains(f.path("itemId").asText())) {
                         ObjectNode cf = f.deepCopy();
-                        cf.put("verdict", "PASSED").put("executedAt", StrictJson.nowUtc());
+                        JsonNode t = cf.path("target");
+                        boolean ok = true;
+                        if ("DEVICE".equals(t.path("kind").asText())) {
+                            ok = devices.existsInScene(sceneId, t.path("id").asText())
+                                    && devices.isDeviceOnline(sceneId, t.path("id").asText());
+                        }
+                        if (ok) {
+                            cf.put("verdict", "PASSED").put("executedAt", StrictJson.nowUtc());
+                            passed++;
+                        } else {
+                            cf.put("verdict", "FAILED").put("executedAt", StrictJson.nowUtc());
+                            cf.set("issue", V2Exception.of(200, "UNREACHABLE",
+                                    "重测目标设备处于离线状态", "APPLY", true, "先启动目标设备再重测").toIssueNode());
+                            failed++;
+                        }
                         child.findings.add(cf);
                     }
                 }
                 int n = child.findings.size();
-                rep.set("counts", StrictJson.obj().put("planned", n).put("executed", n).put("passed", n)
-                        .put("failed", 0).put("skipped", 0).put("unconfirmed", 0).put("notStarted", 0).put("inProgress", 0));
+                rep.set("counts", StrictJson.obj().put("planned", n).put("executed", n).put("passed", passed)
+                        .put("failed", failed).put("skipped", 0).put("unconfirmed", 0).put("notStarted", 0).put("inProgress", 0));
                 storeReportLocked(child);
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED")
+                ObjectNode res = StrictJson.obj().put("state", failed == 0 ? "SUCCEEDED" : (passed == 0 ? "FAILED" : "PARTIAL")).put("effect", "SAVED")
                         .set("target", StrictJson.obj().put("kind", "REPORT").put("id", newId).put("sceneId", sceneId));
                 return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("reportId", newId, "sceneId", sceneId));
             }
@@ -445,11 +499,14 @@ public final class ReportService {
 
     public ObjectNode executeDelete(OperationEngine ops, String requestId, String fingerprint,
                                     String reportId, Long ifMatch, String planId, boolean confirmed, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "REPORT").put("id", reportId);
+        ObjectNode target = reportTarget(reportId);
         return ops.submit(requestId, fingerprint, "deleteReport", List.of(target), () -> {
             ReportRecord rr = requireReport(reportId);
             RevisionGuard.requireMatch(ifMatch, rr.report.path("revision").asLong(), StrictJson::arr);
             plans.verify(planId, "deleteReport", fingerprint, "delRpt:" + reportId + ":" + rr.report.path("revision").asLong(), confirmed);
+            if (!"DELETE".equals(body.path("confirm").asText())) {
+                throw V2Exception.planRequired("删除报告必须 confirm=DELETE");
+            }
         }, handle -> {
             synchronized (this) {
                 ReportRecord rr = reports.remove(reportId);
@@ -463,7 +520,11 @@ public final class ReportService {
     }
 
     public synchronized void evictIfNeeded() {
-        while (reports.size() > maxReports) {
+        evictToCapacityLocked(maxReports);
+    }
+
+    private void evictToCapacityLocked(int limit) {
+        while (reports.size() > limit) {
             String victim = reports.values().stream()
                     .filter(r -> !r.report.path("favorite").asBoolean(false))
                     .min(Comparator.comparing(r -> r.report.path("createdAt").asText()))
@@ -480,8 +541,8 @@ public final class ReportService {
     // ==================== Helpers ====================
 
     private void storeReportLocked(ReportRecord rr) {
+        evictToCapacityLocked(Math.max(0, maxReports - 1));
         reports.put(rr.reportId, rr);
-        evictIfNeeded();
         persist(rr);
     }
 

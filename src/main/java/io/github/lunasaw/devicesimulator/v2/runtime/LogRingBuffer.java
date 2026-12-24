@@ -12,7 +12,13 @@ import java.util.regex.Pattern;
 
 /** Bounded in-memory log ring buffer with monotonic sequence numbers and automatic secret redaction. */
 public final class LogRingBuffer {
-    private static final Pattern SECRET_PATTERN = Pattern.compile(
+    private static final Pattern AUTH_HEADER_PATTERN = Pattern.compile(
+            "(?i)(authorization\\s*:\\s*(?:bearer|basic|digest)\\s+)([^\\r\\n,;]+)");
+    private static final Pattern JSON_SECRET_PATTERN = Pattern.compile(
+            "(?i)(\"[^\"]*(?:password|passwd|secret|token|authorization|credential)[^\"]*\"\\s*:\\s*\")([^\"]*)(\")");
+    private static final Pattern URL_CRED_PATTERN = Pattern.compile(
+            "(?i)((?:https?|rtsp|sip|sips)://)([^:@/\\s]+):([^@/\\s]+)(@)");
+    private static final Pattern KV_SECRET_PATTERN = Pattern.compile(
             "(?i)(password|passwd|secret|token|authorization|credential)\\s*([=:])\\s*([^\\s,;\"']+)");
 
     private final int maxEntries;
@@ -67,7 +73,11 @@ public final class LogRingBuffer {
 
     public static String redact(String raw) {
         if (raw == null) return "";
-        return SECRET_PATTERN.matcher(raw).replaceAll("$1$2***");
+        String s = URL_CRED_PATTERN.matcher(raw).replaceAll("$1$2:***$4");
+        s = AUTH_HEADER_PATTERN.matcher(s).replaceAll("$1***");
+        s = JSON_SECRET_PATTERN.matcher(s).replaceAll("$1***$3");
+        s = KV_SECRET_PATTERN.matcher(s).replaceAll("$1$2***");
+        return s;
     }
 
     private static String normalizeLevel(String level) {

@@ -72,6 +72,10 @@ public interface MediaSessionGateway {
 
     static MediaSessionGateway defaultLocalGateway() {
         return (sessionId, protocol, mediaInput, observationMs, receiverObservable) -> {
+            if (mediaInput != null && ("SIGNAL_ONLY".equals(mediaInput.path("mode").asText())
+                    || "SIGNAL_ONLY".equals(mediaInput.path("type").asText()))) {
+                return Observation.signalOnly();
+            }
             if (!receiverObservable) return Observation.receiverUnobservable(16, 22400);
             return Observation.decoded(25, 35000, 25, 35000, 12);
         };

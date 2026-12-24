@@ -59,6 +59,10 @@ public final class PreviewService {
         if (predicate != null) this.receiverDecodedPredicate = predicate;
     }
 
+    public void clearAll() {
+        leases.clear();
+    }
+
     public byte[] snapshotJpeg(String sceneId, String deviceId, String channelId) {
         ObjectNode ch = devices.getChannel(sceneId, deviceId, channelId);
         if (!ch.path("online").asBoolean(false)) {

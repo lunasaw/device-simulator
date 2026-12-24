@@ -57,7 +57,7 @@ public final class TabularCodec {
     }
 
     public static Table parseCsv(byte[] bytes) {
-        String text = new String(bytes, StandardCharsets.UTF_8);
+        String text = io.github.lunasaw.devicesimulator.v2.http.StrictJson.decodeUtf8Strict(bytes);
         if (text.startsWith("\uFEFF")) text = text.substring(1);
         List<List<String>> parsed = new ArrayList<>();
         List<String> row = new ArrayList<>();
@@ -157,9 +157,11 @@ public final class TabularCodec {
     public static Table parseXlsx(byte[] bytes) {
         Map<String, byte[]> entries = new LinkedHashMap<>();
         long total = 0;
+        int entryCount = 0;
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(bytes))) {
             ZipEntry e;
             while ((e = zis.getNextEntry()) != null) {
+                if (++entryCount > 256) throw V2Exception.invalidInput("XLSX 条目数量超出上限", "/fileId");
                 String name = e.getName();
                 if (name.contains("..")) throw V2Exception.invalidInput("XLSX 包含非法路径条目", "/fileId");
                 String lower = name.toLowerCase();
@@ -184,12 +186,36 @@ public final class TabularCodec {
             throw V2Exception.invalidInput("无法解析 XLSX 文件: " + ex.getMessage(), "/fileId");
         }
 
+        // Reject external relationships (TargetMode="External") in any .rels entry
+        for (var en : entries.entrySet()) {
+            if (en.getKey().toLowerCase().endsWith(".rels")) {
+                Document relsDoc = parseXmlSecure(en.getValue());
+                NodeList rels = relsDoc.getElementsByTagNameNS("*", "Relationship");
+                for (int i = 0; i < rels.getLength(); i++) {
+                    Element rel = (Element) rels.item(i);
+                    if ("External".equalsIgnoreCase(rel.getAttribute("TargetMode"))) {
+                        throw V2Exception.invalidInput("禁止上传包含外部引用(TargetMode=External)的表格文件", "/fileId");
+                    }
+                }
+            }
+        }
+
         List<String> sharedStrings = new ArrayList<>();
         if (entries.containsKey("xl/sharedStrings.xml")) {
             Document ssDoc = parseXmlSecure(entries.get("xl/sharedStrings.xml"));
             NodeList sis = ssDoc.getElementsByTagNameNS("*", "si");
             for (int i = 0; i < sis.getLength(); i++) {
                 sharedStrings.add(sis.item(i).getTextContent());
+            }
+        }
+
+        // Check all worksheets for formulas before parsing primary sheet
+        for (var en : entries.entrySet()) {
+            if (en.getKey().startsWith("xl/worksheets/") && en.getKey().endsWith(".xml")) {
+                Document wsDoc = parseXmlSecure(en.getValue());
+                if (wsDoc.getElementsByTagNameNS("*", "f").getLength() > 0) {
+                    throw V2Exception.invalidInput("禁止上传包含公式的表格文件", "/fileId");
+                }
             }
         }
 
@@ -202,9 +228,6 @@ public final class TabularCodec {
         if (sheetBytes == null) throw V2Exception.invalidInput("XLSX 缺少工作表 sheet1.xml", "/fileId");
 
         Document sheetDoc = parseXmlSecure(sheetBytes);
-        if (sheetDoc.getElementsByTagNameNS("*", "f").getLength() > 0) {
-            throw V2Exception.invalidInput("禁止上传包含公式的表格文件", "/fileId");
-        }
 
         List<List<String>> parsed = new ArrayList<>();
         NodeList rowNodes = sheetDoc.getElementsByTagNameNS("*", "row");

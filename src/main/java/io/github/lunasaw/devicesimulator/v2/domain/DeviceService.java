@@ -310,7 +310,16 @@ public final class DeviceService {
         synchronized (this) {
             deviceId = "D" + devSeq.incrementAndGet();
             ObjectNode cfg = buildNewDeviceConfig(sceneId, body, deviceId, false);
-            if (explicitIdentity != null) cfg.set("identity", explicitIdentity.deepCopy());
+            if (explicitIdentity != null) {
+                ObjectNode targetId = (ObjectNode) cfg.path("identity");
+                explicitIdentity.fields().forEachRemaining(e -> targetId.set(e.getKey(), e.getValue().deepCopy()));
+                ids.releaseOwner(deviceId);
+                List<String> chCodes = new ArrayList<>();
+                for (JsonNode c : cfg.path("channels")) {
+                    if (c.has("gbId")) chCodes.add(c.path("gbId").asText());
+                }
+                ids.claimExisting(targetId, chCodes, deviceId);
+            }
             rec = new DeviceRecord(sceneId, deviceId, cfg);
             byScene.computeIfAbsent(sceneId, k -> new LinkedHashMap<>()).put(deviceId, rec);
             persistDeviceLocked(rec);
@@ -349,7 +358,8 @@ public final class DeviceService {
         JsonNode ov = body.path("overrides");
 
         String kind = ov.has("kind") ? ov.path("kind").asText() : val.path("kind").asText("IPC");
-        String name = ov.has("name") ? ov.path("name").asText() : defs.path("name").asText(kind) + "-" + ownerId;
+        String name = ov.has("name") ? ov.path("name").asText()
+                : (body.has("name") ? body.path("name").asText() : defs.path("name").asText(kind) + "-" + ownerId);
         if (name.isBlank()) throw V2Exception.invalidInput("设备名称不能为空白", "/overrides/name");
 
         ArrayNode protocols = (ArrayNode) (ov.has("protocols") ? ov.path("protocols").deepCopy() : defs.path("protocols").deepCopy());
@@ -433,7 +443,14 @@ public final class DeviceService {
         cfg.set("faultRules", ov.has("faultRules") ? ov.path("faultRules").deepCopy() : StrictJson.arr());
         if (ov.has("track")) cfg.set("track", ov.path("track").deepCopy());
         else if (defs.has("track")) cfg.set("track", defs.path("track").deepCopy());
-        cfg.set("groupIds", ov.has("groupIds") ? ov.path("groupIds").deepCopy() : StrictJson.arr());
+        ArrayNode gIds;
+        if (ov.has("groupIds")) {
+            gIds = (ArrayNode) ov.path("groupIds").deepCopy();
+        } else {
+            gIds = StrictJson.arr();
+            if (body.has("groupId") && !body.path("groupId").asText().isBlank()) gIds.add(body.path("groupId").asText());
+        }
+        cfg.set("groupIds", gIds);
         if (ov.has("onvifCredentialRef")) cfg.put("onvifCredentialRef", ov.path("onvifCredentialRef").asText());
         return cfg;
     }
@@ -757,7 +774,7 @@ public final class DeviceService {
                 RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
                 plans.verify(planId, "factoryReset", fingerprint,
                         "freset:" + sceneId + ":" + deviceId + ":" + rec.revision + ":" + allSessionsForDevice(rec), confirmed);
-                if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("恢复出厂必须 confirm=true");
+                if (!"RESET".equals(body.path("confirm").asText())) throw V2Exception.planRequired("恢复出厂必须 confirm=RESET");
             }
         }, handle -> {
             synchronized (this) {
@@ -811,7 +828,7 @@ public final class DeviceService {
                 RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
                 plans.verify(planId, "deleteDevice", fingerprint,
                         "deldev:" + sceneId + ":" + deviceId + ":" + rec.revision + ":" + allSessionsForDevice(rec), confirmed);
-                if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("删除设备必须 confirm=true");
+                if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除设备必须 confirm=DELETE");
                 if (!findReferencingNvrsLocked(sceneId, deviceId).isEmpty()) {
                     throw V2Exception.resourceConflict("设备仍被 NVR 引用，禁止删除", "/deviceId", target);
                 }
@@ -911,6 +928,22 @@ public final class DeviceService {
         });
     }
 
+    public synchronized List<ObjectNode> previewStartConflicts(String sceneId) {
+        List<ObjectNode> issues = new ArrayList<>();
+        for (DeviceRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
+            List<String> chCodes = new ArrayList<>();
+            for (JsonNode c : rec.active.path("channels")) {
+                if (c.has("gbId")) chCodes.add(c.path("gbId").asText());
+            }
+            List<String> conflicts = ids.findConflicts(rec.active.path("identity"), chCodes, rec.deviceId);
+            for (String msg : conflicts) {
+                issues.add(V2Exception.resourceConflict("启动场景前发现身份冲突: " + msg,
+                        "/identity", StrictJson.obj().put("kind", "DEVICE").put("id", rec.deviceId).put("sceneId", sceneId)).toIssueNode());
+            }
+        }
+        return issues;
+    }
+
     public synchronized void startSceneDevices(String sceneId) {
         for (DeviceRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
             if ("IPC".equals(rec.active.path("kind").asText())) startDeviceLocked(rec);
@@ -945,6 +978,7 @@ public final class DeviceService {
             String newId = "D" + devSeq.incrementAndGet();
             devMap.put(src.deviceId, newId);
         }
+        Map<String, String> groupIdMap = groups.copyGroups(srcSceneId, dstSceneId, devMap);
         for (DeviceRecord src : srcList) {
             String newId = devMap.get(src.deviceId);
             ObjectNode cfg = src.saved.deepCopy();
@@ -969,11 +1003,16 @@ public final class DeviceService {
                     if (mapped != null) ((ObjectNode) up).put("peerId", mapped);
                 }
             }
+            ArrayNode remappedGroups = StrictJson.arr();
+            for (JsonNode g : cfg.path("groupIds")) {
+                String mappedG = groupIdMap.get(g.asText());
+                if (mappedG != null) remappedGroups.add(mappedG);
+            }
+            cfg.set("groupIds", remappedGroups);
             DeviceRecord copy = new DeviceRecord(dstSceneId, newId, cfg);
             byScene.computeIfAbsent(dstSceneId, k -> new LinkedHashMap<>()).put(newId, copy);
             persistDeviceLocked(copy);
         }
-        groups.copyGroups(srcSceneId, dstSceneId, devMap);
         return devMap;
     }
 
@@ -981,7 +1020,7 @@ public final class DeviceService {
         DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(deviceId);
         if (rec == null) return false;
         ObjectNode upper = findUpperByPeer(rec.active, peerId);
-        if (upper == null) return true; // Local peer not listed in explicit uppers -> allow if channel exists
+        if (upper == null) return rec.channels.containsKey(channelId);
         if (!upper.has("grants")) return rec.channels.containsKey(channelId);
         for (JsonNode g : upper.path("grants")) {
             if (channelId.equals(g.path("channelId").asText())) return true;
@@ -1044,19 +1083,52 @@ public final class DeviceService {
         return out;
     }
 
-    public record DeviceBaseline(String deviceId, long revision, String power, ObjectNode savedCopy) {}
+    public synchronized long deviceRevision(String sceneId, String deviceId) {
+        return requireRecord(sceneId, deviceId).revision;
+    }
+
+    public synchronized List<String> activeSessionsForDevice(String sceneId, String deviceId) {
+        return allSessionsForDevice(requireRecord(sceneId, deviceId));
+    }
+
+    public synchronized boolean isDeviceOnline(String sceneId, String deviceId) {
+        DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(deviceId);
+        return rec != null && "ON".equals(rec.power);
+    }
+
+    public record DeviceBaseline(String deviceId, long revision, String power, ObjectNode savedCopy,
+                                 Map<String, String> bindingStates, List<String> activeSessions) {}
 
     public synchronized DeviceBaseline captureBaseline(String sceneId, String deviceId) {
         DeviceRecord rec = requireRecord(sceneId, deviceId);
-        return new DeviceBaseline(deviceId, rec.revision, rec.power, rec.saved.deepCopy());
+        Map<String, String> bStates = new LinkedHashMap<>();
+        rec.bindingsByPeer.forEach((peerId, b) -> bStates.put(peerId, b.path("state").asText("IDLE")));
+        return new DeviceBaseline(deviceId, rec.revision, rec.power, rec.saved.deepCopy(),
+                Map.copyOf(bStates), allSessionsForDevice(rec));
     }
 
-    /** Restores baseline only if revision has not drifted externally (unless force=true via cleanup retry). */
+    /** Restores baseline only if revision, binding states (e.g. MANUAL_OFF), and external sessions have not drifted. */
     public synchronized boolean restoreBaseline(String sceneId, DeviceBaseline baseline, boolean force) {
         DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(baseline.deviceId());
         if (rec == null) return true;
-        if (!force && rec.revision != baseline.revision()) {
-            return false; // External concurrent modification detected: do not silently overwrite!
+        if (!force) {
+            if (rec.revision != baseline.revision()) {
+                return false;
+            }
+            for (var e : rec.bindingsByPeer.entrySet()) {
+                String curState = e.getValue().path("state").asText("IDLE");
+                String prevState = baseline.bindingStates().get(e.getKey());
+                if ("MANUAL_OFF".equals(curState) && !"MANUAL_OFF".equals(prevState)) {
+                    return false;
+                }
+                if (prevState != null && !prevState.equals(curState) && !"IDLE".equals(prevState)) {
+                    return false;
+                }
+            }
+            Set<String> baseSessions = new HashSet<>(baseline.activeSessions());
+            for (String s : allSessionsForDevice(rec)) {
+                if (!baseSessions.contains(s)) return false;
+            }
         }
         if ("ON".equals(baseline.power())) startDeviceLocked(rec);
         else stopDeviceLocked(rec);
@@ -1081,8 +1153,7 @@ public final class DeviceService {
 
     public synchronized void patchDeviceDirectly(String sceneId, String deviceId, ObjectNode patch, String apply) {
         DeviceRecord rec = requireRecord(sceneId, deviceId);
-        ObjectNode next = rec.saved.deepCopy();
-        patch.fields().forEachRemaining(e -> next.set(e.getKey(), e.getValue().deepCopy()));
+        ObjectNode next = applyDevicePatch(rec.saved, patch);
         rec.saved = next;
         rec.revision++;
         if (!"LATER".equals(apply)) {
@@ -1091,7 +1162,7 @@ public final class DeviceService {
             rec.applyState = "ACTIVE";
             rec.initRuntimeChannelsFromActive();
         } else {
-            rec.applyState = "PENDING_APPLY";
+            rec.applyState = "PENDING";
         }
         persistDeviceLocked(rec);
         runtime.bumpInstanceRevision();

@@ -67,7 +67,7 @@ class OpenApiContractConformanceTest {
                 assertJsonResponse(http, validator, catalog, "DS2CapabilitiesPage", 200,
                         req(base + "/sim/v2/capabilities?limit=10", token, runId).GET().build());
 
-                ObjectNode settings = assertJsonResponse(http, validator, catalog, "DS2SettingsView", 200,
+                ObjectNode settings = assertJsonResponse(http, validator, catalog, "DS2SettingsState", 200,
                         req(base + "/sim/v2/settings", token, runId).GET().build());
                 assertThat(settings.path("revision").asLong()).isGreaterThanOrEqualTo(1L);
 

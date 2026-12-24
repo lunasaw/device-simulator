@@ -157,7 +157,7 @@ public final class V2Application implements AutoCloseable {
             @Override public int runningDeviceCount(String sceneId) { return devices.countRunningDevices(sceneId); }
             @Override public int peerCount(String sceneId) { return peers.countPeers(sceneId); }
             @Override public List<String> activeSessions(String sceneId) { return labs.activeSessionIdsForScene(sceneId); }
-            @Override public List<ObjectNode> previewStartIssues(String sceneId) { return List.of(); }
+            @Override public List<ObjectNode> previewStartIssues(String sceneId) { return devices.previewStartConflicts(sceneId); }
 
             @Override public void startSceneObjects(String sceneId) {
                 peers.startScenePeers(sceneId);
@@ -182,12 +182,29 @@ public final class V2Application implements AutoCloseable {
 
             @Override public void copySceneObjects(String sourceSceneId, String targetSceneId, String identityMode) {
                 Map<String, String> peerMap = peers.copyScenePeers(sourceSceneId, targetSceneId);
-                devices.copySceneDevices(sourceSceneId, targetSceneId, identityMode, peerMap);
+                Map<String, String> devMap = devices.copySceneDevices(sourceSceneId, targetSceneId, identityMode, peerMap);
+                peers.remapLowerPeerReferences(targetSceneId, peerMap, devMap);
                 recipes.copySceneRecipes(sourceSceneId, targetSceneId);
             }
 
             @Override public void importSceneObjects(String targetSceneId, ObjectNode sceneDocument, String identityMode) {
-                // Imported scene metadata is created by SceneService; optional devices/peers arrays can be hydrated if present
+                if (sceneDocument == null) return;
+                if (sceneDocument.path("peers").isArray()) {
+                    for (var p : sceneDocument.path("peers")) {
+                        if (p.isObject()) peers.createPeerDirectly(targetSceneId, (ObjectNode) p.deepCopy(), false);
+                    }
+                }
+                if (sceneDocument.path("devices").isArray()) {
+                    for (var d : sceneDocument.path("devices")) {
+                        if (d.isObject()) {
+                            ObjectNode req = (ObjectNode) d.deepCopy();
+                            req.put("startNow", false);
+                            if (!req.has("templateId")) req.put("templateId", "ipc-hd");
+                            devices.createDeviceDirectly(targetSceneId, req,
+                                    "PRESERVE".equals(identityMode) && req.has("identity") ? (ObjectNode) req.path("identity") : null);
+                        }
+                    }
+                }
             }
 
             @Override public Map<String, String> provisionDemoObjects(String sceneId, String protocol, String viewId) {
@@ -257,6 +274,13 @@ public final class V2Application implements AutoCloseable {
     }
 
     private void reloadAllAfterRestore() {
+        plans.clearAll();
+        cursors.invalidateAll();
+        ports.clearAll();
+        labs.clearAll();
+        previews.clearAll();
+        timeline.clearAll();
+        physical.clearAll();
         settings.reloadFromDisk();
         templates.reloadFromDisk();
         scenes.reloadFromDisk();
@@ -266,7 +290,6 @@ public final class V2Application implements AutoCloseable {
         recipes.reloadFromDisk();
         testCenter.reloadFromDisk();
         reports.reloadFromDisk();
-        runtime.bumpInstanceRevision();
     }
 
     public OpenApiCatalog catalog() { return catalog; }

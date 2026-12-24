@@ -124,7 +124,8 @@ class M6TestCenterTest {
             ObjectNode recBody1 = StrictJson.obj().put("name", "混合NVR配方");
             recBody1.set("recipe", StrictJson.obj().put("type", "GENERATION").set("generation", genSpec));
             ObjectNode saveRecOp = await(ops, recipes.saveRecipe(ops, "rec-1", "fp-rec1", "S1", recBody1));
-            String recipeId = saveRecOp.path("recipeId").asText();
+            assertThat(validator.validate(catalog.schema("DS2Operation"), saveRecOp)).isEmpty();
+            String recipeId = saveRecOp.path("results").get(0).path("target").path("id").asText();
             assertThat(validator.validate(catalog.schema("DS2SavedRecipe"), recipes.getRecipe("S1", recipeId))).isEmpty();
 
             ObjectNode recBody2 = StrictJson.obj().put("name", "混合NVR配方-v2");

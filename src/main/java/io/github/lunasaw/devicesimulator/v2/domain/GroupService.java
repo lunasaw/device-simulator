@@ -105,10 +105,13 @@ public final class GroupService {
         if (changed) persistSceneGroupsLocked(sceneId);
     }
 
-    public synchronized void copyGroups(String srcSceneId, String dstSceneId, Map<String, String> deviceIdMap) {
+    public synchronized Map<String, String> copyGroups(String srcSceneId, String dstSceneId, Map<String, String> deviceIdMap) {
+        Map<String, String> groupIdMap = new LinkedHashMap<>();
         Map<String, ObjectNode> dstMap = byScene.computeIfAbsent(dstSceneId, k -> new LinkedHashMap<>());
         for (ObjectNode src : byScene.getOrDefault(srcSceneId, Map.of()).values()) {
+            String srcGid = src.path("groupId").asText();
             String newGid = "G" + seq.incrementAndGet();
+            groupIdMap.put(srcGid, newGid);
             ObjectNode copy = StrictJson.obj()
                     .put("groupId", newGid)
                     .put("sceneId", dstSceneId)
@@ -122,6 +125,7 @@ public final class GroupService {
             dstMap.put(newGid, copy);
         }
         persistSceneGroupsLocked(dstSceneId);
+        return groupIdMap;
     }
 
     public synchronized void deleteSceneGroups(String sceneId) {
@@ -208,7 +212,7 @@ public final class GroupService {
             long rev = cur.path("revision").asLong();
             RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
             plans.verify(planId, "deleteGroup", fingerprint, "delgrp:" + sceneId + ":" + groupId + ":" + rev, confirmed);
-            if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("删除分组必须 confirm=true");
+            if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除分组必须 confirm=DELETE");
         }, handle -> {
             synchronized (this) {
                 Map<String, ObjectNode> map = byScene.get(sceneId);

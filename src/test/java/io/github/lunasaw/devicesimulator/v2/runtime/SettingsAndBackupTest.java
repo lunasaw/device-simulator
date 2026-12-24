@@ -33,7 +33,7 @@ class SettingsAndBackupTest {
         try (OperationEngine ops = new OperationEngine(store, runtime.instanceId(), runtime.runId())) {
             ObjectNode initial = settings.getState();
             assertThat(initial.path("revision").asLong()).isEqualTo(1L);
-            assertThat(initial.path("applyState").asText()).isEqualTo("APPLIED");
+            assertThat(initial.path("applyState").asText()).isEqualTo("ACTIVE");
 
             ObjectNode nextCfg = (ObjectNode) initial.path("active").deepCopy();
             nextCfg.put("maxDevices", 80);
@@ -110,7 +110,7 @@ class SettingsAndBackupTest {
             assertThat(settings.getState().path("active").path("maxDevices").asInt()).isEqualTo(77);
 
             // Preview restore (no If-Match required per P2/P3)
-            ObjectNode restoreBody = StrictJson.obj().put("confirm", true);
+            ObjectNode restoreBody = StrictJson.obj().put("confirm", "RESTORE");
             ObjectNode restorePlan = backups.previewRestore(backupId, restoreBody, "fp-res-1");
             assertThat(restorePlan.path("executable").asBoolean()).isTrue();
             assertThat(restorePlan.path("requiresConfirmation").asBoolean()).isTrue();

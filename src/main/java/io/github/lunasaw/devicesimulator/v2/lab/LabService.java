@@ -94,6 +94,15 @@ public final class LabService {
         this.previews.setReceiverDecodedPredicate(this::isSessionDecoded);
     }
 
+    public void clearAll() {
+        labs.clear();
+        queryResults.clear();
+        sessions.clear();
+        subscriptions.clear();
+        notificationsBySub.clear();
+        captures.clear();
+    }
+
     private boolean isSessionDecoded(String sceneId, String sessionId) {
         ObjectNode s = sessions.get(sessionId);
         if (s == null || !sceneId.equals(s.path("sceneId").asText())) return false;
@@ -547,6 +556,17 @@ public final class LabService {
                 if (seek.isBefore(ws) || !seek.isBefore(we)) {
                     throw V2Exception.unprocessable("PRECONDITION", "定位时刻超出可用录像窗口，已保留原游标", "调整定位时间至有效片段内");
                 }
+                String devId = s.path("target").path("deviceId").asText("");
+                if (!devId.isEmpty() && devices.existsInScene(sceneId, devId)) {
+                    JsonNode gaps = devices.getDevice(sceneId, devId).path("active").path("archive").path("gaps");
+                    for (JsonNode g : gaps) {
+                        Instant gs = Instant.parse(g.path("start").asText());
+                        Instant ge = Instant.parse(g.path("end").asText());
+                        if (!seek.isBefore(gs) && seek.isBefore(ge)) {
+                            throw V2Exception.unprocessable("PRECONDITION", "定位时刻落在录像缺口内，已保留原游标", "调整定位时间避开缺口");
+                        }
+                    }
+                }
             }
         }, handle -> {
             ObjectNode s = sessions.get(sessionId);
@@ -571,13 +591,16 @@ public final class LabService {
             getSession(sceneId, sessionId);
         }, handle -> {
             ObjectNode s = sessions.get(sessionId);
+            String lid = s.path("labId").asText(null);
+            boolean external = lid != null && labs.containsKey(lid) && isExternalPair(sceneId, labs.get(lid).pair);
             ObjectNode cleanup = s.has("cleanup") ? (ObjectNode) s.get("cleanup").deepCopy()
-                    : StrictJson.obj().put("local", "RELEASED").put("remote", "CONFIRMED").put("restored", "NOT_APPLICABLE");
+                    : StrictJson.obj().put("local", "RELEASED")
+                    .put("remote", external ? "UNCONFIRMED" : "CONFIRMED")
+                    .put("restored", "NOT_NEEDED");
             if (!cleanup.has("remaining")) cleanup.putArray("remaining");
             if (!"RELEASED".equals(s.path("state").asText())) {
                 s.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
                 s.set("cleanup", cleanup.deepCopy());
-                String lid = s.path("labId").asText(null);
                 if (lid != null && labs.containsKey(lid)) {
                     LabRecord l = labs.get(lid);
                     recordAction(l, handle.operationId(), "stopSession", (ObjectNode) l.pair.path("responder"),
@@ -633,14 +656,22 @@ public final class LabService {
         return out;
     }
 
+    private ObjectNode requireSubscriptionInScene(String sceneId, String subId) {
+        scenes.requireExists(sceneId);
+        ObjectNode sub = subscriptions.get(subId);
+        if (sub == null) throw V2Exception.notFound("未找到订阅: " + subId);
+        LabRecord l = labs.get(sub.path("labId").asText());
+        if (l == null || !sceneId.equals(l.sceneId)) throw V2Exception.notFound("场景 " + sceneId + " 中未找到订阅: " + subId);
+        return sub;
+    }
+
     public ObjectNode subscriptionControl(OperationEngine ops, String requestId, String fingerprint,
                                           String sceneId, String subId, ObjectNode body) {
         ObjectNode target = StrictJson.obj().put("kind", "SUBSCRIPTION").put("id", subId).put("sceneId", sceneId);
         return ops.submit(requestId, fingerprint, "subscriptionControl", List.of(target), () -> {
-            scenes.requireExists(sceneId);
-            if (!subscriptions.containsKey(subId)) throw V2Exception.notFound("未找到订阅: " + subId);
+            requireSubscriptionInScene(sceneId, subId);
         }, handle -> {
-            ObjectNode sub = subscriptions.get(subId);
+            ObjectNode sub = requireSubscriptionInScene(sceneId, subId);
             String action = body.path("action").asText();
             if ("RENEW".equals(action)) {
                 int secs = body.path("expiresSeconds").asInt(300);
@@ -656,8 +687,7 @@ public final class LabService {
 
     public ObjectNode listNotifications(String sceneId, String subId, Long after, String cursor,
                                         int limit, CursorCodec cursors, String filterHash) {
-        scenes.requireExists(sceneId);
-        if (!subscriptions.containsKey(subId)) throw V2Exception.notFound("未找到订阅: " + subId);
+        requireSubscriptionInScene(sceneId, subId);
         if (after != null && cursor != null) {
             throw V2Exception.invalidInput("after 与 cursor 互斥，不能同时传入", "/after");
         }

@@ -154,8 +154,8 @@ public final class BackupManager {
             String impact = buildRestoreImpactSignature(backupId, runtime.instanceRevision(),
                     activeSessionsSupplier.get(), objectInventorySupplier.get());
             plans.verify(planId, "restore", fingerprint, impact, confirmed);
-            if (!body.path("confirm").asBoolean(false)) {
-                throw V2Exception.planRequired("覆盖恢复正文 confirm 必须为 true");
+            if (!"RESTORE".equals(body.path("confirm").asText())) {
+                throw V2Exception.planRequired("覆盖恢复正文 confirm 必须为 RESTORE");
             }
         }, handle -> performRestoreAtomic(backupId, target));
     }
@@ -237,7 +237,7 @@ public final class BackupManager {
             long rev = meta.path("revision").asLong();
             RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
             plans.verify(planId, "deleteBackup", fingerprint, "delbk:" + backupId + ":" + rev, confirmed);
-            if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("删除备份必须 confirm=true");
+            if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除备份必须 confirm=DELETE");
         }, handle -> {
             store.deleteRecursive(backupsDir.resolve(backupId));
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");

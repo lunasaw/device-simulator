@@ -138,7 +138,7 @@ class M2SceneTemplateGroupTest {
             ObjectNode demoOp = ops.awaitTerminal(demoRcpt.path("operationId").asText(), 3000);
             String demoSceneId = demoOp.path("sceneId").asText();
             assertThat(scenes.getScene(demoSceneId).path("demo").asBoolean()).isTrue();
-            ObjectNode resetBody = StrictJson.obj().put("confirm", true);
+            ObjectNode resetBody = StrictJson.obj().put("confirm", "RESET");
             ObjectNode resetPlan = scenes.previewResetDemo(demoSceneId, 1L, resetBody, "fp-rd");
             ObjectNode resetRcpt = scenes.executeResetDemo(ops, "req-rd", "fp-rd", demoSceneId, 1L,
                     resetPlan.path("planId").asText(), true, resetBody);

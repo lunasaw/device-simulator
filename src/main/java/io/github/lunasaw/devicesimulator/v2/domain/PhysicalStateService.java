@@ -37,6 +37,10 @@ public final class PhysicalStateService {
 
     public void setPlanEngine(PlanEngine plans) { this.plans = plans; }
 
+    public synchronized void clearAll() {
+        faultsByDevice.clear();
+    }
+
     public synchronized String findActivePowerLossFault(String sceneId, String deviceId) {
         Map<String, ObjectNode> map = faultsByDevice.get(sceneId + "/" + deviceId);
         if (map == null) return null;
@@ -233,7 +237,7 @@ public final class PhysicalStateService {
         if (lines.length < 2 || !"longitude,latitude,altitudeM,dwellSeconds".equals(lines[0].strip())) {
             throw V2Exception.invalidInput("轨迹 CSV 表头必须为 longitude,latitude,altitudeM,dwellSeconds", "/fileId");
         }
-        ObjectNode track = StrictJson.obj().put("mode", "ROUTE").put("speedMps", 1.0).put("loop", "ONCE");
+        ObjectNode track = StrictJson.obj().put("mode", "ROUTE").put("speedMps", 1.0).put("repeat", "ONCE");
         ArrayNode pts = track.putArray("points");
         for (int i = 1; i < lines.length; i++) {
             if (lines[i].isBlank()) continue;
@@ -339,7 +343,7 @@ public final class PhysicalStateService {
         ObjectNode target = StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId);
         return ops.submit(requestId, fingerprint, "injectFault", List.of(target), () -> {
             synchronized (devices) { devices.requireRecord(sceneId, deviceId); }
-            if (plans != null && planId != null) {
+            if (plans != null) {
                 plans.verify(planId, "injectFault", fingerprint, "fault:" + sceneId + ":" + deviceId + ":" + PlanEngine.resolveBodyFp(fingerprint), false);
             }
         }, handle -> {

@@ -21,6 +21,9 @@ public final class OpenApiSchemaValidator {
     }
 
     public List<ValidationError> validate(JsonNode schemaNode, JsonNode instance) {
+        if (schemaNode == null || schemaNode.isMissingNode()) {
+            throw new IllegalArgumentException("Schema must not be null or missing");
+        }
         List<ValidationError> errors = new ArrayList<>();
         validateNode(schemaNode, instance, "", errors);
         return errors;

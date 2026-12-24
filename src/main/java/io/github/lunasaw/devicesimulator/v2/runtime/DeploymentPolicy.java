@@ -137,8 +137,12 @@ public final class DeploymentPolicy {
         return c != null && c.path("ready").asBoolean(false);
     }
 
+    private final Map<String, ObjectNode> discoveredEndpoints = new LinkedHashMap<>();
+
     public List<ObjectNode> listEndpoints() {
-        return endpoints.values().stream()
+        Map<String, ObjectNode> merged = new LinkedHashMap<>(endpoints);
+        discoveredEndpoints.forEach(merged::putIfAbsent);
+        return merged.values().stream()
                 .sorted(Comparator.comparing(n -> n.path("targetRef").asText()))
                 .map(ObjectNode::deepCopy).toList();
     }
@@ -150,7 +154,7 @@ public final class DeploymentPolicy {
 
     public void registerDiscoveredEndpoint(ObjectNode endpoint) {
         String ref = endpoint.path("targetRef").asText();
-        endpoints.put(ref, endpoint.deepCopy());
+        discoveredEndpoints.put(ref, endpoint.deepCopy());
     }
 
     public void validateTargetRef(String targetRef) {

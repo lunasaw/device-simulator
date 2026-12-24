@@ -211,7 +211,7 @@ class M3DevicePhysicalPreviewTest {
             });
 
             // Delete IPC referenced by NVR -> preview non-executable
-            ObjectNode delIpcBody = StrictJson.obj().put("confirm", true);
+            ObjectNode delIpcBody = StrictJson.obj().put("confirm", "DELETE");
             ObjectNode delIpcPlan = devices.previewDelete("S1", ipcId, devices.getDevice("S1", ipcId).path("revision").asLong(), delIpcBody, "fp-delipc");
             assertThat(delIpcPlan.path("executable").asBoolean()).isFalse();
 

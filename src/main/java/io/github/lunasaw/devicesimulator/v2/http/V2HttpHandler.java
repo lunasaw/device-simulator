@@ -39,7 +39,7 @@ public final class V2HttpHandler {
         String method = exchange.getRequestMethod().toUpperCase(Locale.ROOT);
         String rawPath = exchange.getRequestURI().getRawPath();
         String suppliedIdem = exchange.getRequestHeaders().getFirst("Idempotency-Key");
-        String fallbackRequestId = (suppliedIdem != null && !suppliedIdem.isBlank())
+        String fallbackRequestId = (!"GET".equals(method) && suppliedIdem != null && !suppliedIdem.isBlank())
                 ? suppliedIdem : "err-" + UUID.randomUUID().toString().substring(0, 12);
 
         try {
@@ -196,7 +196,11 @@ public final class V2HttpHandler {
                     if (!rawVal.matches("-?[0-9]+")) throw new NumberFormatException();
                     yield StrictJson.MAPPER.getNodeFactory().numberNode(Long.parseLong(rawVal));
                 }
-                case "number" -> StrictJson.MAPPER.getNodeFactory().numberNode(Double.parseDouble(rawVal));
+                case "number" -> {
+                    double d = Double.parseDouble(rawVal);
+                    if (!Double.isFinite(d)) throw new NumberFormatException();
+                    yield StrictJson.MAPPER.getNodeFactory().numberNode(d);
+                }
                 case "boolean" -> {
                     if (!"true".equals(rawVal) && !"false".equals(rawVal)) {
                         throw V2Exception.invalidInput("布尔参数必须为 true 或 false", pointer);

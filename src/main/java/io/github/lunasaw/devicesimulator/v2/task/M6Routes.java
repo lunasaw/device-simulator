@@ -18,6 +18,7 @@ public final class M6Routes {
                 ops.assertNotConsumedForPreview(ctx.requestId());
                 return tc.previewBatch(sid, ctx.body(), M1Routes.bodyFp(ctx));
             }
+            M1Routes.requireExecute(ctx);
             return tc.executeBatch(ops, ctx.requestId(), ctx.requestFingerprint(),
                     sid, ctx.planId(), ctx.confirmed(), ctx.body());
         });
@@ -42,6 +43,7 @@ public final class M6Routes {
                 ops.assertNotConsumedForPreview(ctx.requestId());
                 return recipes.previewDelete(sid, rid, ctx.ifMatchRevision(), ctx.body(), M1Routes.bodyFp(ctx));
             }
+            M1Routes.requireExecute(ctx);
             return recipes.executeDelete(ops, ctx.requestId(), ctx.requestFingerprint(),
                     sid, rid, ctx.ifMatchRevision(), ctx.planId(), ctx.confirmed(), ctx.body());
         });
@@ -57,6 +59,7 @@ public final class M6Routes {
                 ops.assertNotConsumedForPreview(ctx.requestId());
                 return tc.previewPressure(sid, ctx.body(), M1Routes.bodyFp(ctx));
             }
+            M1Routes.requireExecute(ctx);
             return tc.executePressure(ops, ctx.requestId(), ctx.requestFingerprint(),
                     sid, ctx.planId(), ctx.body());
         });
@@ -68,6 +71,7 @@ public final class M6Routes {
                 ops.assertNotConsumedForPreview(ctx.requestId());
                 return tc.previewCompatibility(sid, ctx.body(), M1Routes.bodyFp(ctx));
             }
+            M1Routes.requireExecute(ctx);
             return tc.executeCompatibility(ops, ctx.requestId(), ctx.requestFingerprint(),
                     sid, ctx.planId(), ctx.body());
         });
@@ -107,6 +111,7 @@ public final class M6Routes {
                 ops.assertNotConsumedForPreview(ctx.requestId());
                 return tc.previewRetryItems(sid, tid, ctx.body(), M1Routes.bodyFp(ctx));
             }
+            M1Routes.requireExecute(ctx);
             return tc.executeRetryItems(ops, ctx.requestId(), ctx.requestFingerprint(),
                     sid, tid, ctx.planId(), ctx.body());
         });

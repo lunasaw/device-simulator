@@ -45,14 +45,15 @@ public final class SettingsService {
             this.saved = defaults.deepCopy();
             this.revision = 1L;
             this.activeRevision = 1L;
-            this.applyState = "APPLIED";
+            this.applyState = "ACTIVE";
             persistLocked();
         } else {
             this.active = (ObjectNode) persisted.path("active").deepCopy();
             this.saved = (ObjectNode) persisted.path("saved").deepCopy();
             this.revision = persisted.path("revision").asLong(1L);
             this.activeRevision = persisted.path("activeRevision").asLong(1L);
-            this.applyState = persisted.path("applyState").asText("APPLIED");
+            String loadedApply = persisted.path("applyState").asText("ACTIVE");
+            this.applyState = "APPLIED".equals(loadedApply) ? "ACTIVE" : loadedApply;
         }
     }
 
@@ -110,7 +111,7 @@ public final class SettingsService {
         saved.set("autoStartSceneIds", nextIds);
         revision++;
         activeRevision = revision;
-        applyState = "APPLIED";
+        applyState = "ACTIVE";
         persistLocked();
         runtime.bumpInstanceRevision();
     }
@@ -159,7 +160,7 @@ public final class SettingsService {
             runtimeApplier.accept(candidate.deepCopy());
             active = candidate.deepCopy();
             activeRevision = revision;
-            applyState = "APPLIED";
+            applyState = "ACTIVE";
             persistLocked();
             runtime.bumpInstanceRevision();
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -215,7 +216,7 @@ public final class SettingsService {
             saved = active.deepCopy();
             revision++;
             activeRevision = revision;
-            applyState = "APPLIED";
+            applyState = "ACTIVE";
             persistLocked();
             runtime.bumpInstanceRevision();
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -227,7 +228,7 @@ public final class SettingsService {
             runtimeApplier.accept(saved.deepCopy());
             active = saved.deepCopy();
             activeRevision = revision;
-            applyState = "APPLIED";
+            applyState = "ACTIVE";
             persistLocked();
             runtime.bumpInstanceRevision();
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");

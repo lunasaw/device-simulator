@@ -350,7 +350,7 @@ public final class SceneService {
             long rev = sc.path("revision").asLong();
             RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
             plans.verify(planId, "deleteScene", fingerprint, "delscene:" + sceneId + ":" + rev + ":" + hooks.activeSessions(sceneId), confirmed);
-            if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("删除场景必须 confirm=true");
+            if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除场景必须 confirm=DELETE");
         }, handle -> {
             hooks.stopSceneObjects(sceneId);
             hooks.deleteSceneObjects(sceneId);
@@ -423,7 +423,7 @@ public final class SceneService {
             long rev = sc.path("revision").asLong();
             RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
             plans.verify(planId, "resetDemo", fingerprint, "resetdemo:" + sceneId + ":" + rev + ":" + hooks.activeSessions(sceneId), confirmed);
-            if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("重置体验必须 confirm=true");
+            if (!"RESET".equals(body.path("confirm").asText())) throw V2Exception.planRequired("重置体验必须 confirm=RESET");
         }, handle -> {
             hooks.stopSceneObjects(sceneId);
             hooks.deleteSceneObjects(sceneId);

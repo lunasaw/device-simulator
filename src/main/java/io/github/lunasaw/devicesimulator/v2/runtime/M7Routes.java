@@ -56,6 +56,7 @@ public final class M7Routes {
                 ops.assertNotConsumedForPreview(ctx.requestId());
                 return reports.previewRetest(rid, ctx.body(), M1Routes.bodyFp(ctx));
             }
+            M1Routes.requireExecute(ctx);
             return reports.executeRetest(ops, ctx.requestId(), ctx.requestFingerprint(),
                     rid, ctx.planId(), ctx.body());
         });
@@ -67,6 +68,7 @@ public final class M7Routes {
                 ops.assertNotConsumedForPreview(ctx.requestId());
                 return reports.previewDelete(rid, ctx.ifMatchRevision(), ctx.body(), M1Routes.bodyFp(ctx));
             }
+            M1Routes.requireExecute(ctx);
             return reports.executeDelete(ops, ctx.requestId(), ctx.requestFingerprint(),
                     rid, ctx.ifMatchRevision(), ctx.planId(), ctx.confirmed(), ctx.body());
         });

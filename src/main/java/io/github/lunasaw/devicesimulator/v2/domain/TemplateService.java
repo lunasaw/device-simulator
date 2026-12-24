@@ -255,7 +255,7 @@ public final class TemplateService {
             long rev = cur.path("revision").asLong();
             RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
             plans.verify(planId, "deleteTemplate", fingerprint, "deltpl:" + templateId + ":" + rev, confirmed);
-            if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("删除模板必须 confirm=true");
+            if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除模板必须 confirm=DELETE");
         }, handle -> {
             synchronized (this) {
                 customs.remove(templateId);

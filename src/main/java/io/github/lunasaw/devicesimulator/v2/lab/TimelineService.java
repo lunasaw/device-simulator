@@ -37,6 +37,11 @@ public final class TimelineService {
         this.scenes = scenes;
     }
 
+    public void clearAll() {
+        byScene.clear();
+        byEvidenceId.clear();
+    }
+
     public String append(String sceneId, ObjectNode actor, ObjectNode recipient, String observation,
                          String protocol, String message, String phase, String operationId,
                          String labId, String sessionId, String bindingId, String subscriptionId,

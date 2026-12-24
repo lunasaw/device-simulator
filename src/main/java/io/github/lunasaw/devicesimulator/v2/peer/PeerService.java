@@ -316,7 +316,7 @@ public final class PeerService {
                         b.put("state", "MANUAL_OFF").put("heartbeat", "NONE");
                     }
                     case "PAUSE_HEARTBEAT" -> b.put("heartbeat", "PAUSED");
-                    case "RESUME_HEARTBEAT" -> b.put("heartbeat", "FRESH");
+                    case "RESUME_HEARTBEAT" -> b.put("heartbeat", "REGISTERED".equals(b.path("state").asText()) ? "FRESH" : "NONE");
                     default -> throw V2Exception.invalidInput("无效动作: " + action, "/action");
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -326,23 +326,32 @@ public final class PeerService {
         });
     }
 
+    private List<String> referencingDeviceIdsLocked(String sceneId, String peerId) {
+        List<String> ids = new ArrayList<>();
+        for (ObjectNode dev : devices.listDevices(sceneId, null, null, null, null)) {
+            for (JsonNode u : dev.path("saved").path("uppers")) {
+                if (peerId.equals(u.path("peerId").asText())) {
+                    ids.add(dev.path("status").path("deviceId").asText());
+                    break;
+                }
+            }
+        }
+        return ids;
+    }
+
     public synchronized ObjectNode previewDelete(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
         PeerRecord rec = requireRecord(sceneId, peerId);
         RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
         List<ObjectNode> issues = new ArrayList<>();
-        // Check if any device in scene references this peer in uppers
-        for (ObjectNode dev : devices.listDevices(sceneId, null, null, null, null)) {
-            for (JsonNode u : dev.path("saved").path("uppers")) {
-                if (peerId.equals(u.path("peerId").asText())) {
-                    issues.add(V2Exception.resourceConflict("测试端仍被设备引用，请先解除绑定", "/peerId",
-                            StrictJson.obj().put("kind", "DEVICE").put("id", dev.path("status").path("deviceId").asText()).put("sceneId", sceneId)).toIssueNode());
-                }
-            }
+        List<String> refIds = referencingDeviceIdsLocked(sceneId, peerId);
+        for (String did : refIds) {
+            issues.add(V2Exception.resourceConflict("测试端仍被设备引用，请先解除绑定", "/peerId",
+                    StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId)).toIssueNode());
         }
         ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
         ObjectNode rev = StrictJson.obj().put("revision", rec.revision);
         rev.set("target", target.deepCopy());
-        return plans.create("deletePeer", bodyFp, "delpeer:" + sceneId + ":" + peerId + ":" + rec.revision,
+        return plans.create("deletePeer", bodyFp, "delpeer:" + sceneId + ":" + peerId + ":" + rec.revision + ":" + refIds,
                 issues.isEmpty(), false, true, List.of(target), List.of(), StrictJson.arr(), issues, List.of(),
                 List.of(), List.of(rev), "IMMEDIATE", true, null);
     }
@@ -355,8 +364,12 @@ public final class PeerService {
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
                 RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
-                plans.verify(planId, "deletePeer", fingerprint, "delpeer:" + sceneId + ":" + peerId + ":" + rec.revision, confirmed);
-                if (!body.path("confirm").asBoolean(false)) throw V2Exception.planRequired("删除测试端必须 confirm=true");
+                List<String> refIds = referencingDeviceIdsLocked(sceneId, peerId);
+                plans.verify(planId, "deletePeer", fingerprint, "delpeer:" + sceneId + ":" + peerId + ":" + rec.revision + ":" + refIds, confirmed);
+                if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除测试端必须 confirm=DELETE");
+                if (!refIds.isEmpty()) {
+                    throw V2Exception.resourceConflict("测试端仍被设备引用，禁止删除", "/peerId", target);
+                }
             }
         }, handle -> {
             synchronized (this) {
@@ -528,6 +541,30 @@ public final class PeerService {
             persistPeerLocked(copy);
         }
         return peerMap;
+    }
+
+    public synchronized void remapLowerPeerReferences(String dstSceneId, Map<String, String> peerIdMap, Map<String, String> deviceIdMap) {
+        for (PeerRecord rec : byScene.getOrDefault(dstSceneId, Map.of()).values()) {
+            if (!"GB_LOWER".equals(rec.saved.path("role").asText())) continue;
+            boolean changed = false;
+            if (peerIdMap != null) {
+                for (JsonNode up : rec.saved.path("uppers")) {
+                    String mapped = peerIdMap.get(up.path("peerId").asText());
+                    if (mapped != null) { ((ObjectNode) up).put("peerId", mapped); changed = true; }
+                }
+            }
+            if (deviceIdMap != null) {
+                for (JsonNode ss : rec.saved.path("sharedSources")) {
+                    String mapped = deviceIdMap.get(ss.path("deviceId").asText());
+                    if (mapped != null) { ((ObjectNode) ss).put("deviceId", mapped); changed = true; }
+                }
+            }
+            if (changed) {
+                rec.active = rec.saved.deepCopy();
+                syncLowerBindingsLocked(rec);
+                persistPeerLocked(rec);
+            }
+        }
     }
 
     public synchronized List<ObjectNode> resolvePeers(String name, String sceneId) {

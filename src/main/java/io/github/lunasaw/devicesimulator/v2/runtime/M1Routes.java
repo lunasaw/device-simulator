@@ -121,6 +121,20 @@ public final class M1Routes {
             return ops.submit(ctx.requestId(), ctx.requestFingerprint(), "stageFile", List.of(target),
                     () -> {
                         if (b64 == null || b64.isEmpty()) throw V2Exception.invalidInput("文件内容不能为空", "/contentBase64");
+                        byte[] decoded;
+                        try {
+                            decoded = java.util.Base64.getDecoder().decode(b64);
+                        } catch (IllegalArgumentException e) {
+                            throw V2Exception.invalidInput("contentBase64 不是有效的 Base64 编码", "/contentBase64");
+                        }
+                        if (decoded.length == 0) throw V2Exception.invalidInput("解码后的文件内容为空", "/contentBase64");
+                        if (decoded.length > StagedFileStore.MAX_DECODED_BYTES) {
+                            throw V2Exception.tooLarge("解码后文件大小超过 16 MiB 上限");
+                        }
+                        String actualSha = StrictJson.sha256Hex(decoded);
+                        if (!actualSha.equalsIgnoreCase(sha)) {
+                            throw V2Exception.invalidInput("文件 sha256 校验不匹配", "/sha256");
+                        }
                     },
                     handle -> {
                         String fileId = files.stage(purpose, format, sha, b64);

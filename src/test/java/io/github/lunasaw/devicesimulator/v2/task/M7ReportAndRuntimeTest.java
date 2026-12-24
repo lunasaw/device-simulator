@@ -101,8 +101,8 @@ class M7ReportAndRuntimeTest {
             assertThat(validator.validate(catalog.schema("DS2Report"), reports.getReport(rpt1))).isEmpty();
 
             // Delete scene S2 -> report rpt1 MUST survive at instance level!
-            ObjectNode delPlan = scenes.previewDelete(s2, 1L, StrictJson.obj().put("confirm", true), "fp-dels2");
-            await(ops, scenes.executeDelete(ops, "dels2", "fp-dels2", s2, 1L, delPlan.path("planId").asText(), true, StrictJson.obj().put("confirm", true)));
+            ObjectNode delPlan = scenes.previewDelete(s2, 1L, StrictJson.obj().put("confirm", "DELETE"), "fp-dels2");
+            await(ops, scenes.executeDelete(ops, "dels2", "fp-dels2", s2, 1L, delPlan.path("planId").asText(), true, StrictJson.obj().put("confirm", "DELETE")));
             assertThat(scenes.exists(s2)).isFalse();
 
             // Report read, mark, findings, evidence, export all still work
