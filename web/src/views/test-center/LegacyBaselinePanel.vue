@@ -59,6 +59,34 @@ const stateLabel = computed(() => {
   }
 });
 
+const localCleanupLabel = computed(() => {
+  switch (status.value?.localCleanup) {
+    case 'COMPLETE':
+      return '已完成';
+    case 'IN_PROGRESS':
+    case 'PENDING':
+      return '清理中';
+    case 'INCOMPLETE':
+    case 'FAILED':
+      return '未完成';
+    default:
+      return status.value?.localCleanup || '已完成';
+  }
+});
+
+const remoteCleanupLabel = computed(() => {
+  switch (status.value?.remoteCleanup) {
+    case 'NO_PENDING_ACK':
+    case 'CONFIRMED':
+      return '无待确认';
+    case 'PENDING_ACK':
+    case 'UNCONFIRMED':
+      return '存在待确认';
+    default:
+      return status.value?.remoteCleanup || '无待确认';
+  }
+});
+
 const canStart = computed(() => status.value?.state === 'READY' || status.value?.state === 'INITIALIZED');
 const canStop = computed(
   () =>
@@ -197,7 +225,7 @@ async function handleStop() {
         <div class="flex flex-wrap gap-2">
           <a-button :loading="busy" @click="handleInit">初始化设备</a-button>
           <a-button type="primary" :disabled="!canStart" :loading="busy" @click="handleStart">启动压测</a-button>
-          <a-button danger :disabled="!canStop" :loading="busy" @click="handleStop">停止并销毁</a-button>
+          <a-button id="stop" danger :disabled="!canStop" :loading="busy" @click="handleStop">停止并销毁</a-button>
         </div>
       </div>
     </div>
@@ -233,8 +261,8 @@ async function handleStop() {
         <div id="metric-inFlight" class="text-xl font-semibold ds-mono">{{ status?.inFlight ?? 0 }}</div>
       </div>
       <div class="ds-card p-3 text-xs space-y-1">
-        <div>本地清理：<strong id="localCleanup">{{ status?.localCleanup || '已完成' }}</strong></div>
-        <div>远端清理：<strong id="remoteCleanup">{{ status?.remoteCleanup || '无待确认' }}</strong></div>
+        <div>本地清理：<strong id="localCleanup">{{ localCleanupLabel }}</strong></div>
+        <div>远端清理：<strong id="remoteCleanup">{{ remoteCleanupLabel }}</strong></div>
       </div>
     </div>
   </div>
