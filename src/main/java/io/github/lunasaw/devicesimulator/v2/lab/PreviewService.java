@@ -60,6 +60,7 @@ public final class PreviewService {
     }
 
     public void clearAll() {
+        for (String id : leases.keySet()) gateway.onLeaseReleased(id);
         leases.clear();
     }
 
@@ -129,6 +130,7 @@ public final class PreviewService {
                 lease.expiresAt = clock.instant().plus(LEASE_TTL);
             } else {
                 lease.state = "RELEASED";
+                gateway.onLeaseReleased(previewId);
             }
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
@@ -150,6 +152,7 @@ public final class PreviewService {
         for (Lease l : leases.values()) {
             if (sceneId.equals(l.sceneId) && viewId.equals(l.viewId) && (labId == null || labId.equals(l.labId))) {
                 l.state = "RELEASED";
+                gateway.onLeaseReleased(l.previewId);
             }
         }
     }
@@ -165,6 +168,7 @@ public final class PreviewService {
         }
         if ("RELEASED".equals(lease.state) || (enforceExpiry && clock.instant().isAfter(lease.expiresAt))) {
             lease.state = "RELEASED";
+            gateway.onLeaseReleased(previewId);
             throw V2Exception.expired("预览租约已过期或已释放，请重新调用 openPreview");
         }
         return lease;

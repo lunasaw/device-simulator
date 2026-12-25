@@ -13,6 +13,21 @@ public interface PeerProtocolGateway {
     void unregisterLowerBinding(String peerId, String bindingId, long generation);
     List<ObjectNode> discoverOnvif(String peerId, String targetRef, int timeoutMs);
 
+    default void setLowerHeartbeatPaused(String peerId, String bindingId, boolean paused, long generation) {}
+    default List<ObjectNode> queryPeer(String sceneId, String peerId, String deviceId, String channelId,
+                                       String protocol, String queryType, ObjectNode queryBody) {
+        return null;
+    }
+    default boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
+                                  String protocol, ObjectNode command) {
+        return false;
+    }
+    default boolean sendRemoteDevice(String sceneId, String peerId, String deviceId,
+                                     String protocol, ObjectNode body) {
+        return false;
+    }
+    default void close() {}
+
     static PeerProtocolGateway defaultLocalGateway() {
         return new PeerProtocolGateway() {
             @Override public void startPeer(String peerId, String role, ObjectNode activeConfig, long generation) {}

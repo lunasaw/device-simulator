@@ -9,11 +9,32 @@ import java.util.List;
 public interface DeviceProtocolGateway {
     record RegistrationResult(String state, String heartbeat, ObjectNode issue) {}
 
+    /** Read/write bridge back to V2 DeviceService and PhysicalStateService so both protocols share one physical state. */
+    interface DeviceStateBridge {
+        ObjectNode deviceView(String deviceId);
+        void applyProtocolPtz(String deviceId, String channelId, ObjectNode command);
+        void applyProtocolReboot(String deviceId);
+        void applyProtocolClock(String deviceId, String isoUtc);
+        List<ObjectNode> grantedChannels(String deviceId, String peerId);
+        boolean isChannelGranted(String deviceId, String peerId, String channelId);
+        List<ObjectNode> archiveSegments(String deviceId, String channelId, String fromIso, String toIso);
+        boolean isFaultActive(String deviceId, String channelId, String faultType);
+    }
+
     void startProtocol(String deviceId, String protocol, ObjectNode activeConfig, long generation);
     void stopProtocol(String deviceId, String protocol, long generation);
     RegistrationResult registerBinding(String deviceId, String bindingId, ObjectNode upper, long generation);
     void unregisterBinding(String deviceId, String bindingId, long generation);
     List<ObjectNode> probeOnvifRtspSource(String nvrId, String channelId, String ipcId, long generation);
+
+    default void attachStateBridge(DeviceStateBridge bridge) {}
+    default void setBindingHeartbeatPaused(String deviceId, String bindingId, boolean paused, long generation) {}
+    default List<ObjectNode> deliverAlarm(String sceneId, String deviceId, String channelId,
+                                          ObjectNode alarm, List<ObjectNode> registeredBindings) {
+        return null;
+    }
+    default void onPhysicalChange(String deviceId, String kind, String channelId, ObjectNode detail) {}
+    default void close() {}
 
     static DeviceProtocolGateway defaultLocalGateway() {
         return new DeviceProtocolGateway() {

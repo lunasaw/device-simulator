@@ -68,7 +68,33 @@ public interface MediaSessionGateway {
         }
     }
 
+    record SessionContext(
+            String sceneId,
+            String labId,
+            String sessionId,
+            String protocol,
+            String deviceId,
+            String channelId,
+            String peerId,
+            String transport,
+            ObjectNode mediaInput,
+            int observationMs,
+            boolean receiverObservable
+    ) {}
+
     Observation observe(String sessionId, String protocol, ObjectNode mediaInput, int observationMs, boolean receiverObservable);
+
+    default Observation startSession(SessionContext ctx) {
+        return observe(ctx.sessionId(), ctx.protocol(), ctx.mediaInput(), ctx.observationMs(), ctx.receiverObservable());
+    }
+
+    default ObjectNode stopSession(String sessionId, boolean external) {
+        return null;
+    }
+
+    default void controlSession(String sessionId, String action, ObjectNode body) {}
+
+    default void close() {}
 
     static MediaSessionGateway defaultLocalGateway() {
         return (sessionId, protocol, mediaInput, observationMs, receiverObservable) -> {

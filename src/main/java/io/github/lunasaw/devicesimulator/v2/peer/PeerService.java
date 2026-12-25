@@ -308,15 +308,30 @@ public final class PeerService {
                 String action = body.path("action").asText();
                 switch (action) {
                     case "REGISTER", "RENEW" -> {
-                        var reg = gateway.registerLowerBinding(peerId, bindingId, null, rec.generation);
+                        ObjectNode upperCfg = null;
+                        String targetPeerId = b.path("peerId").asText();
+                        for (JsonNode up : rec.active.path("uppers")) {
+                            if (targetPeerId.equals(up.path("peerId").asText())) {
+                                upperCfg = (ObjectNode) up;
+                                break;
+                            }
+                        }
+                        var reg = gateway.registerLowerBinding(peerId, bindingId, upperCfg, rec.generation);
                         b.put("state", reg.state()).put("heartbeat", reg.heartbeat()).put("lastAckAt", StrictJson.nowUtc());
+                        if (reg.issue() != null) b.set("issue", reg.issue().deepCopy()); else b.remove("issue");
                     }
                     case "UNREGISTER" -> {
                         gateway.unregisterLowerBinding(peerId, bindingId, rec.generation);
                         b.put("state", "MANUAL_OFF").put("heartbeat", "NONE");
                     }
-                    case "PAUSE_HEARTBEAT" -> b.put("heartbeat", "PAUSED");
-                    case "RESUME_HEARTBEAT" -> b.put("heartbeat", "REGISTERED".equals(b.path("state").asText()) ? "FRESH" : "NONE");
+                    case "PAUSE_HEARTBEAT" -> {
+                        gateway.setLowerHeartbeatPaused(peerId, bindingId, true, rec.generation);
+                        b.put("heartbeat", "PAUSED");
+                    }
+                    case "RESUME_HEARTBEAT" -> {
+                        gateway.setLowerHeartbeatPaused(peerId, bindingId, false, rec.generation);
+                        b.put("heartbeat", "REGISTERED".equals(b.path("state").asText()) ? "FRESH" : "NONE");
+                    }
                     default -> throw V2Exception.invalidInput("无效动作: " + action, "/action");
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -592,6 +607,18 @@ public final class PeerService {
             }
         }
         return out;
+    }
+
+    public PeerProtocolGateway peerGateway() {
+        return gateway;
+    }
+
+    public synchronized ObjectNode peerActiveConfigById(String peerId) {
+        for (var map : byScene.values()) {
+            PeerRecord rec = map.get(peerId);
+            if (rec != null) return rec.active.deepCopy();
+        }
+        return null;
     }
 
     public synchronized String externalDiagnosticUrl(String sceneId, String peerId) {

@@ -1,0 +1,308 @@
+package io.github.lunasaw.devicesimulator.v2.adapter;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
+import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
+
+/**
+ * Per-V2Application shared loopback registry coordinating real Device, Peer, Media, and Preview adapters
+ * on 127.0.0.1 without static globals or cross-instance leakage.
+ */
+public final class LoopbackProtocolRegistry {
+    public static final String DEFAULT_LOCAL_GB_PASSWORD = "ds2-loopback-gb-secret";
+    public static final String DEFAULT_LOCAL_ONVIF_USER = "admin";
+    public static final String DEFAULT_LOCAL_ONVIF_PASS = "ds2-loopback-onvif";
+
+    public record GbDeviceEndpoint(
+            String deviceId,
+            String gbId,
+            String bindIp,
+            int sipPort,
+            long generation
+    ) {}
+
+    public record OnvifDeviceEndpoint(
+            String deviceId,
+            String model,
+            String epr,
+            URI soapUri,
+            InetSocketAddress discoveryAddress,
+            String username,
+            String password,
+            boolean digestAuth,
+            Map<String, URI> mainRtspByChannel,
+            Map<String, URI> subRtspByChannel,
+            long generation
+    ) {}
+
+    public record PeerEndpoint(
+            String peerId,
+            String role,
+            String bindIp,
+            int sipPort,
+            String serverId,
+            String password,
+            long generation
+    ) {}
+
+    /** Active sender/receiver counters and decoded frame store for a live media session. */
+    public static final class SessionMediaBuffer {
+        public final String sessionId;
+        public final String deviceId;
+        public final String channelId;
+        public final String protocol;
+        public final AtomicLong sentPackets = new AtomicLong();
+        public final AtomicLong sentBytes = new AtomicLong();
+        public final AtomicLong recvPackets = new AtomicLong();
+        public final AtomicLong recvBytes = new AtomicLong();
+        public final AtomicLong decodedFrames = new AtomicLong();
+        public final AtomicLong reverseSentPackets = new AtomicLong();
+        public final AtomicLong reverseSentBytes = new AtomicLong();
+        public final AtomicLong reverseRecvPackets = new AtomicLong();
+        public final AtomicLong reverseRecvBytes = new AtomicLong();
+        private volatile SyntheticMediaCodec.DecodedFrame lastDecodedVideo;
+        private volatile byte[] lastDecodedAudioPcma;
+        private volatile byte[] lastReverseAudioPcma;
+        private volatile boolean active = true;
+
+        public SessionMediaBuffer(String sessionId, String deviceId, String channelId, String protocol) {
+            this.sessionId = sessionId;
+            this.deviceId = deviceId;
+            this.channelId = channelId;
+            this.protocol = protocol;
+        }
+
+        public void recordDecodedVideo(SyntheticMediaCodec.DecodedFrame frame) {
+            if (frame != null && frame.validVideoFrame()) {
+                this.lastDecodedVideo = frame;
+                this.decodedFrames.incrementAndGet();
+            }
+        }
+
+        public void recordDecodedAudio(byte[] pcma, boolean reverse) {
+            if (pcma != null && pcma.length > 0) {
+                if (reverse) this.lastReverseAudioPcma = pcma.clone();
+                else this.lastDecodedAudioPcma = pcma.clone();
+                this.decodedFrames.incrementAndGet();
+            }
+        }
+
+        public SyntheticMediaCodec.DecodedFrame lastDecodedVideo() { return lastDecodedVideo; }
+        public byte[] lastDecodedAudioPcma(boolean reverse) { return reverse ? lastReverseAudioPcma : lastDecodedAudioPcma; }
+        public boolean isActive() { return active; }
+        public void markClosed() { this.active = false; }
+    }
+
+    /** Callback contract allowing MediaSessionGateway to ask LocalGbUpperRuntime to drive real SIP INVITE/BYE. */
+    public interface GbUpperController {
+        record InviteHandle(String dialogId, String callId, String remoteIp, int remotePort,
+                            int negotiatedPt, long ssrc, int sipStatus, String error) {}
+
+        InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
+                                long ssrc, String transport, String mediaType, int timeoutMs);
+        boolean sendBye(String dialogId, int timeoutMs);
+        boolean sendManSrtsp(String dialogId, String method, String extraHeader, int timeoutMs);
+        boolean isDeviceRegistered(String deviceGbId);
+    }
+
+    private final DeploymentPolicy policy;
+    private final Properties deploymentProps;
+    private final LogRingBuffer logBuffer;
+    private volatile DeviceProtocolGateway.DeviceStateBridge stateBridge;
+
+    private final Map<String, GbDeviceEndpoint> gbDevices = new ConcurrentHashMap<>();
+    private final Map<String, OnvifDeviceEndpoint> onvifDevices = new ConcurrentHashMap<>();
+    private final Map<String, PeerEndpoint> peers = new ConcurrentHashMap<>();
+    private final Map<String, GbUpperController> upperControllers = new ConcurrentHashMap<>();
+    private final Map<String, SessionMediaBuffer> sessionBuffers = new ConcurrentHashMap<>();
+    private final Map<String, Long> channelStreamLossUntil = new ConcurrentHashMap<>();
+    private final AtomicInteger openSocketCount = new AtomicInteger();
+    private final AtomicInteger activeWorkerThreads = new AtomicInteger();
+    private volatile Function<String, ObjectNode> peerConfigLookup;
+
+    public LoopbackProtocolRegistry(DeploymentPolicy policy, Properties deploymentProps, LogRingBuffer logBuffer) {
+        this.policy = policy;
+        this.deploymentProps = deploymentProps == null ? new Properties() : deploymentProps;
+        this.logBuffer = logBuffer;
+    }
+
+    public DeploymentPolicy policy() { return policy; }
+    public Properties deploymentProps() { return deploymentProps; }
+
+    public void attachStateBridge(DeviceProtocolGateway.DeviceStateBridge bridge) {
+        this.stateBridge = bridge;
+    }
+
+    public DeviceProtocolGateway.DeviceStateBridge stateBridge() {
+        return stateBridge;
+    }
+
+    public void setPeerConfigLookup(Function<String, ObjectNode> lookup) {
+        this.peerConfigLookup = lookup;
+    }
+
+    public ObjectNode lookupPeerConfig(String peerId) {
+        var fn = peerConfigLookup;
+        return fn == null ? null : fn.apply(peerId);
+    }
+
+    public void log(String level, String message, ObjectNode target, String sessionId) {
+        if (logBuffer != null) logBuffer.append(level, message, target, null, sessionId);
+    }
+
+    // ---- Device endpoint tracking ----
+
+    public void registerGbDevice(GbDeviceEndpoint ep) { gbDevices.put(ep.deviceId(), ep); }
+    public void unregisterGbDevice(String deviceId) { gbDevices.remove(deviceId); }
+    public GbDeviceEndpoint gbDevice(String deviceId) { return gbDevices.get(deviceId); }
+
+    public GbDeviceEndpoint findGbDeviceByGbId(String gbId) {
+        for (GbDeviceEndpoint ep : gbDevices.values()) {
+            if (gbId.equals(ep.gbId())) return ep;
+        }
+        return null;
+    }
+
+    public void registerOnvifDevice(OnvifDeviceEndpoint ep) { onvifDevices.put(ep.deviceId(), ep); }
+    public void unregisterOnvifDevice(String deviceId) { onvifDevices.remove(deviceId); }
+    public OnvifDeviceEndpoint onvifDevice(String deviceId) { return onvifDevices.get(deviceId); }
+    public List<OnvifDeviceEndpoint> allOnvifDevices() { return new ArrayList<>(onvifDevices.values()); }
+
+    // ---- Peer endpoint tracking ----
+
+    public void registerPeer(PeerEndpoint ep, GbUpperController upperController) {
+        peers.put(ep.peerId(), ep);
+        if (upperController != null) upperControllers.put(ep.peerId(), upperController);
+    }
+
+    public void unregisterPeer(String peerId) {
+        peers.remove(peerId);
+        upperControllers.remove(peerId);
+    }
+
+    public PeerEndpoint peer(String peerId) { return peers.get(peerId); }
+    public GbUpperController upperController(String peerId) { return upperControllers.get(peerId); }
+
+    // ---- Media session buffers ----
+
+    public SessionMediaBuffer registerSessionBuffer(SessionMediaBuffer buf) {
+        sessionBuffers.put(buf.sessionId, buf);
+        return buf;
+    }
+
+    public SessionMediaBuffer sessionBuffer(String sessionId) {
+        return sessionId == null ? null : sessionBuffers.get(sessionId);
+    }
+
+    public void removeSessionBuffer(String sessionId) {
+        SessionMediaBuffer buf = sessionBuffers.remove(sessionId);
+        if (buf != null) buf.markClosed();
+    }
+
+    // ---- Fault signals ----
+
+    public void markChannelStreamLoss(String deviceId, String channelId, boolean active) {
+        String key = deviceId + "/" + (channelId == null ? "*" : channelId);
+        if (active) channelStreamLossUntil.put(key, Long.MAX_VALUE);
+        else channelStreamLossUntil.remove(key);
+    }
+
+    public boolean isStreamLossActive(String deviceId, String channelId) {
+        if (channelStreamLossUntil.containsKey(deviceId + "/*")
+                || (channelId != null && channelStreamLossUntil.containsKey(deviceId + "/" + channelId))) {
+            return true;
+        }
+        var bridge = stateBridge;
+        if (bridge == null) return false;
+        return bridge.isFaultActive(deviceId, channelId, "STREAM_LOSS")
+                || bridge.isFaultActive(deviceId, channelId, "NETWORK_LOSS")
+                || bridge.isFaultActive(deviceId, channelId, "POWER_LOSS");
+    }
+
+    public boolean isNetworkDown(String deviceId) {
+        var bridge = stateBridge;
+        return bridge != null && (bridge.isFaultActive(deviceId, null, "NETWORK_LOSS")
+                || bridge.isFaultActive(deviceId, null, "POWER_LOSS"));
+    }
+
+    // ---- Credential secret resolution (never logged) ----
+
+    public String resolveGbPassword(String credentialRef, String targetPeerId) {
+        PeerEndpoint localPeer = targetPeerId == null ? null : peers.get(targetPeerId);
+        if (localPeer != null && localPeer.password() != null) return localPeer.password();
+        if (credentialRef != null && !credentialRef.isBlank()) {
+            String fromProp = readPasswordFromProps("v2.credential." + credentialRef + ".passwordFile");
+            if (fromProp != null) return fromProp;
+            if (credentialRef.startsWith("gb-")) {
+                String alias = credentialRef.substring(3);
+                fromProp = readPasswordFromProps("gb." + alias + ".passwordFile");
+                if (fromProp != null) return fromProp;
+            }
+            if ("gb-local-default".equals(credentialRef)) return DEFAULT_LOCAL_GB_PASSWORD;
+        }
+        return DEFAULT_LOCAL_GB_PASSWORD;
+    }
+
+    public String[] resolveOnvifCredentials(String credentialRef) {
+        if (credentialRef == null || credentialRef.isBlank() || "onvif-local-default".equals(credentialRef)) {
+            return new String[]{DEFAULT_LOCAL_ONVIF_USER, DEFAULT_LOCAL_ONVIF_PASS};
+        }
+        String user = deploymentProps.getProperty("v2.credential." + credentialRef + ".username", DEFAULT_LOCAL_ONVIF_USER);
+        String pass = readPasswordFromProps("v2.credential." + credentialRef + ".passwordFile");
+        if (pass == null && credentialRef.startsWith("onvif-")) {
+            String alias = credentialRef.substring(6);
+            pass = readPasswordFromProps("onvif." + alias + ".passwordFile");
+        }
+        return new String[]{user, pass != null ? pass : DEFAULT_LOCAL_ONVIF_PASS};
+    }
+
+    private String readPasswordFromProps(String propKey) {
+        String path = deploymentProps.getProperty(propKey);
+        if (path == null || path.isBlank()) return null;
+        try {
+            Path p = Path.of(path);
+            if (Files.isRegularFile(p) && Files.size(p) <= 4096) {
+                return Files.readString(p).stripTrailing();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    // ---- Resource accounting for leak-free shutdown verification ----
+
+    public void onSocketOpened() { openSocketCount.incrementAndGet(); }
+    public void onSocketClosed() { openSocketCount.updateAndGet(v -> Math.max(0, v - 1)); }
+    public int openSocketCount() { return openSocketCount.get(); }
+
+    public void onWorkerStarted() { activeWorkerThreads.incrementAndGet(); }
+    public void onWorkerStopped() { activeWorkerThreads.updateAndGet(v -> Math.max(0, v - 1)); }
+    public int activeWorkerThreads() { return activeWorkerThreads.get(); }
+
+    public int activeGbDeviceCount() { return gbDevices.size(); }
+    public int activeOnvifDeviceCount() { return onvifDevices.size(); }
+    public int activePeerCount() { return peers.size(); }
+    public int activeSessionBufferCount() { return sessionBuffers.size(); }
+
+    public void clearAll() {
+        gbDevices.clear();
+        onvifDevices.clear();
+        peers.clear();
+        upperControllers.clear();
+        sessionBuffers.values().forEach(SessionMediaBuffer::markClosed);
+        sessionBuffers.clear();
+        channelStreamLossUntil.clear();
+    }
+}
