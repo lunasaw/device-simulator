@@ -293,14 +293,20 @@ public final class PhysicalStateService {
                             .put("state", "ACTIVE")
                             .put("changedAt", StrictJson.formatUtc(clock.instant()));
                     ArrayNode delivs = al.putArray("deliveries");
-                    for (ObjectNode b : rec.bindingsByPeer.values()) {
-                        if ("REGISTERED".equals(b.path("state").asText())) {
-                            ObjectNode d = StrictJson.obj()
-                                    .put("protocol", "GB28181")
-                                    .put("state", "SENT")
-                                    .put("sentAt", StrictJson.formatUtc(clock.instant()));
-                            d.set("target", StrictJson.obj().put("kind", "PEER").put("id", b.path("peerId").asText()).put("sceneId", sceneId));
-                            delivs.add(d);
+                    List<ObjectNode> gwDeliveries = devices.deviceGateway().deliverAlarm(
+                            sceneId, deviceId, channelId, al.deepCopy(), new ArrayList<>(rec.bindingsByPeer.values()));
+                    if (gwDeliveries != null) {
+                        gwDeliveries.forEach(d -> delivs.add(d.deepCopy()));
+                    } else {
+                        for (ObjectNode b : rec.bindingsByPeer.values()) {
+                            if ("REGISTERED".equals(b.path("state").asText())) {
+                                ObjectNode d = StrictJson.obj()
+                                        .put("protocol", "GB28181")
+                                        .put("state", "SENT")
+                                        .put("sentAt", StrictJson.formatUtc(clock.instant()));
+                                d.set("target", StrictJson.obj().put("kind", "PEER").put("id", b.path("peerId").asText()).put("sceneId", sceneId));
+                                delivs.add(d);
+                            }
                         }
                     }
                     list.add(al);
@@ -311,6 +317,8 @@ public final class PhysicalStateService {
                             al.put("state", "CLEARED").put("changedAt", StrictJson.formatUtc(clock.instant()));
                         }
                     }
+                    devices.deviceGateway().onPhysicalChange(deviceId, "alarm", channelId,
+                            StrictJson.obj().put("alarmId", alarmId).put("state", "CLEARED"));
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", StrictJson.obj().put("kind", "ALARM").put("id", alarmId)
@@ -318,6 +326,21 @@ public final class PhysicalStateService {
                 return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("alarmId", alarmId, "deviceId", deviceId));
             }
         });
+    }
+
+    public synchronized boolean isFaultActiveByDeviceId(String deviceId, String channelId, String faultType) {
+        for (var entry : faultsByDevice.entrySet()) {
+            if (!entry.getKey().endsWith("/" + deviceId)) continue;
+            for (ObjectNode f : entry.getValue().values()) {
+                if (!"ACTIVE".equals(f.path("state").asText())) continue;
+                if (!faultType.equals(f.path("rule").path("type").asText())) continue;
+                JsonNode ft = f.path("target");
+                if (channelId == null || !ft.has("channelId") || channelId.equals(ft.path("channelId").asText())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public synchronized List<ObjectNode> listFaults(String sceneId, String deviceId) {
@@ -379,6 +402,9 @@ public final class PhysicalStateService {
                         }
                         default -> {}
                     }
+                    String fCh = fTarget.has("channelId") ? fTarget.path("channelId").asText() : null;
+                    devices.deviceGateway().onPhysicalChange(deviceId, "fault", fCh,
+                            StrictJson.obj().put("type", fType).put("active", true));
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", StrictJson.obj().put("kind", "FAULT").put("id", faultId).put("sceneId", sceneId).put("deviceId", deviceId));
@@ -410,6 +436,9 @@ public final class PhysicalStateService {
                     else if ("HEARTBEAT_PAUSE".equals(fType) && fault.path("target").has("bindingId")) {
                         devices.setBindingHeartbeat(sceneId, deviceId, fault.path("target").path("bindingId").asText(), "FRESH");
                     }
+                    String fCh = fault.path("target").has("channelId") ? fault.path("target").path("channelId").asText() : null;
+                    devices.deviceGateway().onPhysicalChange(deviceId, "fault", fCh,
+                            StrictJson.obj().put("type", fType).put("active", false));
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());

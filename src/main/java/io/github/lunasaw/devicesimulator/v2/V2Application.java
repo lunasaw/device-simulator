@@ -5,6 +5,7 @@ import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PreviewStreamGateway;
+import io.github.lunasaw.devicesimulator.v2.adapter.V2AdapterBundle;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
 import io.github.lunasaw.devicesimulator.v2.domain.GroupService;
 import io.github.lunasaw.devicesimulator.v2.domain.M2Routes;
@@ -51,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Full DS2 v2 control plane application wiring all 138 OpenAPI operations across M1-M7. */
 public final class V2Application implements AutoCloseable {
@@ -66,6 +68,8 @@ public final class V2Application implements AutoCloseable {
     private final CapabilityCatalog caps;
     private final IdentityAllocator ids;
     private final ResourceRegistry ports;
+    private final LogRingBuffer logBuffer;
+    private final V2AdapterBundle adapterBundle;
     private final TemplateService templates;
     private final SceneService scenes;
     private final GroupService groups;
@@ -78,24 +82,47 @@ public final class V2Application implements AutoCloseable {
     private final RecipeService recipes;
     private final TestCenterService testCenter;
     private final ReportService reports;
-    private final LogRingBuffer logBuffer;
     private final RuntimeCenterService runtimeCenter;
     private final BackupManager backups;
     private final V2Router router;
     private final V2HttpHandler httpHandler;
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     public V2Application(Path stateDir, String runId, String token, String pageToken, boolean web, Properties config) {
         this(stateDir, runId, token, pageToken, web, config,
-                DeviceProtocolGateway.defaultLocalGateway(),
-                PeerProtocolGateway.defaultLocalGateway(),
-                PreviewStreamGateway.defaultSyntheticGateway(),
-                MediaSessionGateway.defaultLocalGateway(),
-                Clock.systemUTC());
+                resolveModeFromConfig(config), null, Clock.systemUTC());
+    }
+
+    public static V2Application withLoopbackAdapters(Path stateDir, String runId, String token,
+                                                     String pageToken, boolean web, Properties config) {
+        return withLoopbackAdapters(stateDir, runId, token, pageToken, web, config, Clock.systemUTC());
+    }
+
+    public static V2Application withLoopbackAdapters(Path stateDir, String runId, String token,
+                                                     String pageToken, boolean web, Properties config, Clock clock) {
+        return new V2Application(stateDir, runId, token, pageToken, web, config,
+                V2AdapterBundle.Mode.LOOPBACK, null, clock);
     }
 
     public V2Application(Path stateDir, String runId, String token, String pageToken, boolean web, Properties config,
                          DeviceProtocolGateway deviceGw, PeerProtocolGateway peerGw,
                          PreviewStreamGateway previewGw, MediaSessionGateway mediaGw, Clock clock) {
+        this(stateDir, runId, token, pageToken, web, config, V2AdapterBundle.Mode.MOCK,
+                V2AdapterBundle.custom(deviceGw, peerGw, previewGw, mediaGw), clock);
+    }
+
+    private static V2AdapterBundle.Mode resolveModeFromConfig(Properties config) {
+        if (config != null) {
+            String raw = config.getProperty("v2.adapters", "mock").strip();
+            if ("loopback".equalsIgnoreCase(raw) || "real".equalsIgnoreCase(raw)) {
+                return V2AdapterBundle.Mode.LOOPBACK;
+            }
+        }
+        return V2AdapterBundle.Mode.MOCK;
+    }
+
+    private V2Application(Path stateDir, String runId, String token, String pageToken, boolean web, Properties config,
+                          V2AdapterBundle.Mode mode, V2AdapterBundle customBundle, Clock clock) {
         Properties safeCfg = config == null ? new Properties() : config;
         String safeRunId = (runId == null || runId.isBlank()) ? UUID.randomUUID().toString() : runId;
         String safePageToken = (pageToken == null || pageToken.isBlank()) ? UUID.randomUUID().toString() : pageToken;
@@ -113,26 +140,35 @@ public final class V2Application implements AutoCloseable {
         this.caps = new CapabilityCatalog(catalog);
         this.ids = new IdentityAllocator();
         this.ports = new ResourceRegistry(settings, policy);
+        this.logBuffer = new LogRingBuffer(1000);
+        this.adapterBundle = customBundle != null
+                ? customBundle
+                : (mode == V2AdapterBundle.Mode.LOOPBACK
+                ? V2AdapterBundle.loopback(policy, safeCfg, logBuffer)
+                : V2AdapterBundle.mock());
 
         this.templates = new TemplateService(store, runtime, plans);
         this.scenes = new SceneService(store, runtime, plans, settings, files);
         this.groups = new GroupService(store, runtime, plans, scenes);
-        this.devices = new DeviceService(store, runtime, plans, settings, templates, scenes, groups, ids, ports, deviceGw);
+        this.devices = new DeviceService(store, runtime, plans, settings, templates, scenes, groups, ids, ports,
+                adapterBundle.deviceGateway());
         this.physical = new PhysicalStateService(devices, files, safeClock);
         this.physical.setPlanEngine(plans);
-        this.previews = new PreviewService(scenes, devices, previewGw, safeClock);
-        this.peers = new PeerService(store, runtime, plans, settings, policy, scenes, devices, ports, peerGw);
+        this.previews = new PreviewService(scenes, devices, adapterBundle.previewGateway(), safeClock);
+        this.peers = new PeerService(store, runtime, plans, settings, policy, scenes, devices, ports,
+                adapterBundle.peerGateway());
         this.timeline = new TimelineService(runtime.runId(), scenes);
-        this.labs = new LabService(runtime, plans, scenes, devices, physical, peers, previews, timeline, files, mediaGw);
+        this.labs = new LabService(runtime, plans, scenes, devices, physical, peers, previews, timeline, files,
+                adapterBundle.mediaGateway());
         this.recipes = new RecipeService(store, runtime, plans, scenes, templates, ids);
         this.testCenter = new TestCenterService(store, runtime, plans, settings, files, scenes, templates, groups,
                 devices, peers, ids, recipes);
         this.reports = new ReportService(store, runtime, plans, settings, files, scenes, devices, labs, timeline, testCenter);
-        this.logBuffer = new LogRingBuffer(1000);
         this.runtimeCenter = new RuntimeCenterService(runtime, ports, devices, peers, labs, logBuffer);
         this.backups = new BackupManager(store, runtime, plans, this::reloadAllAfterRestore);
 
         wireCrossServiceHooks();
+        wireAdapterBridges();
 
         this.router = new V2Router(catalog);
         M1Routes.register(router, catalog, runtime, ops, plans, cursors, settings, policy, files, backups, caps);
@@ -144,8 +180,67 @@ public final class V2Application implements AutoCloseable {
         M7Routes.register(router, ops, cursors, reports, runtimeCenter);
 
         this.httpHandler = new V2HttpHandler(router, catalog, runtime.runId(), token, safePageToken, web);
-        this.logBuffer.append("INFO", "DS2 v2 control plane initialized (" + router.registered().size() + " operations)",
-                null, null, null);
+        this.logBuffer.append("INFO", "DS2 v2 control plane initialized (" + router.registered().size()
+                + " operations, adapters=" + adapterBundle.mode() + ")", null, null, null);
+    }
+
+    private void wireAdapterBridges() {
+        adapterBundle.deviceGateway().attachStateBridge(new DeviceProtocolGateway.DeviceStateBridge() {
+            @Override
+            public ObjectNode deviceView(String deviceId) {
+                return devices.deviceViewById(deviceId);
+            }
+
+            @Override
+            public void applyProtocolPtz(String deviceId, String channelId, ObjectNode command) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                if (sid != null) {
+                    physical.applyPtzCommand(sid, deviceId, channelId, command);
+                }
+            }
+
+            @Override
+            public void applyProtocolReboot(String deviceId) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                if (sid != null) {
+                    devices.setPowerDirectly(sid, deviceId, "RESTART");
+                }
+            }
+
+            @Override
+            public void applyProtocolClock(String deviceId, String isoUtc) {
+                // Device clock offset mutation kept isolated to device active clock
+            }
+
+            @Override
+            public List<ObjectNode> grantedChannels(String deviceId, String peerId) {
+                return devices.grantedChannelsByDeviceId(deviceId, peerId);
+            }
+
+            @Override
+            public boolean isChannelGranted(String deviceId, String peerId, String channelId) {
+                return devices.isChannelGrantedByDeviceId(deviceId, peerId, channelId);
+            }
+
+            @Override
+            public List<ObjectNode> archiveSegments(String deviceId, String channelId, String fromIso, String toIso) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                if (sid == null) return List.of();
+                try {
+                    return physical.segments(sid, deviceId, channelId, fromIso, toIso);
+                } catch (RuntimeException ignored) {
+                    return List.of();
+                }
+            }
+
+            @Override
+            public boolean isFaultActive(String deviceId, String channelId, String faultType) {
+                return physical.isFaultActiveByDeviceId(deviceId, channelId, faultType);
+            }
+        });
+        if (adapterBundle.registry() != null) {
+            adapterBundle.registry().setPeerConfigLookup(peers::peerActiveConfigById);
+        }
     }
 
     private void wireCrossServiceHooks() {
@@ -304,9 +399,23 @@ public final class V2Application implements AutoCloseable {
     public TestCenterService testCenter() { return testCenter; }
     public ReportService reports() { return reports; }
     public LogRingBuffer logBuffer() { return logBuffer; }
+    public V2AdapterBundle adapterBundle() { return adapterBundle; }
+    public ResourceRegistry ports() { return ports; }
 
     @Override
     public void close() {
+        if (!closed.compareAndSet(false, true)) return;
+        try {
+            for (ObjectNode sc : scenes.listScenes(null, null, null)) {
+                String sid = sc.path("sceneId").asText();
+                try { labs.stopSceneSessions(sid); } catch (RuntimeException ignored) {}
+                try { devices.stopSceneDevices(sid); } catch (RuntimeException ignored) {}
+                try { peers.stopScenePeers(sid); } catch (RuntimeException ignored) {}
+            }
+        } catch (RuntimeException ignored) {}
+        try { previews.clearAll(); } catch (RuntimeException ignored) {}
+        try { adapterBundle.close(); } catch (RuntimeException ignored) {}
+        try { ports.clearAll(); } catch (RuntimeException ignored) {}
         ops.close();
     }
 }

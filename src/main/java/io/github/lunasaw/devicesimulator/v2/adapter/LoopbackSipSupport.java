@@ -1,0 +1,514 @@
+package io.github.lunasaw.devicesimulator.v2.adapter;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import gov.nist.javax.sip.message.SIPMessage;
+import gov.nist.javax.sip.parser.StringMsgParser;
+import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.gb28181.common.entity.control.instruction.PTZInstructionFormat;
+import io.github.lunasaw.sip.common.utils.SipDigestUtils;
+import io.github.lunasaw.sip.common.utils.SipRequestUtils;
+
+import javax.sip.address.SipURI;
+import javax.sip.header.AuthorizationHeader;
+import javax.sip.header.CSeqHeader;
+import javax.sip.header.CallIdHeader;
+import javax.sip.header.FromHeader;
+import javax.sip.header.Header;
+import javax.sip.header.ProxyAuthenticateHeader;
+import javax.sip.header.ToHeader;
+import javax.sip.header.ViaHeader;
+import javax.sip.header.WWWAuthenticateHeader;
+import javax.sip.message.Message;
+import javax.sip.message.Request;
+import javax.sip.message.Response;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamReader;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.StringReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/** Shared Sip-Proxy 1.8.12 wire helpers, XXE-safe MANSCDP XML codecs, GB PTZ A.3 codecs, and RTSP client probe. */
+final class LoopbackSipSupport {
+    private LoopbackSipSupport() {}
+
+    record TxKey(String callId, long cseq, String method, String branch) {
+        static TxKey of(Message msg) {
+            String callId = ((CallIdHeader) msg.getHeader(CallIdHeader.NAME)).getCallId();
+            CSeqHeader cs = (CSeqHeader) msg.getHeader(CSeqHeader.NAME);
+            ViaHeader via = (ViaHeader) msg.getHeader(ViaHeader.NAME);
+            return new TxKey(callId, cs.getSeqNumber(), cs.getMethod(), via == null ? "" : via.getBranch());
+        }
+    }
+
+    record ParsedXml(String root, String cmdType, String sn, String deviceId,
+                     Map<String, String> fields, List<Map<String, String>> items) {}
+
+    static SIPMessage parseSip(byte[] data, int len) throws Exception {
+        byte[] slice = new byte[len];
+        System.arraycopy(data, 0, slice, 0, len);
+        return new StringMsgParser().parseSIPMessage(slice, true, true, null);
+    }
+
+    static byte[] encodeSip(Message msg) {
+        if (msg instanceof SIPMessage sip) {
+            return sip.encodeAsBytes("UDP");
+        }
+        return msg.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    static void assignSequenceAndBranch(Request req, long seq) throws Exception {
+        ((CSeqHeader) req.getHeader(CSeqHeader.NAME)).setSeqNumber(seq);
+        ViaHeader via = (ViaHeader) req.getHeader(ViaHeader.NAME);
+        via.setBranch("z9hG4bK-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        via.setRPort();
+    }
+
+    static Header buildDigestAuthorization(Request req, Response challengeReply, String username, String password) throws Exception {
+        boolean proxy = challengeReply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED;
+        WWWAuthenticateHeader ch = (WWWAuthenticateHeader) challengeReply.getHeader(
+                proxy ? ProxyAuthenticateHeader.NAME : WWWAuthenticateHeader.NAME);
+        if (ch == null || !"Digest".equalsIgnoreCase(ch.getScheme()) || ch.getRealm() == null || ch.getNonce() == null) {
+            return null;
+        }
+        String alg = ch.getAlgorithm() == null ? "MD5" : ch.getAlgorithm();
+        if (!"MD5".equalsIgnoreCase(alg) && !"SM3".equalsIgnoreCase(alg)) return null;
+        String uri = req.getRequestURI().toString();
+        String qop = selectQop(ch.getQop());
+        String cnonce = qop == null ? null : UUID.randomUUID().toString().replace("-", "");
+        String a1 = SipDigestUtils.digestHex(alg, username + ":" + ch.getRealm() + ":" + password);
+        String a2 = SipDigestUtils.digestHex(alg, req.getMethod() + ":" + uri
+                + ("auth-int".equals(qop) ? ":" + SipDigestUtils.digestHex(alg, "") : ""));
+        String resp = SipDigestUtils.digestHex(alg, a1 + ":" + ch.getNonce()
+                + (qop == null ? ":" : ":00000001:" + cnonce + ":" + qop + ":") + a2);
+        AuthorizationHeader auth = SipRequestUtils.createAuthorizationHeader("Digest", username,
+                req.getRequestURI(), ch.getRealm(), ch.getNonce(), qop, cnonce, resp);
+        auth.setAlgorithm(alg);
+        if (ch.getOpaque() != null) auth.setOpaque(ch.getOpaque());
+        if (proxy) {
+            String rendered = auth.toString().stripTrailing();
+            return SipRequestUtils.createHeader("Proxy-Authorization", rendered.substring(rendered.indexOf(':') + 1).strip());
+        }
+        return auth;
+    }
+
+    private static String selectQop(String offered) {
+        if (offered == null || offered.isBlank()) return null;
+        for (String s : offered.split(",")) {
+            if ("auth".equalsIgnoreCase(s.strip())) return "auth";
+        }
+        return null;
+    }
+
+    static String fromUser(Message msg) {
+        FromHeader h = (FromHeader) msg.getHeader(FromHeader.NAME);
+        if (h != null && h.getAddress().getURI() instanceof SipURI uri) return uri.getUser();
+        return null;
+    }
+
+    static String toUser(Message msg) {
+        ToHeader h = (ToHeader) msg.getHeader(ToHeader.NAME);
+        if (h != null && h.getAddress().getURI() instanceof SipURI uri) return uri.getUser();
+        return null;
+    }
+
+    static String requestUser(Request req) {
+        if (req.getRequestURI() instanceof SipURI uri) return uri.getUser();
+        return null;
+    }
+
+    static String callId(Message msg) {
+        CallIdHeader h = (CallIdHeader) msg.getHeader(CallIdHeader.NAME);
+        return h == null ? "" : h.getCallId();
+    }
+
+    static ParsedXml parseManscdpXml(byte[] raw) throws Exception {
+        if (raw == null || raw.length == 0 || raw.length > 65536) {
+            throw new IllegalArgumentException("Empty or oversized MANSCDP XML");
+        }
+        String xml = new String(raw, StandardCharsets.UTF_8).replaceFirst("^\uFEFF", "").strip();
+        if (xml.contains("<!DOCTYPE") || xml.contains("<!ENTITY")) {
+            throw new IllegalArgumentException("DTD/ENTITY forbidden");
+        }
+        XMLInputFactory f = XMLInputFactory.newFactory();
+        f.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        f.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        XMLStreamReader r = f.createXMLStreamReader(new StringReader(xml));
+        try {
+            if (r.nextTag() != XMLStreamConstants.START_ELEMENT) throw new IllegalArgumentException("Missing XML root");
+            String root = r.getLocalName();
+            Map<String, String> fields = new HashMap<>();
+            List<Map<String, String>> items = new ArrayList<>();
+            Map<String, String> currentItem = null;
+            int depth = 0;
+            String currentTag = null;
+            StringBuilder text = new StringBuilder();
+            while (r.hasNext()) {
+                int ev = r.next();
+                if (ev == XMLStreamConstants.START_ELEMENT) {
+                    depth++;
+                    currentTag = r.getLocalName();
+                    text.setLength(0);
+                    if ("Item".equals(currentTag)) {
+                        currentItem = new HashMap<>();
+                    }
+                } else if (ev == XMLStreamConstants.CHARACTERS || ev == XMLStreamConstants.CDATA) {
+                    text.append(r.getText());
+                } else if (ev == XMLStreamConstants.END_ELEMENT) {
+                    String endTag = r.getLocalName();
+                    String val = text.toString().strip();
+                    if ("Item".equals(endTag) && currentItem != null) {
+                        items.add(currentItem);
+                        currentItem = null;
+                    } else if (currentItem != null) {
+                        if (!val.isEmpty()) currentItem.put(endTag, val);
+                    } else if (depth == 1 && !val.isEmpty()) {
+                        fields.put(endTag, val);
+                    } else if (depth == 2 && !val.isEmpty() && !fields.containsKey(endTag)) {
+                        fields.put(endTag, val);
+                    }
+                    depth--;
+                    text.setLength(0);
+                }
+            }
+            return new ParsedXml(root, fields.getOrDefault("CmdType", ""), fields.getOrDefault("SN", ""),
+                    fields.getOrDefault("DeviceID", ""), fields, items);
+        } finally {
+            r.close();
+        }
+    }
+
+    static String xmlEscape(String v) {
+        if (v == null) return "";
+        return v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    static String xmlTag(String name, Object val) {
+        return "<" + name + ">" + xmlEscape(val == null ? "" : val.toString()) + "</" + name + ">";
+    }
+
+    static String manscdp(String root, String cmdType, String sn, String deviceId, String inner) {
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
+                + "<" + root + ">"
+                + xmlTag("CmdType", cmdType)
+                + xmlTag("SN", sn)
+                + xmlTag("DeviceID", deviceId)
+                + (inner == null ? "" : inner)
+                + "</" + root + ">";
+    }
+
+    /** Encodes a DS2PtzCommand ObjectNode into a GB/T 28181 A.3 16-char hex instruction via Sip-Proxy PTZInstructionFormat. */
+    static String encodeGbPtzHex(ObjectNode cmd) {
+        String action = cmd.path("action").asText("STOP");
+        byte code = 0, d1 = 0, d2 = 0, d3 = 0;
+        switch (action) {
+            case "STOP" -> code = 0;
+            case "MOVE" -> {
+                double pan = cmd.path("pan").asDouble(0.0);
+                double tilt = cmd.path("tilt").asDouble(0.0);
+                double zoom = cmd.path("zoom").asDouble(0.0);
+                int instr = 0;
+                if (pan > 0) { instr |= 0x01; d1 = (byte) Math.max(1, Math.min(255, (int) Math.round(Math.abs(pan) * 255))); }
+                else if (pan < 0) { instr |= 0x02; d1 = (byte) Math.max(1, Math.min(255, (int) Math.round(Math.abs(pan) * 255))); }
+                if (tilt < 0) { instr |= 0x04; d2 = (byte) Math.max(1, Math.min(255, (int) Math.round(Math.abs(tilt) * 255))); }
+                else if (tilt > 0) { instr |= 0x08; d2 = (byte) Math.max(1, Math.min(255, (int) Math.round(Math.abs(tilt) * 255))); }
+                if (zoom > 0) { instr |= 0x10; d3 = (byte) Math.max(1, Math.min(15, (int) Math.round(Math.abs(zoom) * 15))); }
+                else if (zoom < 0) { instr |= 0x20; d3 = (byte) Math.max(1, Math.min(15, (int) Math.round(Math.abs(zoom) * 15))); }
+                code = (byte) instr;
+            }
+            case "SAVE_PRESET" -> {
+                code = (byte) 0x81;
+                d2 = (byte) parsePresetByte(cmd.path("presetId").asText("1"));
+            }
+            case "CALL_PRESET" -> {
+                code = (byte) 0x82;
+                d2 = (byte) parsePresetByte(cmd.path("presetId").asText("1"));
+            }
+            case "DELETE_PRESET" -> {
+                code = (byte) 0x83;
+                d2 = (byte) parsePresetByte(cmd.path("presetId").asText("1"));
+            }
+            case "CRUISE" -> {
+                code = (byte) 0x88;
+                d1 = 1;
+            }
+            case "SCAN" -> {
+                code = (byte) 0x89;
+                d1 = 1;
+            }
+            default -> code = 0;
+        }
+        PTZInstructionFormat fmt = new PTZInstructionFormat(1, code, d1, d2, d3);
+        fmt.recalculateChecksum();
+        return fmt.toHexString();
+    }
+
+    /** Decodes GB/T 28181 A.3 16-char hex PTZCmd via Sip-Proxy PTZInstructionFormat into DS2PtzCommand ObjectNode. */
+    static ObjectNode decodeGbPtzHex(String hex) {
+        if (hex == null || !hex.matches("[0-9a-fA-F]{16}")) {
+            throw new IllegalArgumentException("Invalid GB PTZCmd hex");
+        }
+        PTZInstructionFormat ptz = PTZInstructionFormat.fromHexString(hex);
+        if (!ptz.isValid()) throw new IllegalArgumentException("Invalid GB PTZCmd checksum");
+        int code = Byte.toUnsignedInt(ptz.getInstructionCode());
+        int x = Byte.toUnsignedInt(ptz.getData1());
+        int y = Byte.toUnsignedInt(ptz.getData2());
+        int z = ptz.getData3() & 0x0F;
+        if (code == 0) return StrictJson.obj().put("action", "STOP");
+        if (code < 64) {
+            double pan = ((code & 0x01) != 0 ? (x / 255.0) : (code & 0x02) != 0 ? -(x / 255.0) : 0.0);
+            double tilt = ((code & 0x08) != 0 ? (y / 255.0) : (code & 0x04) != 0 ? -(y / 255.0) : 0.0);
+            double zoom = ((code & 0x10) != 0 ? (z / 15.0) : (code & 0x20) != 0 ? -(z / 15.0) : 0.0);
+            return StrictJson.obj().put("action", "MOVE").put("pan", pan).put("tilt", tilt).put("zoom", zoom);
+        }
+        return switch (code) {
+            case 0x81 -> StrictJson.obj().put("action", "SAVE_PRESET").put("presetId", "P" + y).put("name", "Preset " + y);
+            case 0x82 -> StrictJson.obj().put("action", "CALL_PRESET").put("presetId", "P" + y);
+            case 0x83 -> StrictJson.obj().put("action", "DELETE_PRESET").put("presetId", "P" + y);
+            case 0x88 -> StrictJson.obj().put("action", "CRUISE").put("speed", 0.5);
+            case 0x89 -> StrictJson.obj().put("action", "SCAN").put("speed", 0.5);
+            default -> StrictJson.obj().put("action", "STOP");
+        };
+    }
+
+    private static int parsePresetByte(String presetId) {
+        if (presetId == null) return 1;
+        String digits = presetId.replaceAll("[^0-9]", "");
+        if (digits.isEmpty()) return 1;
+        return Math.max(1, Math.min(255, Integer.parseInt(digits)));
+    }
+
+    /** Lightweight real SDP parser for loopback INVITE/200 OK exchanges. */
+    record SimpleSdp(String host, int port, int payloadType, long ssrc, String mediaType, String sessionName, String transport) {}
+
+    static SimpleSdp parseSimpleSdp(String sdp) {
+        if (sdp == null || sdp.isBlank()) throw new IllegalArgumentException("Empty SDP");
+        String host = "127.0.0.1";
+        int port = 0;
+        int pt = SyntheticMediaCodec.PS_PAYLOAD_TYPE;
+        long ssrc = 1000001L;
+        String mediaType = "video";
+        String sessionName = "Play";
+        String transport = "UDP";
+        for (String rawLine : sdp.split("\\r?\\n")) {
+            String line = rawLine.trim();
+            if (line.startsWith("c=IN IP4 ")) host = line.substring(9).trim();
+            else if (line.startsWith("s=")) sessionName = line.substring(2).trim();
+            else if (line.startsWith("m=")) {
+                String[] parts = line.substring(2).trim().split("\\s+");
+                if (parts.length >= 4) {
+                    mediaType = parts[0];
+                    port = Integer.parseInt(parts[1]);
+                    if (parts[2].contains("TCP")) transport = "TCP";
+                    pt = Integer.parseInt(parts[3]);
+                }
+            } else if (line.startsWith("y=")) {
+                String y = line.substring(2).trim();
+                if (!y.isEmpty()) ssrc = Long.parseLong(y);
+            }
+        }
+        return new SimpleSdp(host, port, pt, ssrc, mediaType, sessionName, transport);
+    }
+
+    /** Live RTSP/1.0 client connection supporting TCP interleaved or UDP RTP receive & H.264 decode. */
+    static final class RtspClientHandle implements AutoCloseable {
+        private final Socket socket;
+        private final DataInputStream in;
+        private final DataOutputStream out;
+        private final URI uri;
+        private final boolean udp;
+        private DatagramSocket udpRx;
+        private String sessionId;
+        private int cseq;
+        private volatile boolean closed;
+
+        RtspClientHandle(URI uri, boolean udp, int connectTimeoutMs) throws IOException {
+            if (!"rtsp".equalsIgnoreCase(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost())) {
+                throw new IOException("RTSP loopback client restricted to 127.0.0.1");
+            }
+            this.uri = uri;
+            this.udp = udp;
+            this.socket = new Socket();
+            this.socket.connect(new InetSocketAddress(uri.getHost(), uri.getPort()), connectTimeoutMs);
+            this.socket.setSoTimeout(Math.max(500, connectTimeoutMs));
+            this.in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            this.out = new DataOutputStream(socket.getOutputStream());
+        }
+
+        void setupAndPlay() throws IOException {
+            request("OPTIONS", uri, "");
+            String sdp = request("DESCRIBE", uri, "Accept: application/sdp\r\n");
+            if (!sdp.contains("H264") && !sdp.contains("H265")) {
+                throw new IOException("Unsupported RTSP SDP video codec");
+            }
+            URI track = URI.create(uri.toASCIIString().replaceFirst("/$", "") + "/trackID=0");
+            if (udp) {
+                this.udpRx = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
+                int p = this.udpRx.getLocalPort();
+                request("SETUP", track, "Transport: RTP/AVP/UDP;unicast;client_port=" + p + "-" + (p + 1) + "\r\n");
+            } else {
+                request("SETUP", track, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n");
+            }
+            request("PLAY", uri, "");
+        }
+
+        void pause() throws IOException {
+            if (!closed && sessionId != null) request("PAUSE", uri, "");
+        }
+
+        void resume() throws IOException {
+            if (!closed && sessionId != null) request("PLAY", uri, "");
+        }
+
+        boolean receiveInto(LoopbackProtocolRegistry.SessionMediaBuffer buf, int windowMs) {
+            long deadline = System.nanoTime() + Math.max(200L, windowMs) * 1_000_000L;
+            var depkt = new SyntheticMediaCodec.H264RtpDepacketizer();
+            try {
+                if (udp && udpRx != null) {
+                    udpRx.setSoTimeout(150);
+                    byte[] raw = new byte[2048];
+                    while (!closed && System.nanoTime() < deadline) {
+                        DatagramPacket dp = new DatagramPacket(raw, raw.length);
+                        try {
+                            udpRx.receive(dp);
+                        } catch (java.net.SocketTimeoutException ste) {
+                            continue;
+                        }
+                        var hdr = SyntheticMediaCodec.parseRtpHeader(raw, dp.getLength());
+                        if (hdr == null) continue;
+                        buf.recvPackets.incrementAndGet();
+                        buf.recvBytes.addAndGet(dp.getLength());
+                        buf.sentPackets.incrementAndGet();
+                        buf.sentBytes.addAndGet(dp.getLength());
+                        var frame = depkt.feed(hdr, raw, dp.getLength());
+                        if (frame != null) {
+                            buf.recordDecodedVideo(frame);
+                            if (buf.decodedFrames.get() >= 2) return true;
+                        }
+                    }
+                } else {
+                    socket.setSoTimeout(150);
+                    while (!closed && System.nanoTime() < deadline) {
+                        int lead;
+                        try {
+                            lead = in.read();
+                        } catch (java.net.SocketTimeoutException ste) {
+                            continue;
+                        }
+                        if (lead < 0) break;
+                        if (lead != '$') {
+                            // Consume any unsolicited RTSP response header
+                            readRtspHeader(in, lead);
+                            continue;
+                        }
+                        int ch = in.readUnsignedByte();
+                        int len = in.readUnsignedShort();
+                        byte[] pkt = new byte[len];
+                        in.readFully(pkt);
+                        if (ch != 0) continue;
+                        var hdr = SyntheticMediaCodec.parseRtpHeader(pkt, pkt.length);
+                        if (hdr == null) continue;
+                        buf.recvPackets.incrementAndGet();
+                        buf.recvBytes.addAndGet(pkt.length);
+                        buf.sentPackets.incrementAndGet();
+                        buf.sentBytes.addAndGet(pkt.length);
+                        var frame = depkt.feed(hdr, pkt, pkt.length);
+                        if (frame != null) {
+                            buf.recordDecodedVideo(frame);
+                            if (buf.decodedFrames.get() >= 2) return true;
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+                // Socket closed or timed out.
+            }
+            return buf.decodedFrames.get() > 0;
+        }
+
+        private String request(String method, URI target, String extra) throws IOException {
+            String req = method + " " + target + " RTSP/1.0\r\n"
+                    + "CSeq: " + (++cseq) + "\r\n"
+                    + (sessionId != null ? "Session: " + sessionId + "\r\n" : "")
+                    + extra + "\r\n";
+            out.write(req.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            int first = in.read();
+            if (first < 0) throw new IOException("RTSP EOF");
+            while (first == '$') {
+                in.readUnsignedByte();
+                int len = in.readUnsignedShort();
+                in.skipNBytes(len);
+                first = in.read();
+                if (first < 0) throw new IOException("RTSP EOF");
+            }
+            String head = readRtspHeader(in, first);
+            if (!head.startsWith("RTSP/1.0 200 ")) throw new IOException("RTSP rejected: " + head.split("\r\n")[0]);
+            Map<String, String> headers = new HashMap<>();
+            String[] lines = head.split("\r\n");
+            for (int i = 1; i < lines.length; i++) {
+                int idx = lines[i].indexOf(':');
+                if (idx > 0) headers.put(lines[i].substring(0, idx).toLowerCase(Locale.ROOT).trim(), lines[i].substring(idx + 1).trim());
+            }
+            if (headers.containsKey("session")) {
+                this.sessionId = headers.get("session").split(";", 2)[0].trim();
+            }
+            int contentLen = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+            byte[] body = new byte[contentLen];
+            if (contentLen > 0) in.readFully(body);
+            return new String(body, StandardCharsets.US_ASCII);
+        }
+
+        private static String readRtspHeader(InputStream in, int first) throws IOException {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            int state = 0;
+            for (int b = first; b >= 0 && buf.size() < 8192; b = in.read()) {
+                buf.write(b);
+                state = (state << 8) | (b & 0xFF);
+                if (state == 0x0D0A0D0A) return buf.toString(StandardCharsets.US_ASCII);
+            }
+            throw new IOException("Truncated RTSP response");
+        }
+
+        public boolean teardown() {
+            if (closed) return true;
+            boolean remoteConfirmed = false;
+            try {
+                if (sessionId != null && !socket.isClosed()) {
+                    socket.setSoTimeout(500);
+                    request("TEARDOWN", uri, "");
+                    remoteConfirmed = true;
+                }
+            } catch (IOException ignored) {
+                remoteConfirmed = false;
+            } finally {
+                close();
+            }
+            return remoteConfirmed;
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            if (udpRx != null && !udpRx.isClosed()) udpRx.close();
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+}

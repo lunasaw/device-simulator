@@ -11,6 +11,9 @@ public interface PreviewStreamGateway {
     byte[] snapshotJpeg(String sceneId, String deviceId, String channelId);
     StreamPayload openStream(String sceneId, ObjectNode previewInput);
 
+    default void onLeaseReleased(String previewId) {}
+    default void close() {}
+
     static PreviewStreamGateway defaultSyntheticGateway() {
         return new PreviewStreamGateway() {
             private final byte[] MIN_JPEG = new byte[]{

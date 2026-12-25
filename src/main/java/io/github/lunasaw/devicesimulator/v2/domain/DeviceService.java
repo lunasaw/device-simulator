@@ -546,8 +546,21 @@ public final class DeviceService {
             rec.initRuntimeChannelsFromActive();
             syncBindingsWithUppersLocked(rec);
             if ("ON".equals(rec.power)) {
-                for (JsonNode proto : rec.active.path("protocols")) {
-                    gateway.startProtocol(rec.deviceId, proto.asText(), rec.active.deepCopy(), rec.generation);
+                boolean wantGb = containsText(rec.active.path("protocols"), "GB28181");
+                boolean wantOnvif = containsText(rec.active.path("protocols"), "ONVIF");
+                if (wantGb) {
+                    gateway.startProtocol(rec.deviceId, "GB28181", rec.active.deepCopy(), rec.generation);
+                    rec.gbState = "READY";
+                } else if ("READY".equals(rec.gbState)) {
+                    gateway.stopProtocol(rec.deviceId, "GB28181", rec.generation);
+                    rec.gbState = "STOPPED";
+                }
+                if (wantOnvif) {
+                    gateway.startProtocol(rec.deviceId, "ONVIF", rec.active.deepCopy(), rec.generation);
+                    rec.onvifState = "READY";
+                } else if ("READY".equals(rec.onvifState)) {
+                    gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
+                    rec.onvifState = "STOPPED";
                 }
                 registerAutoBindingsLocked(rec);
             }
@@ -717,8 +730,14 @@ public final class DeviceService {
                         gateway.unregisterBinding(deviceId, bindingId, rec.generation);
                         b.put("state", "MANUAL_OFF").put("heartbeat", "NONE");
                     }
-                    case "PAUSE_HEARTBEAT" -> b.put("heartbeat", "PAUSED");
-                    case "RESUME_HEARTBEAT" -> b.put("heartbeat", "REGISTERED".equals(b.path("state").asText()) ? "FRESH" : "NONE");
+                    case "PAUSE_HEARTBEAT" -> {
+                        gateway.setBindingHeartbeatPaused(deviceId, bindingId, true, rec.generation);
+                        b.put("heartbeat", "PAUSED");
+                    }
+                    case "RESUME_HEARTBEAT" -> {
+                        gateway.setBindingHeartbeatPaused(deviceId, bindingId, false, rec.generation);
+                        b.put("heartbeat", "REGISTERED".equals(b.path("state").asText()) ? "FRESH" : "NONE");
+                    }
                     default -> throw V2Exception.invalidInput("无效 registration 动作: " + action, "/action");
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -1484,5 +1503,32 @@ public final class DeviceService {
         DeviceRecord rec = requireRecord(sceneId, deviceId);
         ObjectNode b = findBindingLocked(rec, bindingId);
         b.put("heartbeat", hb);
+        gateway.setBindingHeartbeatPaused(deviceId, bindingId, "PAUSED".equals(hb), rec.generation);
+    }
+
+    public DeviceProtocolGateway deviceGateway() {
+        return gateway;
+    }
+
+    public synchronized String findSceneIdForDevice(String deviceId) {
+        for (var e : byScene.entrySet()) {
+            if (e.getValue().containsKey(deviceId)) return e.getKey();
+        }
+        return null;
+    }
+
+    public synchronized ObjectNode deviceViewById(String deviceId) {
+        String sid = findSceneIdForDevice(deviceId);
+        return sid == null ? null : toDeviceView(byScene.get(sid).get(deviceId));
+    }
+
+    public synchronized List<ObjectNode> grantedChannelsByDeviceId(String deviceId, String peerId) {
+        String sid = findSceneIdForDevice(deviceId);
+        return sid == null ? List.of() : grantedChannelsForPeer(sid, deviceId, peerId);
+    }
+
+    public synchronized boolean isChannelGrantedByDeviceId(String deviceId, String peerId, String channelId) {
+        String sid = findSceneIdForDevice(deviceId);
+        return sid != null && isChannelGrantedToPeer(sid, deviceId, peerId, channelId);
     }
 }

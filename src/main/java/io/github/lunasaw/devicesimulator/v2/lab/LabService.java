@@ -253,7 +253,12 @@ public final class LabService {
             String chId = l.pair.path("channelId").asText("C1");
 
             ArrayNode entries = StrictJson.arr();
-            if (devId != null && devices.existsInScene(sceneId, devId)) {
+            List<ObjectNode> gwEntries = (peerId != null && devId != null)
+                    ? peers.peerGateway().queryPeer(sceneId, peerId, devId, chId, protocol, qType, body)
+                    : null;
+            if (gwEntries != null) {
+                gwEntries.forEach(e -> entries.add(e.deepCopy()));
+            } else if (devId != null && devices.existsInScene(sceneId, devId)) {
                 if ("CATALOG".equals(qType) || "PROFILES".equals(qType)) {
                     for (ObjectNode ch : devices.grantedChannelsForPeer(sceneId, devId, peerId)) {
                         ObjectNode e = StrictJson.obj()
@@ -344,11 +349,18 @@ public final class LabService {
         }, handle -> {
             LabRecord l = requireLab(sceneId, labId);
             String devId = extractKindId(l.pair, "DEVICE");
+            String peerId = extractKindId(l.pair, "PEER");
+            String protocol = l.pair.path("protocol").asText();
             String chId = l.pair.path("channelId").asText("C1");
-            if (devId != null) physical.applyPtzCommand(sceneId, devId, chId, (ObjectNode) body.path("command"));
+            ObjectNode cmd = (ObjectNode) body.path("command");
+            boolean sentOverProtocol = (devId != null && peerId != null)
+                    && peers.peerGateway().sendRemotePtz(sceneId, peerId, devId, chId, protocol, cmd);
+            if (!sentOverProtocol && devId != null) {
+                physical.applyPtzCommand(sceneId, devId, chId, cmd);
+            }
             String evId = timeline.append(sceneId, (ObjectNode) l.pair.path("responder"), (ObjectNode) l.pair.path("initiator"),
-                    "CONFIRMED", "ONVIF".equals(l.pair.path("protocol").asText()) ? "SOAP" : "SIP",
-                    "Remote PTZ " + body.path("command").path("action").asText(), "APPLY",
+                    "CONFIRMED", "ONVIF".equals(protocol) ? "SOAP" : "SIP",
+                    "Remote PTZ " + cmd.path("action").asText(), "APPLY",
                     handle.operationId(), labId, null, null, null, null, null, null);
             recordAction(l, handle.operationId(), "remotePtz", (ObjectNode) l.pair.path("responder"), (ObjectNode) l.pair.path("initiator"),
                     "SIMULATOR", paramsFromBody(body), List.of(StrictJson.obj().put("phase", "APPLY").put("state", "SUCCEEDED")),
@@ -382,8 +394,14 @@ public final class LabService {
                     "rdev:" + sceneId + ":" + labId + ":" + devId + ":" + body.path("action").asText(), confirmed);
         }, handle -> {
             LabRecord l = requireLab(sceneId, labId);
+            String devId = extractKindId(l.pair, "DEVICE");
+            String peerId = extractKindId(l.pair, "PEER");
+            String protocol = l.pair.path("protocol").asText();
+            if (devId != null && peerId != null) {
+                peers.peerGateway().sendRemoteDevice(sceneId, peerId, devId, protocol, body);
+            }
             String evId = timeline.append(sceneId, (ObjectNode) l.pair.path("responder"), (ObjectNode) l.pair.path("initiator"),
-                    "CONFIRMED", "ONVIF".equals(l.pair.path("protocol").asText()) ? "SOAP" : "SIP",
+                    "CONFIRMED", "ONVIF".equals(protocol) ? "SOAP" : "SIP",
                     "RemoteDevice " + body.path("action").asText(), "APPLY",
                     handle.operationId(), labId, null, null, null, null, null, null);
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -413,9 +431,11 @@ public final class LabService {
             ObjectNode mediaInput = (ObjectNode) body.path("media");
             String mediaType = mediaInput.path("type").asText("LIVE");
             int obsMs = body.path("observationMs").asInt(3000);
+            String transport = body.path("transport").asText("ONVIF".equals(protocol) ? "RTSP_TCP" : "UDP");
             boolean receiverObservable = !isExternalPair(sceneId, l.pair);
 
-            MediaSessionGateway.Observation obs = mediaGw.observe(sessionId, protocol, mediaInput, obsMs, receiverObservable);
+            MediaSessionGateway.Observation obs = mediaGw.startSession(new MediaSessionGateway.SessionContext(
+                    sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs, receiverObservable));
 
             ObjectNode sTarget = devId != null
                     ? StrictJson.obj().put("kind", "CHANNEL").put("id", chId).put("sceneId", sceneId).put("deviceId", devId)
@@ -578,6 +598,7 @@ public final class LabService {
                 case "SEEK" -> s.put("cursor", body.path("at").asText());
                 default -> throw V2Exception.invalidInput("无效回放控制动作: " + action, "/action");
             }
+            mediaGw.controlSession(sessionId, action, body);
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("sessionId", sessionId));
@@ -593,10 +614,13 @@ public final class LabService {
             ObjectNode s = sessions.get(sessionId);
             String lid = s.path("labId").asText(null);
             boolean external = lid != null && labs.containsKey(lid) && isExternalPair(sceneId, labs.get(lid).pair);
-            ObjectNode cleanup = s.has("cleanup") ? (ObjectNode) s.get("cleanup").deepCopy()
+            ObjectNode gwCleanup = !"RELEASED".equals(s.path("state").asText())
+                    ? mediaGw.stopSession(sessionId, external) : null;
+            ObjectNode cleanup = gwCleanup != null ? gwCleanup.deepCopy()
+                    : (s.has("cleanup") ? (ObjectNode) s.get("cleanup").deepCopy()
                     : StrictJson.obj().put("local", "RELEASED")
                     .put("remote", external ? "UNCONFIRMED" : "CONFIRMED")
-                    .put("restored", "NOT_NEEDED");
+                    .put("restored", "NOT_NEEDED"));
             if (!cleanup.has("remaining")) cleanup.putArray("remaining");
             if (!"RELEASED".equals(s.path("state").asText())) {
                 s.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
@@ -922,7 +946,10 @@ public final class LabService {
     public void stopSceneSessions(String sceneId) {
         for (ObjectNode s : sessions.values()) {
             if (sceneId.equals(s.path("sceneId").asText()) && !"RELEASED".equals(s.path("state").asText())) {
+                String sid = s.path("sessionId").asText();
+                ObjectNode cleanup = mediaGw.stopSession(sid, false);
                 s.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+                if (cleanup != null) s.set("cleanup", cleanup.deepCopy());
             }
         }
     }

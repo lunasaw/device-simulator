@@ -61,6 +61,11 @@ public final class SimulatorCli {
             Path instance=check?file:Path.of(take("instance")).toAbsolutePath();
             Path state=Path.of(config.getProperty("stateDir",instance+".state")).toAbsolutePath();
             boolean web=args.remove("web")!=null;
+            String v2Adapters=args.remove("v2Adapters");
+            if(v2Adapters!=null) {
+                require(Set.of("loopback","mock","real").contains(v2Adapters.toLowerCase(Locale.ROOT)),"v2Adapters");
+                config.setProperty("v2.adapters",v2Adapters.toLowerCase(Locale.ROOT));
+            }
             int port=Integer.parseInt(config.getProperty("controlPort","0"));
             require(port==0 || port>=1024 && port<=65535,"controlPort");
             require(args.isEmpty(),"unknown option");
@@ -90,13 +95,19 @@ public final class SimulatorCli {
         if(Files.exists(file,LinkOption.NOFOLLOW_LINKS)) throw new IOException("instance exists");
         String token=UUID.randomUUID().toString();
         String pageToken=UUID.randomUUID().toString();
+        Properties v2Config=new Properties();
+        v2Config.putAll(config);
+        if(!v2Config.containsKey("v2.adapters")) {
+            v2Config.setProperty("v2.adapters",System.getProperty("device.simulator.v2.adapters","loopback"));
+        }
         try(var manager=new DeviceManager(config,state,false);
-            var v2=new io.github.lunasaw.devicesimulator.v2.V2Application(state,manager.runId,token,pageToken,web,config);
+            var v2=new io.github.lunasaw.devicesimulator.v2.V2Application(state,manager.runId,token,pageToken,web,v2Config);
             var http=new ControlServer(manager,port,token,pageToken,web,v2.httpHandler())) {
             Path temp=Files.createTempFile(file.getParent(),".instance-",".tmp",
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             AtomicBoolean published=new AtomicBoolean();
             Thread hook=new Thread(()->{
+                try { v2.close(); } catch(RuntimeException ignored) {}
                 try { manager.close(); } catch(IOException ignored) {}
                 try {
                     if(published.get() && manager.runId.equals(instance(file).getProperty("runId")))
@@ -114,7 +125,9 @@ public final class SimulatorCli {
                 Files.createLink(file,temp);
                 published.set(true);
                 manager.autoStart();
-                output(manager.envelope("run",true).put("web",web).put("control","http://127.0.0.1:"+http.port()+"/"));
+                output(manager.envelope("run",true).put("web",web)
+                        .put("v2Adapters",v2.adapterBundle().mode().name().toLowerCase(Locale.ROOT))
+                        .put("control","http://127.0.0.1:"+http.port()+"/"));
                 http.await();
                 return 0;
             } finally {
