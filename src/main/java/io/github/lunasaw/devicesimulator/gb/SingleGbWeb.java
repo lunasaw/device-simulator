@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.gb;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.github.lunasaw.devicesimulator.web.WebAppAssets;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -22,8 +23,6 @@ public final class SingleGbWeb implements AutoCloseable {
     private final java.util.concurrent.ExecutorService handlers=Executors.newFixedThreadPool(3);
     private final Semaphore operation=new Semaphore(1);
     private final ObjectMapper mapper=new ObjectMapper();
-    private final byte[] html=resource("/single-gb.html"), script=resource("/single-gb.js"),
-            css=resource("/console.css");
     private volatile boolean closing;
 
     SingleGbWeb(SingleGbSession session,int port,Clock stationClock) throws IOException {
@@ -88,16 +87,17 @@ public final class SingleGbWeb implements AutoCloseable {
             }
             if ("GET".equals(x.getRequestMethod())) {
                 switch (path) {
-                    case "/" -> send(x,200,"text/html; charset=utf-8",html);
-                    case "/single-gb.js" -> send(x,200,"text/javascript; charset=utf-8",script);
-                    case "/console.css" -> send(x,200,"text/css; charset=utf-8",css);
                     case "/api/status" -> send(x,200,"application/json; charset=utf-8",status());
                     case "/api/preview.mp4" -> {
                         var bytes=session.preview();
                         if (bytes.length==0) json(x,404,"{\"result\":\"preview_unavailable\"}");
                         else send(x,200,"video/mp4",bytes);
                     }
-                    default -> json(x,404,"{\"result\":\"not_found\"}");
+                    default -> {
+                        if (!WebAppAssets.tryServe(x, path, "", "manual")) {
+                            json(x,404,"{\"result\":\"not_found\"}");
+                        }
+                    }
                 }
                 return;
             }
