@@ -1,10 +1,10 @@
 # Device Simulator 模拟端角色、内外联配对与协议实验室重构设计方案
 
-> **状态**：待评审（设计建议，不视为已批准或已实现；本方案 PR 不修改冻结契约、业务代码或运行配置）
-> - **主干基线**：`lunasaw/device-simulator` `master` `885b342416025d8eb6377cb67d80e4b18d7448b7`（Merge PR #28）
-> - **未合入试验参考**：`test/lan-connectivity-20261226` `697bb9acac239e8b04b57e681db71f74ada6ab85`（试验分支含局域网/通配 `bindIp` 与外部 GB 直连 `address`/`password` 增量，**尚未合入 `master`**，下文严格区分 `master` 现状与试验分支参考）
+> **状态**：核心决策已拍板（2026-12-26，进入「`697bb9a` 精选整理 → Phase 0 契约 PR」前锁定基线；本 PR 仅更新方案文档，不修改冻结契约与业务代码）
+> - **主干基线**：`lunasaw/device-simulator` `master` `cc58ef6081e3db8d388484c6805b35b1ddd33208`（代码等价 `885b342416025d8eb6377cb67d80e4b18d7448b7`）
+> - **待精选合入参考分支**：`test/lan-connectivity-20261226` `697bb9acac239e8b04b57e681db71f74ada6ab85`（须精选整理局域网 `bindIp`/`advertisedIp` 与外部直连能力，**禁止全量合并**，详见第 10 节决策 5）
 > - **契约基线**：`DS2 2.0.0-rc.3`（[`docs/contracts/product-v1/`](../../contracts/product-v1/README.md)，55/55 `SHA256SUMS` 零改动）
-> - **锁定 SDK**：`Sip-Proxy 1.8.12`（`gb28181-common` / `client` / `server` / `sip-common`）、`Onvif-Proxy 0.1.4`（`onvif-client` / `onvif-server`）
+> - **锁定 SDK**：`Sip-Proxy 1.8.12`（`gb28181-common` / `client` / `server` / `sip-common`）、`Onvif-Proxy 0.1.4`（`onvif-client` / `onvif-server`）；可选外部媒体引擎：ZLMediaKit（ZLM，默认关闭以保单进程离线零依赖）
 
 ---
 
@@ -183,12 +183,12 @@ flowchart LR
 
 | 模型 / 接口 | 拟新增可选字段或修订 | 说明 |
 |---|---|---|
-| `DS2PeerConfig`（`LOCAL GB_UPPER`） | `realm`（默认 `gbId` 前 10 位）、`authMode`（`DIGEST` 默认 / `NONE`）、`password`（可选本地联调密码，优先级高于 `credentialRef`，强制脱敏）、`registrationPolicy`（`OPEN` / `ALLOWLIST`，按部署策略控制默认） | `transport` 直接复用 `network.transport`（已在 `DS2Network` 定义），不重复造字段。 |
+| `DS2PeerConfig`（`LOCAL GB_UPPER`） | `realm`（默认 `gbId` 前 10 位）、`authMode`（`DIGEST` / `NONE`；填密码走 `DIGEST`，留空可走 `NONE`）、`password`（可选明文密码，优先级高于 `credentialRef`，强制脱敏）、`registrationPolicy`（默认 `OPEN` 允许所有设备注册，可选 `ALLOWLIST`） | 已由决策 D1 锁定；`transport` 复用 `network.transport`。 |
 | `DS2PeerConfig`（`LOCAL GB_LOWER`） | `realm`、补正 `sharedSources[].gbId`（20 位可选对外共享编码，修复 `2.0.0-rc.3` 与 `LocalGbLowerRuntime:L1128` 不一致） | 支持 `network.sipPort` 固定端口绑定（不再强制绑定 `0`）。 |
-| `DS2PeerConfig`（`EXTERNAL GB_*`） | 若合入 `test/lan-connectivity-20261226`（`697bb9a`）的外部直连方案，则在 `2.0.0-rc.4` 正式纳入直连 `address(ip, port)` 与可选 `password`（与 `targetRef` 二选一，受部署授权校验）；对被动注册的 `EXTERNAL GB_DEVICE` / `GB_LOWER` 允许 `address` 留空仅凭 `gbId` 匹配。 | **注意**：该项目前在 `master` 尚未合入，需先在 Phase 0 契约评审定型。 |
+| `DS2PeerConfig`（`EXTERNAL GB_*`） | 承接前置基线精选 PR（自 `697bb9a` 精选，受 `DeploymentPolicy` 显式授权控制），在 `2.0.0-rc.4` 正式纳入直连 `address(ip, port)` 与可选 `password`（与 `targetRef` 二选一）；对被动注册的 `EXTERNAL GB_DEVICE` / `GB_LOWER` 允许 `address` 留空仅凭 `gbId` 匹配。 | 已由决策 D5 锁定；先完成基线精选再在 Phase 0 冻结契约。 |
 | `DS2PeerState` & `DS2Registration` | `PeerState` 真实回填 `registeredCount`、`channelCount`、`lastHeartbeatAt`、`lastSeenAt` 及实际监听/通告地址；`Registration` 扩展只读观测字段 `origin`（`LOCAL_DEVICE \| LOCAL_LOWER \| EXTERNAL_PEER \| DYNAMIC_EXTERNAL`）、`deviceGbId`、`remoteAddress`（`ip:port`）、`transport`、`expiresAt`、`lastHeartbeatAt`、`alarmCount`、`catalogChannels`（可选缓存）。 | 合并呈现本地设备、本地 `GB_LOWER`、已建档外部目标及动态入站注册客户端。 |
-| `DS2Target` / `DS2Pair`（动态注册进实验室） | **方案 A（推荐，最轻侵入）**：对动态注册设备点「进入协议实验室」时，自动以 `source=EXTERNAL, role=GB_DEVICE`（或 `GB_LOWER`）在场景中生成或复用带 `origin=DYNAMIC` 标记的 `PEER` 引用，再以标准 `PEER ↔ PEER` 打开 `Lab`，**无需新增 `DS2Target.kind` 枚举**，无缝复用 `DS2Pair`/`Timeline`/`Extract`/`Report` 全链路；`channelId` 对外部被管端可省略。<br>**方案 B（备选，不推荐）**：新增 `DS2Target.kind = EXTERNAL_ENDPOINT`，涉及全仓 Target 校验与前端渲染大范围改造。 | 优先采用方案 A，显著降低契约与前后端侵入度。 |
-| `DS2Session` | 新增可选只读 `initiatedBy`（`LOCAL_CONTROLLER` / `EXTERNAL_INBOUND`），区分本端主动点播与外部上级（如 Voglander）打入的真实推流会话。 | 不影响既有会话字段。 |
+| `DS2Target` / `DS2Pair`（动态注册进实验室） | **已选定方案 A**：对动态注册设备点「进入协议实验室」时，自动以 `source=EXTERNAL, role=GB_DEVICE`（或 `GB_LOWER`）生成或复用带 `origin=DYNAMIC` 标记的 `PEER` 引用，再以标准 `PEER ↔ PEER` 打开 `Lab`（未点「保存为外部引用」前不污染设备与测试端主列表），**无需新增 `DS2Target.kind` 枚举**；`channelId` 对外部被管端可省略。 | 已由决策 D2 锁定，无缝复用 `DS2Pair`/`Timeline`/`Extract`/`Report` 全链路。 |
+| `DS2Session` & `play` | `Session` 新增可选只读 `initiatedBy`（`LOCAL_CONTROLLER` / `EXTERNAL_INBOUND`）与 `mediaEngine`（`BUILTIN` / `ZLM`）；`play` 的媒体 `transport` 在启用 ZLM 媒体引擎时扩展支持 `TCP_PASSIVE` / `TCP_ACTIVE`（内置引擎模式仅支持 `UDP`，选 TCP 明确返回 `422 UNSUPPORTED`）。 | 已由决策 D3 锁定，向后兼容既有会话字段与单进程零依赖默认模式。 |
 
 ---
 
@@ -231,6 +231,25 @@ flowchart LR
 2. **支持固定端口与对外 `advertisedIp`**：若配置了 `network.sipPort` 则绑定指定端口并登记至 `ResourceRegistry`。
 3. **补齐级联入站协议代理**：在 `Catalog` 基础上补齐 `DeviceInfo`、`DeviceStatus`、`RecordInfo`、`DeviceControl(PTZ)`、`INVITE/ACK/BYE/INFO`，严格按当前绑定的 `sharedSources` 过滤授权（未共享通道返回 `403`，严禁跨绑定泄露），复用源设备通道合成媒体与物理状态并独立管理对话租约。
 4. **全链路事件入时间线**：`lowerRegistration` 与上级下发的级联查询/控制/点播统一记录到 `TimelineService`。
+
+### 6.4 可选 ZLMediaKit（ZLM）双模媒体引擎设计（媒体面 vs 信令面边界）
+
+针对跨机/真机 GB28181 联调中常见的 **RTP over TCP（主动/被动）收流、H.264/H.265 PS 解复用与浏览器低延迟预览** 诉求，采用**可选外挂 ZLM 的双模媒体架构**，并严格划清信令面与媒体面边界：
+
+| 平面 | 责任归属 | ZLM 能否解决 | 落地策略 |
+|---|---|---|---|
+| **SIP 信令面**（`REGISTER` / `Keepalive` / `Catalog` / `INVITE` / `BYE` / `PTZ`） | `device-simulator` 自身协议栈（`Sip-Proxy 1.8.12` + `LocalGbUpperRuntime` / `GbDeviceRuntime` / `LocalGbLowerRuntime`） | **不能**（ZLM 为纯流媒体服务器，不处理 GB28181 SIP 信令） | Phase 1–2 先保 **SIP UDP + `advertisedIp`** 跨机闭环；**SIP over TCP** 在 Phase 3 于 Java SIP 层补齐（此前前端选 SIP TCP 明确拦截提示，禁止静默发 UDP）。 |
+| **GB28181 媒体面**（PS/RTP UDP、TCP 被动 `TCP/RTP/AVP`、TCP 主动、多编码解复用与 fMP4/FLV/RTSP 预览） | `MediaSessionGateway` + `PreviewStreamGateway` 双模适配器 | **可以彻底解决**（通过 ZLM `openRtpServer` `tcp_mode=0/1/2` + `getRtpInfo` / `getMediaInfo` + 内置转封装流） | 保持默认零依赖内置引擎，同时支持通过配置开启可选 ZLM 媒体引擎（Phase 2 接入）。 |
+
+1. **双模切换与离线零依赖红线**：
+   - **默认内置模式（`v2.media.engine=builtin`）**：单 Java 17 进程运行，不依赖任何外部 ZLM 容器；覆盖回环/局域网 UDP PS/RTP 收发与解码，保障 Maven 单测、离线 Mock 契约与现有 CI `build.yml` 零外部重依赖。
+   - **可选 ZLM 模式（`v2.media.engine=zlm`，显式配置 `v2.zlm.apiUrl`、`v2.zlm.secret`、`v2.zlm.mediaIp` 或通过可选 Docker Compose profile 启停）**：
+     - 当 `LOCAL GB_UPPER` 发起 `play`（支持 `UDP` / `TCP_PASSIVE` / `TCP_ACTIVE` 媒体传输模式）时，调用 ZLM `openRtpServer`（`tcp_mode=0` UDP / `1` TCP 被动 / `2` TCP 主动，按会话隔离 `stream_id`）获取实际媒体监听端口；
+     - 将 ZLM 的 `mediaIp:rtpPort`（及 `a=setup:passive|active`）写入 `INVITE` SDP 发往外部设备或本地设备；
+     - 在观测窗口内轮询 ZLM `getRtpInfo` / `getMediaInfo`（或接收 ZLM Hook 回调）以获取真实 `FIRST_PACKET` / `DECODE`（轨道编解码与帧率/字节统计），严禁在 ZLM 未收流时伪造成功；
+     - 预览拉流直接复用 ZLM 产出的 fMP4/HTTP-FLV/RTSP 地址（经同源代理或按部署策略透出）；
+     - `stopSession` / `BYE` / 会话超时 / 实例关闭时，幂等调用 ZLM `closeRtpServer` 回收端口并核对清理结果。
+2. **契约与测试隔离**：ZLM REST 客户端通过可替换 SPI（`ZlmMediaBridge`）封装，Phase 2 验收以**隔离 Mock HTTP 桩**覆盖 `openRtpServer` 成功、端口占用、收流超时、ZLM 不可达与 `closeRtpServer` 回收；真实 ZLM 容器与真机推流联调另按授权执行，不混入默认离线单测。
 
 ---
 
@@ -287,14 +306,15 @@ flowchart LR
 
 ## 8. 分阶段实施路线与独立 Mock 契约验收矩阵
 
-遵循本仓「**契约先行 + 契约/实现 PR 分离 + Mock 契约验收优先**」规范，分 4 个阶段独立提 PR 推进；所有离线契约验收结论仅覆盖 Mock/回环范围，真实 Voglander 或实体摄像机跨机联调另按授权执行：
+遵循本仓「**基线清理 → 契约先行 + 契约/实现 PR 分离 → Mock 契约验收优先**」规范，按已拍板顺序分阶段独立提 PR 推进；所有离线契约验收结论仅覆盖 Mock/回环范围，真实 Voglander、ZLM 容器或实体摄像机跨机联调另按授权执行：
 
 | 阶段 | 核心交付范围 | 独立验收用例与门禁（含正反例与释放） |
 |---|---|---|
-| **Phase 0：契约先行 PR（`DS2 2.0.0-rc.4`）** | 按第 10 节拍板结论更新 `docs/contracts/product-v1/`（`models.py` / `operations.py` / `examples.py` / `protocols.md` / `domain.md`），补齐 `sharedSources[].gbId`、本地上级配置字段、`Registration` 观测字段与 `PEER↔PEER` 配对规则；同步 Apifox 项目 `6629203` 模块 `9078889` 评审并锁定 `SHA256SUMS`。 | `python3 build.py && python3 verify.py --oas && python3 check_apifox.py && sha256sum -c SHA256SUMS` 全绿；本阶段不改生产代码。 |
-| **Phase 1：止血修复 + 本地 `GB_UPPER` 完整化** | ① 修复 `LabService.validatePair()` 与内存假兜底（拦截同向/双外部，禁止 `EXTERNAL` 端伪造查询/云台/发包）；<br>② `LocalGbUpperRuntime` 生效 `realm`/`responsePolicy`/`authMode`/`password`，注册表与入站 SIP Case 实时回流 `PeerService` 与 `TimelineService`；<br>③ 前端 `PeersView` + `PeerConfigDrawer` 补齐角色文案、新建/编辑/删除、`LOCAL GB_UPPER` 完整配置及「已注册设备与入站 Case」双 Tab 抽屉。 | 后端 JUnit：非法配对返回 `422 ROLE_MISMATCH`；外部上级调 `query`/`play`/`remotePtz` 返回 `422` 零伪造；自定义 `realm`/`REJECT_AUTH`/`authMode=NONE` 实测；未建档外部客户端发 `REGISTER/401/200/403/Keepalive/Alarm` 实时出现在 `registrations` 与 `timeline`。<br>前端 Vitest：`PeersView` / `PeerConfigDrawer` 表单校验、角色去歧义、智能跳转断言。 |
-| **Phase 2：实验室统一“设备”模型 + 外部双向闭环** | ① 重构 `LabService` 为 `managedSide ↔ controllerSide`，支持 `PEER↔PEER` 与动态注册复用 `PEER(origin=DYNAMIC)`；<br>② `LoopbackMediaSessionGateway` 解除 `registry.gbDevice` 强假设并修复 RTP `rxSocket` 绑定 `upper.bindIp`，支持 `LOCAL GB_UPPER` 对外部已注册设备查询、点播收流解码、云台与停播；<br>③ `GbDeviceRuntime` 补齐外部上级入站命令/点播时间线与 `EXTERNAL_INBOUND` 活动会话；前端全表单暴露 `advertisedIp`；<br>④ `ProtocolLabView` 弹窗统一“设备”分组选择，左右栏按角色/来源自适应切换。 | 后端 JUnit：`LOCAL GB_UPPER ↔ 外部模拟设备` 全链路（注册、查目录、点播收流解码、云台、`BYE` 释放与套接字归零）；`外部模拟上级 ↔ LOCAL DEVICE`（`Catalog`/`PTZ`/`INVITE`/`BYE` 时间线与会话终态）。<br>前端 Vitest：`labContract.ts` 配对矩阵、`ProtocolLabView` C1–C8 显隐与外部端按钮禁用断言。 |
-| **Phase 3：`LOCAL GB_LOWER` 级联完整闭环 + SIP TCP（按需）** | ① 前端补齐 `LOCAL GB_LOWER` 的 `uppers` / `sharedSources` 配置与 `lowerRegistration` 按钮；<br>② `LocalGbLowerRuntime` 支持连接 `EXTERNAL GB_UPPER`，补齐 `DeviceInfo`/`DeviceStatus`/`RecordInfo`/`PTZ`/`INVITE`/`ACK`/`BYE` 共享映射代理；<br>③ `PeerService.relations()` 补齐级联与外部注册关系边；<br>④ 按确认结论补齐 GB28181 SIP over TCP 收发。 | 后端 JUnit：`LOCAL GB_LOWER ↔ LOCAL GB_UPPER`（注册、查共享目录、点播共享通道实收解码、未共享通道 `403`、PTZ 转发、停播释放）；`LOCAL GB_LOWER` 连外部上级发 `REGISTER`。<br>前端 Vitest：级联配置、`lowerRegistration` 与关系图拓扑断言。 |
+| **前置：基线精选整理 PR（`697bb9a` 清理合入 `master`）** | 从 `test/lan-connectivity-20261226`（`697bb9a`）**仅精选**局域网/通配 `bindIp`、`advertisedIp` 与外部 GB 直连相关改动合入 `master`；将 `v2.allowPrivate` 恢复为显式部署开关（不默认放开）；**严禁带入** `697bb9a` 中误删的 9 个旧 `onvif/*` 源码与 5 个测试文件、本地调试脚本（`scripts/offline-settings.xml` 等）以及未同步契约校验的 `openapi.json` 修改。 | `mvn -B verify`、`pnpm --dir web test:unit && pnpm --dir web build` 与 `docs/contracts/product-v1/SHA256SUMS` 全绿；既有 ONVIF 能力与单测零缺失。 |
+| **Phase 0：契约先行 PR（`DS2 2.0.0-rc.4`）** | 基于整理后的新 `master` 更新 `docs/contracts/product-v1/`（`models.py` / `operations.py` / `examples.py` / `protocols.md` / `domain.md`），补齐 `LOCAL GB_UPPER` 配置（`realm`/`password`/`authMode`/`registrationPolicy`）、`sharedSources[].gbId`、外部直连参数、`Registration` 观测字段、`PEER↔PEER` 配对规则、媒体传输模式（含 `TCP_PASSIVE`/`TCP_ACTIVE`）与 `Session.initiatedBy`；同步 Apifox 项目 `6629203` 模块 `9078889` 评审并锁定 `SHA256SUMS`。 | `python3 build.py && python3 verify.py --oas && python3 check_apifox.py && sha256sum -c SHA256SUMS` 全绿；本阶段不改生产代码。 |
+| **Phase 1：止血修复 + 本地 `GB_UPPER` 完整化** | ① 修复 `LabService.validatePair()` 与内存假兜底（拦截同向/双外部，禁止 `EXTERNAL` 端伪造查询/云台/发包）；<br>② `LocalGbUpperRuntime` 生效 `realm`/`responsePolicy`/`authMode`/`password`（明文密码可选、留空支持 `NONE` 免鉴权、默认 `registrationPolicy=OPEN` 允许任意设备注册），注册表与入站 SIP Case 实时回流 `PeerService` 与 `TimelineService`；<br>③ 前端 `PeersView` + `PeerConfigDrawer` 补齐角色文案、新建/编辑/删除、`LOCAL GB_UPPER` 完整配置及「已注册设备与入站 Case」双 Tab 抽屉。 | 后端 JUnit：非法配对返回 `422 ROLE_MISMATCH`；外部上级调 `query`/`play`/`remotePtz` 返回 `422` 零伪造；自定义 `realm`/`REJECT_AUTH`/明文密码/`authMode=NONE` 实测；未建档外部客户端发 `REGISTER/401/200/403/Keepalive/Alarm` 实时出现在 `registrations` 与 `timeline`。<br>前端 Vitest：`PeersView` / `PeerConfigDrawer` 表单校验、角色去歧义、智能跳转断言。 |
+| **Phase 2：实验室统一“设备”模型 + 外部双向闭环 + 可选 ZLM 媒体引擎** | ① 重构 `LabService` 为 `managedSide ↔ controllerSide`，支持 `PEER↔PEER` 与动态注册复用 `PEER(origin=DYNAMIC)`（未点击“保存为外部引用”前不污染设备与测试端主列表）；<br>② `LoopbackMediaSessionGateway` 解除 `registry.gbDevice` 强假设并修复内置 RTP `rxSocket` 绑定 `upper.bindIp`，支持 `LOCAL GB_UPPER` 对外部已注册设备查询、点播收流解码、云台与停播；<br>③ 接入**可选 ZLM 媒体引擎模式（`v2.media.engine=zlm`，默认 `builtin`）**，通过 `ZlmMediaBridge` 支持媒体面 UDP / TCP 被动 / TCP 主动收流、状态观测与 `closeRtpServer` 回收；<br>④ `GbDeviceRuntime` 补齐外部上级入站命令/点播时间线与 `EXTERNAL_INBOUND` 活动会话；前端全表单暴露 `advertisedIp`；<br>⑤ `ProtocolLabView` 弹窗统一“设备”分组选择，左右栏按角色/来源自适应切换。 | 后端 JUnit：`LOCAL GB_UPPER ↔ 外部模拟设备` 全链路（内置 UDP + ZLM Mock 桩覆盖 `openRtpServer` UDP/TCP_PASSIVE/TCP_ACTIVE、超时、不可达与 `closeRtpServer` 回收）；`外部模拟上级 ↔ LOCAL DEVICE`（`Catalog`/`PTZ`/`INVITE`/`BYE` 时间线与会话终态）。<br>前端 Vitest：`labContract.ts` 配对矩阵、`ProtocolLabView` C1–C8 显隐与外部端按钮禁用断言。 |
+| **Phase 3：`LOCAL GB_LOWER` 级联完整闭环 + SIP over TCP** | ① 前端补齐 `LOCAL GB_LOWER` 的 `uppers` / `sharedSources` 配置与 `lowerRegistration` 按钮；<br>② `LocalGbLowerRuntime` 支持连接 `EXTERNAL GB_UPPER`，补齐 `DeviceInfo`/`DeviceStatus`/`RecordInfo`/`PTZ`/`INVITE`/`ACK`/`BYE` 共享映射代理；<br>③ `PeerService.relations()` 补齐级联与外部注册关系边；<br>④ 在 Java SIP 协议层补齐 GB28181 **SIP over TCP** 客户端与服务端信令监听。 | 后端 JUnit：`LOCAL GB_LOWER ↔ LOCAL GB_UPPER`（注册、查共享目录、点播共享通道实收解码、未共享通道 `403`、PTZ 转发、停播释放）；`LOCAL GB_LOWER` 连外部上级发 `REGISTER`；GB28181 SIP TCP 建链/注册/心跳/查询/点播回环契约测试。<br>前端 Vitest：级联配置、`lowerRegistration` 与关系图拓扑断言。 |
 
 ---
 
@@ -322,16 +342,12 @@ flowchart LR
 
 ---
 
-## 10. 待评审确认事项（拍板后启动 Phase 0 契约 PR）
+## 10. 已拍板决策记录（2026-12-26）
 
-1. **本地 `GB_UPPER` 鉴权密码与动态注册默认策略**
-   - **推荐**：支持明文 `password`（持久化本地配置，日志/时间线/导出强制脱敏）、`credentialRef` 与免鉴权开关（`authMode=NONE`）；在获授权部署环境下默认 `registrationPolicy=OPEN`（允许任意通过校验的外部设备动态注册并可见），隔离默认环境保持受控。
-2. **动态注册外部设备的展示位置**
-   - **选项 A（推荐）**：实时展示在「测试端 → 该 `GB_UPPER` 详情抽屉（已注册设备 + 入站 Case）」并自动出现在协议实验室「设备」下拉中，按需一键“保存为外部引用”（不污染本地模拟设备列表）；
-   - **选项 B**：同时在「设备」主列表中自动生成只读外部设备条目。
-3. **GB28181 SIP over TCP 的落地节奏**
-   - **推荐**：Phase 1–2 先保 **UDP + 局域网 `advertisedIp` + 非 `127.0.0.1` RTP 监听** 跨机闭环，TCP 放 Phase 3；若当前即需对接 Voglander SIP TCP，则前置至 Phase 2。
-4. **分阶段优先级**
-   - **推荐**：按 **Phase 0（契约 PR）→ Phase 1（本地 `GB_UPPER` + 止血）→ Phase 2（实验室统一“设备” + 外部双向闭环）→ Phase 3（`GB_LOWER` 级联全功能）** 依次交付；若急需级联点播，可将 Phase 3 与 Phase 2 并行。
-5. **与 `test/lan-connectivity-20261226`（`697bb9a`）的衔接方式**
-   - 确认是否先将 `697bb9a` 中的局域网/外部直连增量单独评审合入 `master`（同时将 `v2.allowPrivate` 保持显式部署开关而非默认放开），再基于新 `master` 推进 Phase 0 契约升级至 `DS2 2.0.0-rc.4` 与 Apifox 模块 `9078889` 同步锁定。
+| 编号 | 决策主题 | 最终结论 | 实施约束与关键细节 |
+|---|---|---|---|
+| **D1** | 本地 `GB_UPPER` 鉴权密码与准入策略 | **明文密码 + 全开放注册** | 界面直接支持明文 `password`（同时兼容 `credentialRef`）；`registrationPolicy` 默认 `OPEN`（允许所有设备直接注册）；填写密码走 `DIGEST` 校验、密码留空允许按 `authMode=NONE` 免鉴权直通；日志、时间线 SIP 原文与导出强制脱敏。 |
+| **D2** | 动态注册外部设备的展示位置 | **选定选项 A（不污染设备主列表）** | 仅实时展示在「测试端 → 该 `GB_UPPER` 详情抽屉（已注册设备 + 入站 Case）」及「协议实验室 → 设备分组下拉」，按需点「保存为外部引用」才持久化为可见外部测试端；不自动写入「设备管理」主列表。 |
+| **D3** | 跨机传输与媒体流方案（引入 ZLM） | **双模媒体引擎（内置 UDP + 可选外挂 ZLM）+ 信令面分期** | **媒体面**（Phase 2）：引入可选外挂 ZLMediaKit（`v2.media.engine=zlm`，默认 `builtin` 保单进程零依赖），经 `openRtpServer` 一次性承接媒体 UDP / TCP 被动 / TCP 主动收流、H.264/H.265 解复用与浏览器预览；**信令面**：ZLM 不处理 SIP 信令，Phase 1–2 先打通 SIP UDP + `advertisedIp`，GB28181 SIP over TCP 在 Phase 3 于 Java SIP 层补齐。 |
+| **D4** | 实施阶段优先级 | **按顺序逐阶段独立 PR 推进** | 严格按「前置基线精选 PR → Phase 0（`DS2 2.0.0-rc.4` 契约 PR）→ Phase 1（本地 `GB_UPPER` + 止血）→ Phase 2（实验室统一设备 + 外部双向闭环 + 可选 ZLM）→ Phase 3（`LOCAL GB_LOWER` 级联全功能 + SIP TCP）」推进。 |
+| **D5** | 与 `test/lan-connectivity-20261226`（`697bb9a`）衔接 | **精选整理合入 `master`，再开 Phase 0** | 经源码核查，`697bb9a` 包含误删 9 个旧 `onvif/*` 源码与 5 个测试文件及本地脚本，**禁止直接全量合并**；须精选其中局域网 `bindIp`/`advertisedIp` 与外部直连能力、恢复 `v2.allowPrivate` 为显式部署开关、保留旧 ONVIF 模块与测试，合入干净 `master` 后再提 Phase 0 契约 PR（`DS2 2.0.0-rc.4` + Apifox 模块 `9078889`）。 |
