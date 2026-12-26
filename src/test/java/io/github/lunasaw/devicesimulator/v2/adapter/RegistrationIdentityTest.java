@@ -67,7 +67,15 @@ class RegistrationIdentityTest {
             assertThat(binding.at("/state").asText()).isEqualTo("REJECTED");
             assertThat(binding.at("/issue/code").asText()).isEqualTo("PEER_REJECTED");
             assertThat(binding.has("lastAckAt")).isFalse();
-            assertThat(a.peers().registrations("S1", id)).isEmpty();
+            assertThat(a.adapterBundle().peerGateway().registrations(id, 1)).isEmpty();
+            assertThat(a.peers().getPeer("S1", id).at("/status/registeredCount").asInt(-1)).isZero();
+            // The projected registration list also shows failed local bindings. They never acquire a lease.
+            assertThat(a.peers().registrations("S1", id)).singleElement().satisfies(row -> {
+                assertThat(schema.validate(a.catalog().schema("DS2Registration"), row)).isEmpty();
+                assertThat(row.path("state")).isEqualTo(binding);
+                assertThat(row.has("leaseId")).isFalse();
+                assertThat(row.path("authenticated").asBoolean(true)).isFalse();
+            });
         }
     }
 

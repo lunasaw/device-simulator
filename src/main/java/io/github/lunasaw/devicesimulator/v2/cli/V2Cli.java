@@ -237,6 +237,11 @@ public final class V2Cli {
         if ("byRequest".equals(op.operationId()) && !lookupKey.equals(node.path("requestId").textValue())) {
             throw new IOException("请求标识不匹配");
         }
+        if (!op.responseSchemas().containsKey(resp.statusCode())
+                || (preview && resp.statusCode() != 200)
+                || (!preview && op.responseSchemas().containsKey(202) && resp.statusCode() != 202)) {
+            throw new IOException("操作返回了非预期状态码");
+        }
         if (preview) {
             emit(node, compactJson);
             return node.path("executable").asBoolean(false) ? 0 : 4;
@@ -244,6 +249,7 @@ public final class V2Cli {
         if (resp.statusCode() == 202) {
             JsonNode receipt = op.responseSchemas().get(202);
             if (receipt == null || !new OpenApiSchemaValidator(catalog).validate(receipt, node).isEmpty()
+                    || !op.operationId().equals(node.path("action").textValue())
                     || !runId.equals(node.path("runId").textValue()) || requestId == null
                     || !requestId.equals(node.path("requestId").textValue())) {
                 throw new IOException("回执不匹配");
@@ -254,7 +260,7 @@ public final class V2Cli {
                 emit(node, compactJson);
                 return exit;
             }
-            return waitForOperation(client, baseUrl, token, runId, opId, timeoutMs, compactJson);
+            return waitForOperation(client, baseUrl, token, runId, opId, timeoutMs, compactJson, node);
         }
         emit(node, compactJson);
         return 0;
@@ -272,7 +278,7 @@ public final class V2Cli {
         if (!opts.isEmpty()) throw new CliArgError("wait 未知选项");
 
         if (opId != null && sessionId == null && taskId == null && "terminal".equals(targetCond)) {
-            return waitForOperation(client, baseUrl, token, runId, opId, timeoutMs, compactJson);
+            return waitForOperation(client, baseUrl, token, runId, opId, timeoutMs, compactJson, null);
         }
         if (sessionId != null && sceneId != null && opId == null && taskId == null) {
             return waitForSession(client, baseUrl, token, runId, sceneId, sessionId, targetCond, timeoutMs, compactJson);
@@ -284,7 +290,7 @@ public final class V2Cli {
     }
 
     private int waitForOperation(HttpClient client, String baseUrl, String token, String runId,
-                                 String opId, long timeoutMs, boolean compactJson)
+                                 String opId, long timeoutMs, boolean compactJson, JsonNode receipt)
             throws IOException, InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         JsonNode last = null;
@@ -295,8 +301,11 @@ public final class V2Cli {
                 emit(last, compactJson);
                 return mapHttpErrorExitCode(r.statusCode(), last);
             }
-            if (!opId.equals(last.path("operationId").textValue()) || !runId.equals(last.path("runId").textValue())) {
-                throw new IOException("操作标识或运行代不匹配");
+            if (r.statusCode() != 200 || !opId.equals(last.path("operationId").textValue())
+                    || !runId.equals(last.path("runId").textValue())
+                    || (receipt != null && (!receipt.get("requestId").equals(last.path("requestId"))
+                    || !receipt.get("action").equals(last.path("action"))))) {
+                throw new IOException("操作结果与请求或运行代不匹配");
             }
             String state = last.path("state").asText();
             if (TERMINAL_OP_STATES.contains(state)) {

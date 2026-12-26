@@ -199,7 +199,8 @@ final class LabPairPolicy {
         checkGeneration(managed);
         if (channel != null && managed.device()) deviceChannel(managed.document(), channel);
         var controllers = peers.listPeers(scene, "LOCAL", role, null, null);
-        if (controllers.size() > 1) throw prerequisite("存在多个可选控制端，请显式选择后打开实验室");
+        if (controllers.size() > 1) throw V2Exception.of(409, "AMBIGUOUS", "存在多个可选控制端", "VALIDATE",
+                false, "显式选择控制端后打开实验室");
         if (controllers.isEmpty()) return new Quick(managed, null, channel);
         String id = controllers.get(0).at("/status/peerId").asText();
         Pair selected = resolve(scene, pair(protocol, subject, target(scene, "PEER", id), channel));

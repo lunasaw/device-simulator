@@ -65,11 +65,12 @@ final class TargetCapabilities {
             pair = policy.resolve(scene, lab == null ? selectedPair(scene, q) : (ObjectNode) lab.get("pair"));
         }
         ObjectNode spec = pair.spec();
-        result.put("role", pair.controller().role()).put("source", pair.controller().source()).put("protocol", pair.protocol());
+        Endpoint actor = "registration".equals(action) ? pair.managed() : pair.controller();
+        result.put("role", actor.role()).put("source", actor.source()).put("protocol", pair.protocol());
         result.set("target", pair.managed().target().deepCopy());
         checkFilter(q, "protocol", pair.protocol());
-        checkFilter(q, "role", pair.controller().role());
-        checkFilter(q, "source", pair.controller().source());
+        checkFilter(q, "role", actor.role());
+        checkFilter(q, "source", actor.source());
         checkFilter(q, "peerId", pair.controller().id());
         checkFilter(q, "deviceId", pair.managed().device() ? pair.managed().id() : null);
         checkFilter(q, "managedPeerId", pair.managed().device() ? null : pair.managed().id());

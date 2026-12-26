@@ -954,7 +954,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                             "CONFIRMED", code, expires, upperObserved, capTranscript(transcript));
                 }
                 bs.registered = false;
-                ObjectNode iss = StrictJson.obj().put("code", code == 401 || code == 403 ? "AUTH_FAILED" : "REJECTED")
+                ObjectNode iss = StrictJson.obj().put("code", code == 401 || code == 403 || code == 407 ? "AUTH_FAILED" : "PEER_REJECTED")
                         .put("message", "上级拒绝 REGISTER (SIP " + code + ")")
                         .put("phase", "SIGNAL").put("retryable", false).put("next", "核对设备国标编码与 Digest 凭据");
                 return new RegistrationEvidence(expires == 0 ? "MANUAL_OFF" : "REJECTED", "NONE", iss,

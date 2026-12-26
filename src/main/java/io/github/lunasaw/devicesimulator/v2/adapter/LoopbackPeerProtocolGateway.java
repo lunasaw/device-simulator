@@ -1161,7 +1161,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 }
                 lb.registered = false;
                 int status = resp.getStatusCode();
-                return rejected(status == 401 || status == 403 || status == 407 ? "AUTH_FAILED" : "REJECTED",
+                return rejected(status == 401 || status == 403 || status == 407 ? "AUTH_FAILED" : "PEER_REJECTED",
                         "上级拒绝下级注册 (" + status + ")");
             } catch (V2Exception ex) {
                 lb.registered = false;
