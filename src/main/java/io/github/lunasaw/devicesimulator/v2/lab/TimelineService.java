@@ -2,11 +2,13 @@ package io.github.lunasaw.devicesimulator.v2.lab;
 
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
 import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +45,44 @@ public final class TimelineService {
         byEvidenceId.clear();
     }
 
+    /** A failed challenge identifies a claimed SIP principal, never a selectable endpoint. */
+    public void recordUpper(PeerProtocolGateway.UpperEvent event, List<ObjectNode> registrations) {
+        if (!runId.equals(event.runId())) return;
+        String phase = switch (event.method()) {
+            case "KEEPALIVE" -> "HEARTBEAT";
+            case "ALARM" -> "NOTIFY";
+            default -> "REGISTER";
+        };
+        ObjectNode upper = StrictJson.obj().put("kind", "PEER").put("sceneId", event.sceneId())
+                .put("id", event.upperPeerId()).put("generation", event.upperGeneration());
+        ObjectNode match = event.leaseId() == null ? null : registrations.stream()
+                .filter(r -> event.leaseId().equals(r.path("leaseId").asText()))
+                .filter(r -> event.upperGeneration() == r.path("upperGeneration").asLong()).findFirst().orElse(null);
+        String claimed = event.deviceGbId() == null ? "unknown" : event.deviceGbId();
+        String id = event.targetId() == null ? "sip-" + claimed : event.targetId();
+        ObjectNode remote = match == null ? StrictJson.obj().put("kind", "PEER").put("sceneId", event.sceneId()).put("id", id)
+                : (ObjectNode) match.path("target").deepCopy();
+        String origin = match == null ? null : match.path("origin").asText(null);
+        String binding = match == null ? event.bindingId() : match.at("/state/bindingId").asText(event.bindingId());
+        Context context = new Context(event.occurredAt(), origin, 0, event.upperGeneration(), event.leaseId(),
+                null, null, null);
+        List<ObjectNode> fields = new ArrayList<>();
+        if (event.deviceGbId() != null) fields.add(StrictJson.obj().put("key", "deviceGbId").put("value", event.deviceGbId()));
+        String message = event.method();
+        if (event.sipStatus() > 0) {
+            append(event.sceneId(), remote, upper, "RECEIVED", "SIP", message, phase, null, null, null,
+                    binding, null, null, event.correlation(), null, 0, fields, context);
+            fields.add(StrictJson.obj().put("key", "status").put("value", Integer.toString(event.sipStatus())));
+            message += " " + event.sipStatus();
+        }
+        append(event.sceneId(), upper, remote, event.observation(), "SIP", message, phase,
+                null, null, null, binding, null, null, event.correlation(), null, 0, fields, context);
+    }
+
+    /** Optional facts obtained from an adapter. Absent facts remain absent from evidence. */
+    public record Context(String observedAt, String origin, long generation, long upperGeneration,
+                          String leaseId, String initiatedBy, String checkpoint, String decoder) {}
+
     public String append(String sceneId, ObjectNode actor, ObjectNode recipient, String observation,
                          String protocol, String message, String phase, String operationId,
                          String labId, String sessionId, String bindingId, String subscriptionId,
@@ -55,6 +95,14 @@ public final class TimelineService {
                          String protocol, String message, String phase, String operationId,
                          String labId, String sessionId, String bindingId, String subscriptionId,
                          String taskId, String correlation, String raw, long elapsedMs, List<ObjectNode> fields) {
+        return append(sceneId, actor, recipient, observation, protocol, message, phase, operationId, labId,
+                sessionId, bindingId, subscriptionId, taskId, correlation, raw, elapsedMs, fields, null);
+    }
+
+    public String append(String sceneId, ObjectNode actor, ObjectNode recipient, String observation,
+                         String protocol, String message, String phase, String operationId,
+                         String labId, String sessionId, String bindingId, String subscriptionId,
+                         String taskId, String correlation, String raw, long elapsedMs, List<ObjectNode> fields, Context facts) {
         SceneLog log = byScene.computeIfAbsent(sceneId, k -> new SceneLog());
         String evidenceId = "E" + evSeq.incrementAndGet();
         ObjectNode ev;
@@ -93,6 +141,16 @@ public final class TimelineService {
             if (correlation != null) ev.put("correlation", correlation);
             if (raw != null) ev.put("raw", raw);
 
+            if (facts != null) {
+                if (facts.observedAt() != null) ev.put("at", facts.observedAt());
+                if (facts.origin() != null) ev.put("origin", facts.origin());
+                if (facts.generation() > 0) ev.put("generation", facts.generation());
+                if (facts.upperGeneration() > 0) ev.put("upperGeneration", facts.upperGeneration());
+                if (facts.leaseId() != null) ev.put("leaseId", facts.leaseId());
+                if (facts.initiatedBy() != null) ev.put("initiatedBy", facts.initiatedBy());
+                if (facts.checkpoint() != null) ev.put("checkpoint", facts.checkpoint());
+                if (facts.decoder() != null) ev.put("decoder", facts.decoder());
+            }
             ev = Redaction.clean(ev);
             log.ring.addLast(ev);
             while (log.ring.size() > MAX_EVENTS_PER_SCENE) {
@@ -111,14 +169,21 @@ public final class TimelineService {
 
     public ObjectNode query(String sceneId, long after, int limit, String labId, String operationId,
                             String sessionId, String protocol, Boolean includeHeartbeat, int waitMs) {
+        return query(sceneId, after, limit, labId, operationId, sessionId, protocol, includeHeartbeat, waitMs, Map.of());
+    }
+
+    public ObjectNode query(String sceneId, long after, int limit, String labId, String operationId,
+                            String sessionId, String protocol, Boolean includeHeartbeat, int waitMs,
+                            Map<String, String> filters) {
         scenes.requireExists(sceneId);
+        Selection selection = Selection.of(filters);
         SceneLog log = byScene.computeIfAbsent(sceneId, k -> new SceneLog());
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.min(Math.max(waitMs, 0), 30_000));
 
         log.lock.lock();
         try {
             while (true) {
-                ObjectNode page = buildPageLocked(log, after, limit, labId, operationId, sessionId, protocol, includeHeartbeat);
+                ObjectNode page = buildPageLocked(log, after, limit, labId, operationId, sessionId, protocol, includeHeartbeat, selection);
                 if (!page.path("items").isEmpty() || waitMs <= 0) return page;
                 long remain = deadline - System.nanoTime();
                 if (remain <= 0) return page;
@@ -134,8 +199,41 @@ public final class TimelineService {
         }
     }
 
+    private record Selection(Map<String, String> filters, Instant from, Instant until) {
+        static Selection of(Map<String, String> filters) {
+            Instant since = filters.containsKey("since") ? Instant.parse(filters.get("since")) : null;
+            Instant end = filters.containsKey("until") ? Instant.parse(filters.get("until")) : null;
+            if (since != null && end != null && !since.isBefore(end)) {
+                throw V2Exception.invalidInput("结束时间须晚于起始时间", "/until");
+            }
+            return new Selection(filters, since, end);
+        }
+
+        boolean matches(ObjectNode event) {
+            for (String key : List.of("taskId", "bindingId", "correlation")) {
+                if (filters.containsKey(key) && !filters.get(key).equals(event.path(key).asText())) return false;
+            }
+            if (!participant(event, "PEER", "peerId") || !participant(event, "DEVICE", "deviceId")
+                    || !participant(event, "CHANNEL", "channelId")) return false;
+            if (from == null && until == null) return true;
+            Instant at = Instant.parse(event.path("at").asText());
+            return (from == null || !at.isBefore(from)) && (until == null || at.isBefore(until));
+        }
+
+        private boolean participant(ObjectNode event, String kind, String key) {
+            String id = filters.get(key);
+            if (id == null) return true;
+            for (String side : List.of("actor", "recipient")) {
+                var participant = event.path(side);
+                if (kind.equals(participant.path("kind").asText()) && id.equals(participant.path("id").asText())) return true;
+                if (id.equals(participant.path(key).asText())) return true;
+            }
+            return false;
+        }
+    }
+
     private ObjectNode buildPageLocked(SceneLog log, long after, int limit, String labId, String operationId,
-                                       String sessionId, String protocol, Boolean includeHeartbeat) {
+                                       String sessionId, String protocol, Boolean includeHeartbeat, Selection selection) {
         ObjectNode page = StrictJson.obj();
         ArrayNode items = page.putArray("items");
         long earliest = log.ring.isEmpty() ? 0L : log.earliestSeq;
@@ -155,6 +253,7 @@ public final class TimelineService {
             if (sessionId != null && !sessionId.equals(ev.path("sessionId").asText())) continue;
             if (protocol != null && !protocol.equals(ev.path("protocol").asText())) continue;
             if (Boolean.FALSE.equals(includeHeartbeat) && "HEARTBEAT".equals(ev.path("phase").asText())) continue;
+            if (!selection.matches(ev)) continue;
             if (items.size() < limit) {
                 items.add(ev.deepCopy());
                 String at = ev.path("at").asText();

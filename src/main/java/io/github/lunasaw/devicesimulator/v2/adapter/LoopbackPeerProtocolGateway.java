@@ -92,6 +92,22 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         upperObserver = Objects.requireNonNull(observer);
     }
 
+    @Override public boolean authoritativeRegistrations() { return true; }
+
+    @Override
+    public boolean matchesLocalRegistration(String id, String role, long generation, ObjectNode registration) {
+        String remote = registration.at("/remoteAddress/ip").asText();
+        int port = registration.at("/remoteAddress/port").asInt(-1);
+        if ("GB_DEVICE".equals(role)) {
+            var device = registry.gbDevice(id);
+            return device != null && generation == device.generation() && port == device.sipPort()
+                    && remote.equals(device.bindIp());
+        }
+        var peer = registry.peer(id);
+        return peer != null && role.equals(peer.role()) && generation == peer.generation()
+                && port == peer.sipPort() && remote.equals(peer.bindIp());
+    }
+
     @Override
     public synchronized List<ObjectNode> registrations(String peerId, long generation) {
         LocalGbUpperRuntime up = upperRuntimes.get(peerId);

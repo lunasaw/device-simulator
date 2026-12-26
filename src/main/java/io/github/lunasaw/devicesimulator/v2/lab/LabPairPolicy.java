@@ -49,6 +49,7 @@ final class LabPairPolicy {
         String protocol() { return spec.path("protocol").asText(); }
         String channel() { return spec.path("channelId").asText(null); }
         boolean external() { return !controller.local() || !managed.local(); }
+        long sessionGeneration() { return managed.local() ? managed.generation() : controller.generation(); }
     }
 
     record Route(Pair pair, String channel, String sharedCode, String profileToken, JsonNode binding) {
@@ -194,7 +195,7 @@ final class LabPairPolicy {
     }
 
     private ObjectNode registration(String scene, Endpoint controller, Endpoint managed, String lease) {
-        List<ObjectNode> rows = peers.peerGateway().registrations(controller.id(), controller.generation());
+        List<ObjectNode> rows = peers.registrations(scene, controller.id());
         ObjectNode match = null;
         for (ObjectNode row : rows) {
             if (!controller.id().equals(row.path("upperPeerId").asText())
@@ -259,6 +260,15 @@ final class LabPairPolicy {
                 || binding.path("generation").asLong(-1) != pair.managed().generation()
                 || (binding.has("upperGeneration") && binding.path("upperGeneration").asLong() != pair.controller().generation())) {
             throw prerequisite("设备或下级未有效注册到所选上级");
+        }
+        if (peers.peerGateway().authoritativeRegistrations()) {
+            String id = binding.path("bindingId").asText();
+            binding = peers.registrations(pair.scene(), upper).stream()
+                    .filter(row -> pair.managed().id().equals(row.at("/target/id").asText()))
+                    .filter(row -> id.equals(row.at("/state/bindingId").asText()))
+                    .filter(row -> row.hasNonNull("leaseId") && "REGISTERED".equals(row.at("/state/state").asText()))
+                    .map(row -> row.path("state")).findFirst()
+                    .orElseThrow(() -> prerequisite("本代上级未确认此绑定的有效租约"));
         }
         if (pair.channel() == null) return new Route(pair, null, null, null, binding);
         if (pair.managed().device()) {

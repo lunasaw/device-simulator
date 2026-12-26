@@ -39,7 +39,14 @@ public interface PeerProtocolGateway {
     /** A sanitized protocol observation, including challenges that have no lease. */
     record UpperEvent(String sceneId, String runId, String upperPeerId, long upperGeneration,
                       String deviceGbId, String leaseId, String bindingId, String method,
-                      int sipStatus, String observation, String occurredAt, String correlation) {}
+                      int sipStatus, String observation, String occurredAt, String correlation, String targetId) {
+        public UpperEvent(String sceneId, String runId, String upperPeerId, long upperGeneration,
+                          String deviceGbId, String leaseId, String bindingId, String method, int sipStatus,
+                          String observation, String occurredAt, String correlation) {
+            this(sceneId, runId, upperPeerId, upperGeneration, deviceGbId, leaseId, bindingId, method,
+                    sipStatus, observation, occurredAt, correlation, null);
+        }
+    }
 
     default void startPeer(String peerId, String role, ObjectNode activeConfig, long generation, Launch launch) {
         startPeer(peerId, role, activeConfig, generation);
@@ -47,6 +54,11 @@ public interface PeerProtocolGateway {
 
     /** Current and terminal DS2Registration rows for the requested upper generation only. */
     default List<ObjectNode> registrations(String peerId, long generation) { return List.of(); }
+    default boolean authoritativeRegistrations() { return false; }
+    default boolean matchesLocalRegistration(String id, String role, long generation, ObjectNode registration) {
+        return id.equals(registration.at("/target/id").asText())
+                && ("GB_DEVICE".equals(role) ? "DEVICE" : "PEER").equals(registration.at("/target/kind").asText());
+    }
     default void onUpperEvent(java.util.function.Consumer<UpperEvent> observer) {}
 
     void startPeer(String peerId, String role, ObjectNode activeConfig, long generation);

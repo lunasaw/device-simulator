@@ -600,34 +600,25 @@ public final class PeerService {
         });
     }
 
-    public synchronized List<ObjectNode> registrations(String sceneId, String peerId) {
-        PeerRecord rec = requireRecord(sceneId, peerId);
-        List<ObjectNode> out = new ArrayList<>();
-        String role = rec.active.path("role").asText();
-        if ("GB_LOWER".equals(role)) {
-            for (ObjectNode b : rec.bindingsByUpper.values()) {
-                ObjectNode r = StrictJson.obj().put("authenticated", "REGISTERED".equals(b.path("state").asText()))
-                        .put("channelCount", b.path("sharedChannels").size());
-                r.set("target", StrictJson.obj().put("kind", "PEER").put("id", b.path("peerId").asText()).put("sceneId", sceneId));
-                r.set("state", b.deepCopy());
-                out.add(r);
-            }
-        } else if ("GB_UPPER".equals(role)) {
-            for (ObjectNode dev : devices.listDevices(sceneId, null, null, null, null)) {
-                for (JsonNode b : dev.path("status").path("bindings")) {
-                    if (peerId.equals(b.path("peerId").asText())) {
-                        ObjectNode r = StrictJson.obj()
-                                .put("authenticated", "REGISTERED".equals(b.path("state").asText()))
-                                .put("channelCount", b.path("sharedChannels").size());
-                        r.set("target", StrictJson.obj().put("kind", "DEVICE")
-                                .put("id", dev.path("status").path("deviceId").asText()).put("sceneId", sceneId));
-                        r.set("state", b.deepCopy());
-                        out.add(r);
-                    }
-                }
-            }
+    /** Acquire device snapshots before peer state to avoid a device -> peer / peer -> device lock cycle. */
+    public List<ObjectNode> registrations(String sceneId, String peerId) {
+        var devicesNow = devices.listDevices(sceneId, null, null, null, null);
+        synchronized (this) {
+            return registrationRows(requireRecord(sceneId, peerId), devicesNow);
         }
-        return out;
+    }
+
+    private List<ObjectNode> registrationRows(PeerRecord rec, List<ObjectNode> snapshot) {
+        return RegistrationIndex.rows(rec, snapshot, byScene.getOrDefault(rec.sceneId, Map.of()).values(),
+                runtime.runId(), gateway);
+    }
+
+    public synchronized boolean accepts(PeerProtocolGateway.UpperEvent event) {
+        if (!runtime.runId().equals(event.runId())) return false;
+        PeerRecord rec = byScene.getOrDefault(event.sceneId(), Map.of()).get(event.upperPeerId());
+        return rec != null && rec.generation == event.upperGeneration() && rec.generation > 0
+                && "LOCAL".equals(rec.active.path("source").asText()) && "GB_UPPER".equals(rec.active.path("role").asText())
+                && ("READY".equals(rec.state) || "EXPIRED".equals(event.method()));
     }
 
     public ObjectNode discover(OperationEngine ops, String requestId, String fingerprint,
@@ -1067,6 +1058,9 @@ public final class PeerService {
             st.put("transport", net.path("transport").asText());
             st.putObject("listenAddress").put("ip", net.path("bindIp").asText()).put("port", net.path("sipPort").asInt());
             st.putObject("advertisedAddress").put("ip", net.path("advertisedIp").asText()).put("port", net.path("sipPort").asInt());
+        }
+        if ("GB_UPPER".equals(role) && "LOCAL".equals(source)) {
+            RegistrationIndex.projectStatus(st, registrationRows(rec, snapshot));
         }
         ArrayNode associations = st.putArray("associations");
         references(rec, snapshot).forEach(associations::add);

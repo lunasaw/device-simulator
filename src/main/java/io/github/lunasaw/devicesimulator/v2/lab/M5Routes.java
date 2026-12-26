@@ -84,7 +84,7 @@ public final class M5Routes {
         router.register("timeline", ctx -> timeline.query(
                 ctx.pathParam("sceneId"), ctx.queryLong("after", 0L), ctx.queryInt("limit", 50),
                 ctx.query("labId"), ctx.query("operationId"), ctx.query("sessionId"),
-                ctx.query("protocol"), ctx.queryBool("includeHeartbeat"), ctx.queryInt("waitMs", 0)));
+                ctx.query("protocol"), ctx.queryBool("includeHeartbeat"), ctx.queryInt("waitMs", 0), ctx.queryParams()));
 
         router.register("evidence", ctx -> timeline.getEvidence(
                 ctx.pathParam("sceneId"), ctx.pathParam("evidenceId")));

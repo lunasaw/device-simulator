@@ -200,6 +200,9 @@ public final class V2Application implements AutoCloseable {
     }
 
     private void wireAdapterBridges() {
+        adapterBundle.peerGateway().onUpperEvent(event -> {
+            if (peers.accepts(event)) timeline.recordUpper(event, peers.registrations(event.sceneId(), event.upperPeerId()));
+        });
         adapterBundle.deviceGateway().attachStateBridge(new DeviceProtocolGateway.DeviceStateBridge() {
             @Override
             public ObjectNode deviceView(String deviceId) {
@@ -363,6 +366,10 @@ public final class V2Application implements AutoCloseable {
                 Map<String, String> devMap = devices.copySceneDevices(sourceSceneId, targetSceneId, identityMode, peerMap);
                 peers.remapLowerPeerReferences(targetSceneId, peerMap, devMap);
                 recipes.copySceneRecipes(sourceSceneId, targetSceneId);
+            }
+
+            @Override public void validateImportedPeers(com.fasterxml.jackson.databind.JsonNode configs) {
+                peers.validateImport(configs);
             }
 
             @Override public void importSceneObjects(String targetSceneId, ObjectNode sceneDocument, String identityMode) {

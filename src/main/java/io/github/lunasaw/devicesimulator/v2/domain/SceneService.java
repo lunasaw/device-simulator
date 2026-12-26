@@ -41,6 +41,7 @@ public final class SceneService {
         void stopSceneObjects(String sceneId);
         void deleteSceneObjects(String sceneId);
         void copySceneObjects(String sourceSceneId, String targetSceneId, String identityMode);
+        default void validateImportedPeers(JsonNode configs) {}
         void importSceneObjects(String targetSceneId, ObjectNode sceneDocument, String identityMode);
         Map<String, String> provisionDemoObjects(String sceneId, String protocol, String viewId);
         default void provisionTemplateObjects(String sceneId, String template) {}
@@ -309,6 +310,7 @@ public final class SceneService {
             }
             configs.add(cfg);
         }
+        hooks.validateImportedPeers(configs);
         doc.set("peers", configs);
     }
 

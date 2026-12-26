@@ -454,7 +454,7 @@ public final class LabService {
                     .put("sessionId", sessionId)
                     .put("operationId", handle.operationId())
                     .put("sceneId", sceneId)
-                    .put("generation", route.pair().managed().generation())
+                    .put("generation", route.pair().sessionGeneration())
                     .put("initiatedBy", "LOCAL_CONTROLLER")
                     .put("mediaEngine", body.path("mediaEngine").asText("BUILTIN"))
                     .put("labId", labId)
@@ -510,11 +510,13 @@ public final class LabService {
                 for (MediaSessionGateway.WireStep ws : wireSteps) {
                     ObjectNode wActor = "DEVICE".equals(ws.actorSide()) ? recipient : actor;
                     ObjectNode wRecipient = "DEVICE".equals(ws.recipientSide()) ? recipient : actor;
-                    String wPhase = "RTP".equals(ws.protocol()) ? "SEND" : "SIGNAL";
+                    String wPhase = "RTP".equals(ws.protocol()) ? ("SENT".equals(ws.observation()) ? "SEND" : "FIRST_PACKET") : "SIGNAL";
                     evIds.add(timeline.append(sceneId, wActor, wRecipient,
                             ws.observation(), ws.protocol(), ws.message(),
-                            wPhase, handle.operationId(), labId, sessionId, null, null, null,
-                            "sess-" + sessionId, ws.rawRedacted(), ws.elapsedMs(), List.of()));
+                            wPhase, handle.operationId(), labId, sessionId, sess.path("bindingId").asText(null), null, null,
+                            "sess-" + sessionId, ws.rawRedacted(), ws.elapsedMs(), List.of(),
+                            new TimelineService.Context(null, l.origin, route.pair().sessionGeneration(),
+                                    l.upperGeneration, l.leaseId, "LOCAL_CONTROLLER", ws.checkpoint(), null)));
                 }
             } else {
                 evIds.add(timeline.append(sceneId, actor, recipient,
@@ -1278,7 +1280,8 @@ public final class LabService {
             "apikey", "api_key", "api-key", "jsessionid", "sessionid", "contentbase64");
 
     private static boolean isSensitiveKey(String key) {
-        if (key == null || key.isEmpty()) return false;
+        if (key == null || key.isEmpty() || Set.of("profileToken", "credentialRef", "sessionId", "passwordConfigured",
+                "credentialReady").contains(key)) return false;
         String lower = key.toLowerCase(Locale.ROOT);
         if ("pass".equals(lower) || lower.endsWith("_pass") || lower.endsWith("-pass")) return true;
         for (String marker : SENSITIVE_PARAM_KEYS) {

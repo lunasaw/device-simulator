@@ -60,7 +60,10 @@ public final class M4Routes {
         });
 
         router.register("registrations", ctx -> M1Routes.paged(cursors, "regs:" + ctx.pathParam("peerId"), ctx,
-                peers.registrations(ctx.pathParam("sceneId"), ctx.pathParam("peerId"))));
+                peers.registrations(ctx.pathParam("sceneId"), ctx.pathParam("peerId")).stream()
+                        .filter(r -> ctx.query("bindingId") == null || ctx.query("bindingId").equals(r.at("/state/bindingId").asText()))
+                        .filter(r -> ctx.query("gbId") == null || ctx.query("gbId").equals(r.path("deviceGbId").asText()))
+                        .toList()));
 
         router.register("discover", ctx -> peers.discover(ops, ctx.requestId(), ctx.requestFingerprint(),
                 ctx.pathParam("sceneId"), ctx.pathParam("peerId"), ctx.body()));

@@ -233,7 +233,7 @@ final class UpperRegistrationTable {
     private void observe(String device, Lease row, String method, int status, long now, String correlation) {
         observations.accept(new UpperEvent(launch.sceneId(), launch.runId(), peerId, generation,
                 isGbId(device) ? device : null, row == null ? null : row.route.leaseId(), row == null ? null : row.bindingId,
-                method, status, status == 0 ? "LOCAL" : "SENT", utc(now), correlation));
+                method, status, status == 0 ? "LOCAL" : "SENT", utc(now), correlation, row == null ? null : row.temporaryId));
     }
 
     private static boolean isGbId(String value) {
