@@ -93,8 +93,13 @@ class AcceptanceFlowsContractTest {
                 assertThat(validator.validate(catalog.schema("DS2Error"), conflictErr)).isEmpty();
 
                 // Flow A: Play timeout (FIRST_PACKET TIMEOUT) -> recover -> replay DECODE SUCCEEDED
-                String devId = app.devices().createDeviceDirectly("S1", StrictJson.obj().put("templateId", "ptz").put("startNow", true), null);
                 String peerId = app.peers().createPeerDirectly("S1", StrictJson.obj().put("name", "本地上级").put("source", "LOCAL").put("role", "GB_UPPER"), true);
+                ObjectNode devReq = StrictJson.obj().put("templateId", "ptz").put("startNow", true);
+                devReq.putObject("overrides").putArray("uppers").addObject().put("peerId", peerId);
+                String devId = app.devices().createDeviceDirectly("S1", devReq, null);
+                String bindingId = app.devices().getDevice("S1", devId).at("/status/bindings/0/bindingId").asText();
+                awaitOp(app, app.devices().registration(app.operations(), "fl-reg", "fp-fl-reg", "S1", devId, bindingId,
+                        StrictJson.obj().put("action", "REGISTER")).path("operationId").asText());
                 String labBody = "{\"viewId\":\"V1\",\"pair\":{\"protocol\":\"GB28181\",\"channelId\":\"C1\","
                         + "\"initiator\":{\"kind\":\"DEVICE\",\"id\":\"" + devId + "\",\"sceneId\":\"S1\"},"
                         + "\"responder\":{\"kind\":\"PEER\",\"id\":\"" + peerId + "\",\"sceneId\":\"S1\"}}}";

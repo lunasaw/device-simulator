@@ -300,7 +300,8 @@ class OnvifListenerSwapTest {
                             .doesNotThrowAnyException();
                     devices.stopProtocol("A", "GB28181", 1);
                     assertThat(isolated.gbDevice("A").generation()).isEqualTo(2);
-                    assertThat(isolated.gbDevice("A").bindIp()).isEqualTo("192.168.100.7");
+                    assertThat(isolated.gbDevice("A").bindIp()).isEqualTo("0.0.0.0");
+                    assertThat(isolated.gbDevice("A").advertisedIp()).isEqualTo("192.168.100.7");
                     assertThat(wildcard.getLocalPort()).isEqualTo(port);
                     network.put("bindIp", "127.0.0.1").remove("advertisedIp");
                     devices.startProtocol("A", "GB28181", config, 3);
@@ -311,6 +312,7 @@ class OnvifListenerSwapTest {
             assertThat(back.requestedIp).isEqualTo("127.0.0.1");
             assertThat(back.getLocalPort()).isEqualTo(port);
             assertThat(isolated.gbDevice("A").bindIp()).isEqualTo("127.0.0.1");
+            assertThat(isolated.gbDevice("A").advertisedIp()).isEqualTo("127.0.0.1");
             assertThat(isolated.openSocketCount()).isOne();
             devices.stopProtocol("A", "GB28181", 2);
             assertThatThrownBy(() -> assertUdpFree(port)).isInstanceOf(BindException.class);

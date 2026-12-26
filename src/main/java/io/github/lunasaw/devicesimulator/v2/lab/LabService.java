@@ -170,6 +170,10 @@ public final class LabService {
             }
             return new PreviewService.BoundSource(lab != null ? lab.viewId : view, lab != null ? lab.labId : null, null);
         }
+        if ("AUDIO".equals(input.path("source").asText()) && requestedLab == null
+                && (!input.hasNonNull("sessionId") || input.path("sessionId").asText("").isBlank())) {
+            return new PreviewService.BoundSource(view, null, null);
+        }
         String id = input.path("sessionId").asText();
         ObjectNode session = getSession(scene, id);
         String owner = session.path("labId").asText(null);

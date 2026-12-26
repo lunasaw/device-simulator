@@ -737,7 +737,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             for (JsonNode binding : activeConfig.path("uppers")) {
                 mapped.put(binding.path("peerId").asText(), binding.path("gbId").asText(gbId));
             }
-            return new LoopbackProtocolRegistry.GbDeviceEndpoint(deviceId, gbId, bindIp, localPort, generation, mapped);
+            return new LoopbackProtocolRegistry.GbDeviceEndpoint(deviceId, gbId, bindIp, advertisedIp, localPort, generation, mapped);
         }
 
         void updateConfig(ObjectNode nextConfig, long gen) {

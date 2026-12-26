@@ -31,16 +31,23 @@ public final class LoopbackProtocolRegistry {
             String deviceId,
             String gbId,
             String bindIp,
+            String advertisedIp,
             int sipPort,
             long generation,
             Map<String, String> bindingIdentities
     ) {
         public GbDeviceEndpoint {
+            advertisedIp = advertisedIp == null || advertisedIp.isBlank() ? bindIp : advertisedIp;
             bindingIdentities = Map.copyOf(bindingIdentities);
         }
 
+        public GbDeviceEndpoint(String deviceId, String gbId, String bindIp, int sipPort, long generation,
+                                Map<String, String> bindingIdentities) {
+            this(deviceId, gbId, bindIp, bindIp, sipPort, generation, bindingIdentities);
+        }
+
         public GbDeviceEndpoint(String deviceId, String gbId, String bindIp, int sipPort, long generation) {
-            this(deviceId, gbId, bindIp, sipPort, generation, Map.of());
+            this(deviceId, gbId, bindIp, bindIp, sipPort, generation, Map.of());
         }
 
         public String gbIdFor(String upperPeerId) {

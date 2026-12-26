@@ -108,7 +108,7 @@ class OpenApiContractConformanceTest {
                 assertThat(mediaResp.headers().firstValue("X-DS-Media-Codec")).isPresent();
                 assertThat(mediaResp.body().length).isGreaterThan(0);
 
-                // M4: createPeer (LOCAL GB_UPPER), relations
+                // M4: createPeer (LOCAL GB_UPPER), start peer, bind & register device, relations
                 ObjectNode peerReceipt = assertJsonResponse(http, validator, catalog, "DS2Receipt", 202,
                         req(base + "/sim/v2/scenes/S1/peers", token, runId)
                                 .header("Idempotency-Key", "k-peer-1")
@@ -116,6 +116,44 @@ class OpenApiContractConformanceTest {
                                 .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"测试国标上级\",\"source\":\"LOCAL\",\"role\":\"GB_UPPER\",\"autoStart\":true}")).build());
                 String peerId = awaitHttpOp(http, base, token, runId, peerReceipt.path("operationId").asText(), validator, catalog)
                         .path("peerId").asText();
+
+                ObjectNode peerStartReceipt = assertJsonResponse(http, validator, catalog, "DS2Receipt", 202,
+                        req(base + "/sim/v2/scenes/S1/peers/" + peerId + "/lifecycle", token, runId)
+                                .header("Idempotency-Key", "k-peer-start-1")
+                                .header("Content-Type", "application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString("{\"action\":\"START\"}")).build());
+                awaitHttpOp(http, base, token, runId, peerStartReceipt.path("operationId").asText(), validator, catalog);
+
+                ObjectNode devBeforeBind = assertJsonResponse(http, validator, catalog, "DS2Device", 200,
+                        req(base + "/sim/v2/scenes/S1/devices/" + devId, token, runId).GET().build());
+                long devRev = devBeforeBind.path("revision").asLong();
+                String bindBody = "{\"apply\":\"NOW\",\"patch\":{\"uppers\":[{\"peerId\":\"" + peerId + "\"}]}}";
+                ObjectNode bindPlan = assertJsonResponse(http, validator, catalog, "DS2Plan", 200,
+                        req(base + "/sim/v2/scenes/S1/devices/" + devId + "/config", token, runId)
+                                .header("Idempotency-Key", "k-dev-bind-1")
+                                .header("If-Match", "\"" + devRev + "\"")
+                                .header("X-DS-Mode", "PREVIEW")
+                                .header("Content-Type", "application/json")
+                                .method("PATCH", HttpRequest.BodyPublishers.ofString(bindBody)).build());
+                ObjectNode bindReceipt = assertJsonResponse(http, validator, catalog, "DS2Receipt", 202,
+                        req(base + "/sim/v2/scenes/S1/devices/" + devId + "/config", token, runId)
+                                .header("Idempotency-Key", "k-dev-bind-1")
+                                .header("If-Match", "\"" + devRev + "\"")
+                                .header("X-DS-Mode", "EXECUTE")
+                                .header("X-DS-Plan", bindPlan.path("planId").asText())
+                                .header("Content-Type", "application/json")
+                                .method("PATCH", HttpRequest.BodyPublishers.ofString(bindBody)).build());
+                awaitHttpOp(http, base, token, runId, bindReceipt.path("operationId").asText(), validator, catalog);
+
+                ObjectNode devAfterBind = assertJsonResponse(http, validator, catalog, "DS2Device", 200,
+                        req(base + "/sim/v2/scenes/S1/devices/" + devId, token, runId).GET().build());
+                String bindingId = devAfterBind.at("/status/bindings/0/bindingId").asText();
+                ObjectNode regReceipt = assertJsonResponse(http, validator, catalog, "DS2Receipt", 202,
+                        req(base + "/sim/v2/scenes/S1/devices/" + devId + "/bindings/" + bindingId + "/registration", token, runId)
+                                .header("Idempotency-Key", "k-dev-reg-1")
+                                .header("Content-Type", "application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString("{\"action\":\"REGISTER\"}")).build());
+                awaitHttpOp(http, base, token, runId, regReceipt.path("operationId").asText(), validator, catalog);
 
                 assertJsonResponse(http, validator, catalog, "DS2RelationsPage", 200,
                         req(base + "/sim/v2/scenes/S1/relations?deviceId=" + devId + "&includeCandidates=true", token, runId).GET().build());
