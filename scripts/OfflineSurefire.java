@@ -236,6 +236,11 @@ class OfflineSurefire {
                         for (var source : annotations) {
                             String kind = annotation(source);
                             if (!kind.endsWith("Source")) continue;
+                            if (Set.of("NullSource", "EmptySource", "NullAndEmptySource").contains(kind)
+                                    && source.getArguments().isEmpty()) {
+                                count += kind.equals("NullAndEmptySource") ? 2 : 1;
+                                continue;
+                            }
                             if (kind.equals("EnumSource")) {
                                 count += enumCount(pkg, scope, method, source);
                                 continue;

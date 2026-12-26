@@ -65,6 +65,16 @@ class OfflineSurefireTest {
         Files.writeString(test, """
                 package demo;
                 class VariousTest {
+                    @ParameterizedTest @NullAndEmptySource @ValueSource(strings={" ", "stale"})
+                    void token(String token) {}
+                    @ParameterizedTest @NullSource @EmptySource void both(String token) {}
+                }
+                """);
+        require(OfflineSurefire.plan(dir).cases().equals(Map.of("demo.VariousTest#token", 4,
+                "demo.VariousTest#both", 2)), "missing null or empty source cases");
+        Files.writeString(test, """
+                package demo;
+                class VariousTest {
                     @Nested class First {
                         @ParameterizedTest @MethodSource("inputs") void dynamic(String item) {}
                         static Stream<String> inputs() { throw new AssertionError("must never run during planning"); }
