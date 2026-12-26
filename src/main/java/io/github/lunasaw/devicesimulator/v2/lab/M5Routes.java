@@ -4,6 +4,11 @@ import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.http.CursorCodec;
 import io.github.lunasaw.devicesimulator.v2.http.V2Router;
 import io.github.lunasaw.devicesimulator.v2.runtime.M1Routes;
+import io.github.lunasaw.devicesimulator.v2.peer.RelationIndex;
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.time.Instant;
+import java.util.Set;
 
 /** Registers all 29 Milestone-5 endpoints on V2Router. */
 public final class M5Routes {
@@ -12,7 +17,8 @@ public final class M5Routes {
     public static void register(V2Router router, OperationEngine ops, CursorCodec cursors,
                                 LabService labs, TimelineService timeline) {
         router.register("labs", ctx -> M1Routes.paged(cursors, "labs:" + ctx.pathParam("sceneId"), ctx,
-                labs.listLabs(ctx.pathParam("sceneId"), ctx.query("viewId"), ctx.query("sessionId"))));
+                labs.listLabs(ctx.pathParam("sceneId"), ctx.query("viewId"), ctx.query("sessionId")).stream()
+                        .filter(lab -> matchLab(ctx, lab)).toList()));
 
         router.register("labView", ctx -> labs.getLab(ctx.pathParam("sceneId"), ctx.pathParam("labId")));
 
@@ -57,7 +63,8 @@ public final class M5Routes {
                 ctx.pathParam("sceneId"), ctx.pathParam("deviceId"), ctx.pathParam("channelId"), ctx.body()));
 
         router.register("sessions", ctx -> M1Routes.paged(cursors, "sessions:" + ctx.pathParam("sceneId"), ctx,
-                labs.listSessions(ctx.pathParam("sceneId"), ctx.query("deviceId"), ctx.query("labId"), ctx.query("state"))));
+                labs.listSessions(ctx.pathParam("sceneId"), ctx.query("deviceId"), ctx.query("labId"), ctx.query("state")).stream()
+                        .filter(session -> matchSession(ctx, session)).toList()));
 
         router.register("session", ctx -> labs.getSession(ctx.pathParam("sceneId"), ctx.pathParam("sessionId")));
 
@@ -71,7 +78,9 @@ public final class M5Routes {
                 ops, ctx.requestId(), ctx.requestFingerprint(), ctx.pathParam("sceneId"), ctx.pathParam("labId"), ctx.body()));
 
         router.register("subscriptions", ctx -> M1Routes.paged(cursors, "subs:" + ctx.pathParam("sceneId"), ctx,
-                labs.listSubscriptions(ctx.pathParam("sceneId"), ctx.query("labId"), ctx.query("state"))));
+                labs.listSubscriptions(ctx.pathParam("sceneId"), ctx.query("labId"), ctx.query("state")).stream()
+                        .filter(sub -> matches(ctx, "type", sub.path("type")))
+                        .filter(sub -> matches(ctx, "subscriptionId", sub.path("subscriptionId"))).toList()));
 
         router.register("subscriptionControl", ctx -> labs.subscriptionControl(
                 ops, ctx.requestId(), ctx.requestFingerprint(), ctx.pathParam("sceneId"), ctx.pathParam("subscriptionId"), ctx.body()));
@@ -111,5 +120,32 @@ public final class M5Routes {
 
         router.register("exportHistory", ctx -> labs.exportHistory(
                 ops, ctx.requestId(), ctx.requestFingerprint(), ctx.pathParam("sceneId"), ctx.pathParam("labId"), ctx.body()));
+    }
+
+    private static boolean matches(V2Router.RequestContext ctx, String field, JsonNode value) {
+        return ctx.query(field) == null || ctx.query(field).equals(value.asText(null));
+    }
+
+    private static boolean matchLab(V2Router.RequestContext ctx, JsonNode lab) {
+        JsonNode pair = lab.path("pair");
+        Instant opened = Instant.parse(lab.path("openedAt").asText());
+        return RelationIndex.matches(pair, "DEVICE", ctx.query("deviceId"))
+                && RelationIndex.matches(pair, "PEER", ctx.query("peerId"))
+                && matches(ctx, "protocol", pair.path("protocol"))
+                && matches(ctx, "channelId", pair.path("channelId"))
+                && matches(ctx, "relationId", lab.path("relationId"))
+                && (ctx.query("since") == null || !opened.isBefore(Instant.parse(ctx.query("since"))))
+                && (ctx.query("until") == null || opened.isBefore(Instant.parse(ctx.query("until"))));
+    }
+
+    private static boolean matchSession(V2Router.RequestContext ctx, JsonNode session) {
+        JsonNode target = session.path("target");
+        Boolean active = ctx.queryBool("active");
+        return (matches(ctx, "peerId", session.path("peerId")) || matches(ctx, "peerId", target.path("peerId")))
+                && (ctx.query("channelId") == null || ("CHANNEL".equals(target.path("kind").asText())
+                    && matches(ctx, "channelId", target.path("id"))))
+                && matches(ctx, "taskId", session.path("taskId"))
+                && (active == null || active == Set.of("NEGOTIATING", "ACTIVE", "PAUSED", "INTERRUPTED", "STOPPING")
+                    .contains(session.path("state").asText()));
     }
 }

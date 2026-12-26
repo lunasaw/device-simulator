@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.v2.lab;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway.SubscriptionHandle;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -14,6 +15,15 @@ import static io.github.lunasaw.devicesimulator.v2.lab.PeerLabFixture.Route.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RelationFilterTest extends PeerLabFixture {
+    private final HashSet<String> accepted = new HashSet<>();
+
+    @Override
+    SubscriptionHandle acceptSubscription(String scene, String peer, String device, int seconds) {
+        if (!SCENE.equals(scene) || !ids.get(CLIENT).equals(peer) || !ids.get(IPC).equals(device) || seconds <= 0) return null;
+        String ref = scene + "-" + peer + "-" + device;
+        return accepted.add(ref) ? new SubscriptionHandle(ref, null, null, null) : null;
+    }
+
     private JsonNode rows(String action, Map<String, String> filters) throws Exception {
         return request(action, Map.of("sceneId", SCENE), filters, null).required("items");
     }

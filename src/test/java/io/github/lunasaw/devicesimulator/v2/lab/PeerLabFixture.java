@@ -234,6 +234,10 @@ abstract class PeerLabFixture {
     }
 
     /** No business reply. Only registration is acknowledged, exactly as in M4. */
+    PeerProtocolGateway.SubscriptionHandle acceptSubscription(String scene, String peer, String device, int seconds) {
+        return null;
+    }
+
     private final class SilentPeer implements PeerProtocolGateway {
         private final PeerProtocolGateway local = PeerProtocolGateway.defaultLocalGateway();
 
@@ -329,7 +333,7 @@ abstract class PeerLabFixture {
         @Override
         public SubscriptionHandle subscribeOnvifEvents(String scene, String peer, String device, int leaseSeconds) {
             outbound.add("subscribe");
-            return local.subscribeOnvifEvents(scene, peer, device, leaseSeconds);
+            return acceptSubscription(scene, peer, device, leaseSeconds);
         }
     }
 }

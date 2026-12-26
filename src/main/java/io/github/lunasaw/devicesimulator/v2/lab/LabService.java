@@ -13,6 +13,7 @@ import io.github.lunasaw.devicesimulator.v2.http.CursorCodec;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.peer.PeerService;
+import io.github.lunasaw.devicesimulator.v2.peer.RelationIndex;
 import io.github.lunasaw.devicesimulator.v2.runtime.InstanceRuntime;
 import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
 import io.github.lunasaw.devicesimulator.v2.store.StagedFileStore;
@@ -620,8 +621,10 @@ public final class LabService {
         List<ObjectNode> out = new ArrayList<>();
         for (ObjectNode s : sessions.values()) {
             if (sceneId != null && !sceneId.equals(s.path("sceneId").asText())) continue;
-            if (deviceId != null && !deviceId.equals(s.path("target").path("deviceId").asText())
-                    && !deviceId.equals(s.path("target").path("id").asText())) continue;
+            JsonNode target = s.path("target");
+            String owner = "DEVICE".equals(target.path("kind").asText())
+                    ? target.path("id").asText(null) : target.path("deviceId").asText(null);
+            if (deviceId != null && !deviceId.equals(owner)) continue;
             if (labId != null && !labId.equals(s.path("labId").asText())) continue;
             if (state != null && !state.equals(s.path("state").asText())) continue;
             out.add(s.deepCopy());
@@ -1228,8 +1231,10 @@ public final class LabService {
     public List<ObjectNode> listAllSessions(String deviceId) {
         List<ObjectNode> out = new ArrayList<>();
         for (ObjectNode s : sessions.values()) {
-            if (deviceId != null && !deviceId.equals(s.path("target").path("deviceId").asText())
-                    && !deviceId.equals(s.path("target").path("id").asText())) continue;
+            JsonNode target = s.path("target");
+            String owner = "DEVICE".equals(target.path("kind").asText())
+                    ? target.path("id").asText(null) : target.path("deviceId").asText(null);
+            if (deviceId != null && !deviceId.equals(owner)) continue;
             out.add(s.deepCopy());
         }
         return out;
@@ -1285,6 +1290,7 @@ public final class LabService {
                 .put("openedAt", l.openedAt)
                 .put("externalView", l.externalView);
         out.set("pair", l.pair.deepCopy());
+        out.put("relationId", RelationIndex.identity(l.pair));
         ArrayNode sArr = out.putArray("sessionIds"); l.sessionIds.forEach(sArr::add);
         out.putArray("activeFaultIds");
         ArrayNode cArr = out.putArray("captureIds"); l.captureIds.forEach(cArr::add);

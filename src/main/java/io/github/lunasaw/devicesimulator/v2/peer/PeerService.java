@@ -659,63 +659,13 @@ public final class PeerService {
         });
     }
 
-    public synchronized List<ObjectNode> relations(String sceneId, String deviceIdFilter, String channelIdFilter,
-                                                 String peerIdFilter, boolean includeCandidates) {
-        scenes.requireExists(sceneId);
-        List<ObjectNode> out = new ArrayList<>();
-        var devs = devices.listDevices(sceneId, null, null, null, null);
-        var peerList = new ArrayList<>(byScene.getOrDefault(sceneId, Map.of()).values());
-
-        for (ObjectNode dev : devs) {
-            String did = dev.path("status").path("deviceId").asText();
-            if (deviceIdFilter != null && !deviceIdFilter.equals(did)) continue;
-            String firstCh = dev.path("status").path("channels").size() > 0
-                    ? dev.path("status").path("channels").get(0).path("channelId").asText() : "C1";
-            String chId = channelIdFilter != null ? channelIdFilter : firstCh;
-            Set<String> boundPeers = new HashSet<>();
-
-            // Actual GB bindings: device -> upper peer
-            for (JsonNode b : dev.path("status").path("bindings")) {
-                String pid = b.path("peerId").asText();
-                if (peerIdFilter != null && !peerIdFilter.equals(pid)) continue;
-                boundPeers.add(pid);
-                PeerRecord pRec = byScene.getOrDefault(sceneId, Map.of()).get(pid);
-                String src = pRec == null ? "LOCAL" : pRec.active.path("source").asText("LOCAL");
-                String bState = b.path("state").asText("IDLE");
-                String rState = switch (bState) {
-                    case "REGISTERED" -> "READY";
-                    case "REJECTED" -> "FAILED";
-                    case "EXPIRED" -> "EXPIRED";
-                    case "MANUAL_OFF" -> "OFFLINE";
-                    default -> "UNTRIED";
-                };
-                out.add(buildRelation("REL-" + did + "-" + pid, "GB28181",
-                        StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId),
-                        StrictJson.obj().put("kind", "PEER").put("id", pid).put("sceneId", sceneId),
-                        chId, src, rState, "READY".equals(rState) || "LOCAL".equals(src)));
-            }
-
-            // Candidate pairs if requested
-            if (includeCandidates) {
-                for (PeerRecord pRec : peerList) {
-                    if (peerIdFilter != null && !peerIdFilter.equals(pRec.peerId)) continue;
-                    String role = pRec.active.path("role").asText();
-                    String src = pRec.active.path("source").asText();
-                    if ("GB_UPPER".equals(role) && !boundPeers.contains(pRec.peerId)) {
-                        out.add(buildRelation("CAND-GB-" + did + "-" + pRec.peerId, "GB28181",
-                                StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId),
-                                StrictJson.obj().put("kind", "PEER").put("id", pRec.peerId).put("sceneId", sceneId),
-                                chId, src, "UNTRIED", true));
-                    } else if ("ONVIF_CLIENT".equals(role)) {
-                        out.add(buildRelation("CAND-ONVIF-" + pRec.peerId + "-" + did, "ONVIF",
-                                StrictJson.obj().put("kind", "PEER").put("id", pRec.peerId).put("sceneId", sceneId),
-                                StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId),
-                                chId, src, "READY".equals(pRec.state) && "ON".equals(dev.path("status").path("power").asText()) ? "READY" : "OFFLINE", true));
-                    }
-                }
-            }
+    public List<ObjectNode> relations(String sceneId, String deviceIdFilter, String channelIdFilter,
+                                      String peerIdFilter, boolean includeCandidates) {
+        var snapshot = devices.listDevices(sceneId, null, null, null, null);
+        synchronized (this) {
+            return RelationIndex.list(sceneId, snapshot, byScene.getOrDefault(sceneId, Map.of()),
+                    peer -> registrationRows(peer, snapshot), deviceIdFilter, channelIdFilter, peerIdFilter, includeCandidates);
         }
-        return out;
     }
 
     /** Called once after wiring adapter bridges. A backup restore never opens listeners. */
@@ -1166,21 +1116,6 @@ public final class PeerService {
         }
         out.set("status", st);
         return out;
-    }
-
-    private static ObjectNode buildRelation(String id, String protocol, ObjectNode initiator, ObjectNode responder,
-                                            String channelId, String source, String state, boolean eligible) {
-        ObjectNode pair = StrictJson.obj().put("protocol", protocol);
-        pair.set("initiator", initiator);
-        pair.set("responder", responder);
-        if (channelId != null) pair.put("channelId", channelId);
-        ObjectNode r = StrictJson.obj()
-                .put("relationId", id)
-                .put("source", source)
-                .put("state", state)
-                .put("eligible", eligible);
-        r.set("pair", pair);
-        return r;
     }
 
     private Path peerFile(String sceneId, String peerId) {

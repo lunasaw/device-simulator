@@ -71,6 +71,9 @@ public final class M4Routes {
 
         router.register("relations", ctx -> M1Routes.paged(cursors, "relations:" + ctx.pathParam("sceneId"), ctx,
                 peers.relations(ctx.pathParam("sceneId"), ctx.query("deviceId"), ctx.query("channelId"),
-                        ctx.query("peerId"), Boolean.TRUE.equals(ctx.queryBool("includeCandidates")))));
+                        ctx.query("peerId"), Boolean.TRUE.equals(ctx.queryBool("includeCandidates"))).stream()
+                        .filter(row -> ctx.query("protocol") == null || ctx.query("protocol").equals(row.at("/pair/protocol").asText()))
+                        .filter(row -> ctx.query("relationId") == null || ctx.query("relationId").equals(row.path("relationId").asText()))
+                        .toList()));
     }
 }
