@@ -138,7 +138,6 @@ public final class V2Application implements AutoCloseable {
         this.policy = new DeploymentPolicy(safeCfg);
         this.settings = new SettingsService(store, runtime, plans, c -> {});
         this.files = new StagedFileStore(store, safeClock);
-        this.caps = new CapabilityCatalog(catalog);
         this.ids = new IdentityAllocator();
         this.ports = new ResourceRegistry(settings, policy);
         this.logBuffer = new LogRingBuffer(1000);
@@ -161,6 +160,7 @@ public final class V2Application implements AutoCloseable {
         this.timeline = new TimelineService(runtime.runId(), scenes);
         this.labs = new LabService(runtime, plans, scenes, devices, physical, peers, previews, timeline, files,
                 adapterBundle.mediaGateway());
+        this.caps = new CapabilityCatalog(catalog, labs::checkCapability);
         this.recipes = new RecipeService(store, runtime, plans, scenes, templates, ids);
         this.testCenter = new TestCenterService(store, runtime, plans, settings, files, scenes, templates, groups,
                 devices, peers, ids, recipes);

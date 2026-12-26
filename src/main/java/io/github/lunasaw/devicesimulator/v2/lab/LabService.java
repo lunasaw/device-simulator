@@ -72,6 +72,7 @@ public final class LabService {
     private final StagedFileStore files;
     private final MediaSessionGateway mediaGw;
     private final LabPairPolicy policy;
+    private final TargetCapabilities capabilities;
 
     private record SubscriptionLink(String peerId, String deviceId, String subscriptionRef, String sceneId, String labId,
                                     boolean gb, long controllerGeneration, long managedGeneration) {
@@ -102,6 +103,7 @@ public final class LabService {
         this.physical = physical;
         this.peers = peers;
         this.policy = new LabPairPolicy(devices, peers, runtime);
+        this.capabilities = new TargetCapabilities(this, policy, devices, peers);
         this.previews = previews;
         this.timeline = timeline;
         this.files = files;
@@ -1214,7 +1216,11 @@ public final class LabService {
         return out;
     }
 
-    private LabPairPolicy.Route authorize(String scene, String id, String action, JsonNode body) {
+    public void checkCapability(Map<String, String> filters, ObjectNode result) {
+        capabilities.check(filters, result);
+    }
+
+    LabPairPolicy.Route authorize(String scene, String id, String action, JsonNode body) {
         LabRecord lab = requireLab(scene, id);
         if (lab.closedAt != null) throw V2Exception.expired("实验室已关闭，请打开新的观察视图");
         LabPairPolicy.Pair pair = policy.resolve(scene, lab.pair);
@@ -1250,12 +1256,6 @@ public final class LabService {
                 if (url != null) return url;
             }
         }
-        return null;
-    }
-
-    private static String extractKindId(ObjectNode pair, String kind) {
-        if (kind.equals(pair.path("initiator").path("kind").asText())) return pair.path("initiator").path("id").asText();
-        if (kind.equals(pair.path("responder").path("kind").asText())) return pair.path("responder").path("id").asText();
         return null;
     }
 

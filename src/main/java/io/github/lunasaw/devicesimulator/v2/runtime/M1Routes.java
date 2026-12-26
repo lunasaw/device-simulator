@@ -22,8 +22,7 @@ public final class M1Routes {
         router.register("instance", ctx -> runtime.instanceView(catalog));
 
         router.register("capabilities", ctx -> {
-            var list = caps.query(ctx.query("sceneId"), ctx.query("deviceId"), ctx.query("peerId"),
-                    ctx.query("action"), ctx.query("version"), ctx.query("networkMode"));
+            var list = caps.query(ctx.queryParams());
             return paged(cursors, "capabilities", ctx, list);
         });
 
