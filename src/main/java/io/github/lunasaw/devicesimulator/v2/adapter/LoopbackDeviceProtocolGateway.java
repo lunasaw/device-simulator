@@ -640,11 +640,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 return new AlarmDeliveryEvidence(peerId, bindingId, "GB28181", "FAILED", null, 0L, null, sentAt);
             }
             String chGb = findChannelGbId(channelId);
-            String xml = LoopbackSipSupport.manscdp("Notify", "Alarm", String.valueOf(snCounter.incrementAndGet()), chGb,
-                    LoopbackSipSupport.xmlTag("AlarmPriority", "2")
-                            + LoopbackSipSupport.xmlTag("AlarmMethod", "5")
-                            + LoopbackSipSupport.xmlTag("AlarmTime", Instant.now().toString())
-                            + LoopbackSipSupport.xmlTag("AlarmDescription", alarm.path("type").asText("MOTION")));
+            String xml = buildAlarmNotifyXml(String.valueOf(snCounter.incrementAndGet()), chGb, alarm, Instant.now());
             StringBuilder transcript = new StringBuilder(1024);
             try {
                 FromDevice from = FromDevice.getInstance(gbId, advertisedIp, localPort, "UDP");
@@ -1632,6 +1628,28 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 g.group.close();
             }
         }
+    }
+
+    static String buildAlarmNotifyXml(String sn, String channelGbId, ObjectNode alarm, Instant occurredAt) {
+        String type = alarm == null ? "MOTION" : alarm.path("type").asText("MOTION");
+        String method;
+        String nestedType;
+        switch (type) {
+            case "MOTION" -> { method = "5"; nestedType = "2"; }
+            case "TAMPER" -> { method = "5"; nestedType = "13"; }
+            case "VIDEO_LOSS" -> { method = "2"; nestedType = "1"; }
+            case "STORAGE" -> { method = "6"; nestedType = "1"; }
+            case "INPUT" -> { method = "2"; nestedType = "2"; }
+            default -> { method = "2"; nestedType = "1"; }
+        }
+        String priority = alarm != null && alarm.has("priority") ? alarm.path("priority").asText("2") : "2";
+        String timestamp = occurredAt.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
+        String body = LoopbackSipSupport.xmlTag("AlarmPriority", priority)
+                + LoopbackSipSupport.xmlTag("AlarmMethod", method)
+                + LoopbackSipSupport.xmlTag("AlarmTime", timestamp)
+                + LoopbackSipSupport.xmlTag("AlarmDescription", type)
+                + "<Info>" + LoopbackSipSupport.xmlTag("AlarmType", nestedType) + "</Info>";
+        return LoopbackSipSupport.manscdp("Notify", "Alarm", sn, channelGbId, body);
     }
 
     private static UUID parseEprUuid(String epr, String fallbackSeed) {
