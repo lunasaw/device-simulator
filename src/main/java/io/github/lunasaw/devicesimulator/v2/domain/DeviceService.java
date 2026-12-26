@@ -785,13 +785,13 @@ public final class DeviceService {
                 }
                 gatewayTouched = true;
                 if (wanted.contains(Listener.SIP)) {
-                    startProtocol(rec, "GB28181", nextPorts);
+                    startProtocol(rec, "GB28181", nextPorts, change);
                     rec.gbState = "READY";
                 } else if ("READY".equals(rec.gbState)) {
                     stopGbLocked(rec);
                 }
                 if (wanted.contains(Listener.ONVIF_SOAP)) {
-                    startProtocol(rec, "ONVIF", nextPorts);
+                    startProtocol(rec, "ONVIF", nextPorts, change);
                     rec.onvifState = "READY";
                 } else if ("READY".equals(rec.onvifState)) {
                     gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
@@ -830,7 +830,7 @@ public final class DeviceService {
             if (gatewayTouched) {
                 try {
                     if ("READY".equals(previousGbState) && containsText(previousActive.path("protocols"), "GB28181")) {
-                        startProtocol(rec, "GB28181", rec.listenerPorts);
+                        startProtocol(rec, "GB28181", rec.listenerPorts, null);
                         rec.gbState = "READY";
                     } else if ("READY".equals(rec.gbState)) {
                         stopGbLocked(rec);
@@ -838,7 +838,7 @@ public final class DeviceService {
                 } catch (RuntimeException ignored) {}
                 try {
                     if ("READY".equals(previousOnvifState) && containsText(previousActive.path("protocols"), "ONVIF")) {
-                        startProtocol(rec, "ONVIF", rec.listenerPorts);
+                        startProtocol(rec, "ONVIF", rec.listenerPorts, null);
                         rec.onvifState = "READY";
                     } else if ("READY".equals(rec.onvifState)) {
                         gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
@@ -1716,11 +1716,29 @@ public final class DeviceService {
         };
     }
 
-    private void startProtocol(DeviceRecord rec, String protocol, Map<Listener, Integer> assigned) {
+    private void startProtocol(DeviceRecord rec, String protocol, Map<Listener, Integer> assigned,
+                               ResourceRegistry.Change change) {
+        JsonNode requested = rec.active.path("network");
         ObjectNode config = rec.active.deepCopy();
         ObjectNode network = (ObjectNode) config.path("network");
         assigned.forEach((listener, port) -> network.put(listener.field, port));
-        gateway.startProtocol(rec.deviceId, protocol, config, rec.generation);
+        while (true) {
+            try {
+                gateway.startProtocol(rec.deviceId, protocol, config, rec.generation);
+                return;
+            } catch (DeviceProtocolGateway.ListenerPortInUse busy) {
+                // Rollback, explicit ports and unrelated errors must never be silently reassigned.
+                if (change == null || busy.getSuppressed().length != 0) throw busy;
+                Listener failed = assigned.keySet().stream()
+                        .filter(listener -> listener.field.equals(busy.field) && assigned.get(listener) == busy.port
+                                && listener.requested(requested) == null)
+                        .findFirst().orElseThrow(() -> busy);
+                String ip = requested.path("bindIp").asText("127.0.0.1").strip();
+                int next = change.retryAutomatic(ip, busy.port, failed.transport);
+                assigned.put(failed, next);
+                network.put(failed.field, next);
+            }
+        }
     }
 
     private void stopProtocolLocked(DeviceRecord rec, boolean gb) {
@@ -1758,11 +1776,11 @@ public final class DeviceService {
             change = ports.extend(rec.deviceId, networkReservation(rec, rec.active, wanted, assigned));
             if (!hasPowerOrListeners(rec)) rec.generation++;
             if (wanted.contains(Listener.SIP)) {
-                startProtocol(rec, "GB28181", assigned);
+                startProtocol(rec, "GB28181", assigned, change);
                 rec.gbState = "READY";
             }
             if (wanted.contains(Listener.ONVIF_SOAP)) {
-                startProtocol(rec, "ONVIF", assigned);
+                startProtocol(rec, "ONVIF", assigned, change);
                 rec.onvifState = "READY";
             }
             if (powerOn) {

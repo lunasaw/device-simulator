@@ -18,18 +18,18 @@ public final class ResourceRegistry {
         final String transport;
         final String purpose;
         final boolean shared;
-        final boolean automatic;
+        final AutoPort allocation;
         final String listenerId;
         final Map<String, ObjectNode> owners = new LinkedHashMap<>();
         String state = "RESERVED";
 
-        Entry(String ip, int port, String transport, String purpose, boolean shared, String listenerId, boolean automatic) {
+        Entry(String ip, int port, String transport, String purpose, boolean shared, String listenerId, AutoPort allocation) {
             this.ip = ip;
             this.port = port;
             this.transport = transport;
             this.purpose = purpose;
             this.shared = shared;
-            this.automatic = automatic;
+            this.allocation = allocation;
             this.listenerId = listenerId;
         }
     }
@@ -46,6 +46,7 @@ public final class ResourceRegistry {
         private final String ownerId;
         private Map<Key, Entry> held;
         private boolean restored;
+        private final Set<Key> rejected = new HashSet<>();
 
         private Change(String ownerId) {
             this.ownerId = ownerId;
@@ -57,7 +58,7 @@ public final class ResourceRegistry {
             entries.forEach((key, entry) -> {
                 if (entry.owners.containsKey(ownerId)) {
                     Entry copy = new Entry(entry.ip, entry.port, entry.transport, entry.purpose,
-                            entry.shared, entry.listenerId, entry.automatic);
+                            entry.shared, entry.listenerId, entry.allocation);
                     copy.state = entry.state;
                     copy.owners.put(ownerId, entry.owners.get(ownerId));
                     snapshot.put(key, copy);
@@ -82,6 +83,28 @@ public final class ResourceRegistry {
             releaseOwner(ownerId);
             held.forEach((key, entry) ->
                     entries.computeIfAbsent(key, ignored -> entry).owners.put(ownerId, entry.owners.get(ownerId)));
+        }
+
+        /** Skip host-level bind conflicts without dropping any other staged or rollback reservation. */
+        public int retryAutomatic(String ip, int port, String transport) {
+            if (ip == null || ip.isBlank()) ip = "127.0.0.1";
+            synchronized (ResourceRegistry.this) {
+                Key key = new Key(ip, port, transport);
+                Entry current = entries.get(key);
+                if (pending.get(ownerId) != this || restored || current == null || current.owners.size() != 1
+                        || current.allocation == null || !current.owners.containsKey(ownerId)) {
+                    throw new IllegalStateException("Expected an exclusive automatic reservation");
+                }
+                // Each candidate can be attempted at most once in this change, including the previous preference.
+                rejected.add(key);
+                int next = allocateAutoPort(ip, transport, current.allocation, rejected);
+                Entry replacement = new Entry(ip, next, transport, current.purpose, current.shared,
+                        current.listenerId, current.allocation);
+                replacement.owners.put(ownerId, current.owners.get(ownerId));
+                entries.remove(key);
+                entries.put(new Key(ip, next, transport), replacement);
+                return next;
+            }
         }
 
         public void commit() {
@@ -173,14 +196,14 @@ public final class ResourceRegistry {
         // and RTSP ports are independent, as are the gateway's per-device SIP sockets.
         if (requestedPort == null && shared && "ONVIF_SOAP".equals(purpose)) {
             for (Entry e : entries.values()) {
-                if (e.shared && e.automatic && e.ip.equals(bindIp) && e.transport.equals(transport)
+                if (e.shared && e.allocation != null && e.ip.equals(bindIp) && e.transport.equals(transport)
                         && e.purpose.equals(purpose) && Objects.equals(e.listenerId, listenerId)) {
                     requestedPort = e.port;
                     break;
                 }
             }
         }
-        int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport, auto);
+        int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport, auto, Set.of());
 
         Entry held = reservedForRollback(bindIp, port, transport);
         if (held != null) throw conflictError(held);
@@ -200,7 +223,7 @@ public final class ResourceRegistry {
             }
             throw conflictError(existing);
         }
-        Entry created = new Entry(bindIp, port, transport, purpose, shared, listenerId, requestedPort == null);
+        Entry created = new Entry(bindIp, port, transport, purpose, shared, listenerId, requestedPort == null ? auto : null);
         created.owners.put(ownerId, owner.deepCopy());
         entries.put(key, created);
         return port;
@@ -306,22 +329,23 @@ public final class ResourceRegistry {
         return null;
     }
 
-    private boolean available(String ip, int port, String transport) {
-        return !entries.containsKey(new Key(ip, port, transport))
+    private boolean available(String ip, int port, String transport, Set<Key> rejected) {
+        Key key = new Key(ip, port, transport);
+        return !rejected.contains(key) && !entries.containsKey(key)
                 && overlappingAddress(ip, port, transport, null) == null
                 && reservedForRollback(ip, port, transport) == null;
     }
 
-    private int allocateAutoPort(String ip, String transport, AutoPort auto) {
+    private int allocateAutoPort(String ip, String transport, AutoPort auto, Set<Key> rejected) {
         int first = auto.first(), last = auto.last();
         Integer previous = auto.previous();
-        if (previous != null && previous >= first && previous <= last && available(ip, previous, transport)) {
+        if (previous != null && previous >= first && previous <= last && available(ip, previous, transport, rejected)) {
             return previous;
         }
         int span = Math.max(1, last - first + 1);
         for (int i = 0; i < span; i++) {
             int candidate = first + Math.floorMod(nextAutoPort - first + i, span);
-            if (available(ip, candidate, transport)) {
+            if (available(ip, candidate, transport, rejected)) {
                 nextAutoPort = candidate + 1;
                 return candidate;
             }

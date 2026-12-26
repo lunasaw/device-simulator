@@ -29,6 +29,7 @@ import javax.sip.header.ToHeader;
 import javax.sip.message.Request;
 import javax.sip.message.Response;
 import java.io.IOException;
+import java.net.BindException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -387,8 +388,9 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 && target.rtsp == current.listeners.rtsp;
         boolean moveRtspToSoap = current != null && target.sharesAddress(current.listeners)
                 && target.soap == current.listeners.rtsp;
+        target = preflightOnvifListeners(target,
+                current != null && target.sharesAddress(current.listeners) ? current.listeners : null);
         if (restart) {
-            target = preflightOnvifReplacement(target, current.listeners);
             current.closeServer();
             if (moveRtspToSoap) current.rtsp.close();
         }
@@ -454,9 +456,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         return new OnvifListeners(bindIp, soap, rtsp, discovery, key);
     }
 
-    /** Probe only new addresses before releasing a conflicting SDK listener. The SDK accepts ports, not sockets. */
-    private OnvifListeners preflightOnvifReplacement(OnvifListeners target, OnvifListeners old) {
-        SharedOnvifGroup prior = old.groupKey == null ? null : sharedGroups.get(old.groupKey);
+    /** Probe new ports before releasing a conflicting listener. The SDK accepts ports, not sockets,
+     * and a failed discovery bind can leave its unstarted HTTP listener occupying a port. */
+    private OnvifListeners preflightOnvifListeners(OnvifListeners target, OnvifListeners old) {
+        SharedOnvifGroup prior = old == null || old.groupKey == null ? null : sharedGroups.get(old.groupKey);
         if (prior != null && prior.refs > 1 && (target.rtsp == old.soap
                 || (target.soap == old.soap && !Objects.equals(target.groupKey, old.groupKey)))) {
             throw new IllegalStateException("ONVIF HTTP listener still in use by other devices");
@@ -464,11 +467,12 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         try {
             InetAddress address = InetAddress.getByName(target.bindIp);
             boolean joinGroup = target.groupKey != null && sharedGroups.containsKey(target.groupKey);
-            try (ServerSocket soap = joinGroup || old.ownsTcp(target.soap)
-                         ? null : new ServerSocket(target.soap, 1, address);
-                 ServerSocket rtsp = old.ownsTcp(target.rtsp) ? null : new ServerSocket(target.rtsp, 1, address);
-                 DatagramSocket discovery = target.discovery == old.discovery
-                         ? null : new DatagramSocket(target.discovery, address)) {
+            try (ServerSocket soap = joinGroup || (old != null && old.ownsTcp(target.soap))
+                         ? null : probeTcp("soapPort", target.soap, address);
+                 ServerSocket rtsp = old != null && old.ownsTcp(target.rtsp)
+                         ? null : probeTcp("rtspPort", target.rtsp, address);
+                 DatagramSocket discovery = old != null && target.discovery == old.discovery
+                         ? null : probeDiscovery(target.discovery, address)) {
                 // Pin automatic assignments while the old ports are still in use.
                 return new OnvifListeners(target.bindIp, soap == null ? target.soap : soap.getLocalPort(),
                         rtsp == null ? target.rtsp : rtsp.getLocalPort(),
@@ -477,6 +481,30 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         } catch (IOException ex) {
             throw new IllegalStateException("ONVIF listener replacement failed: " + ex.getMessage(), ex);
         }
+    }
+
+    private ServerSocket probeTcp(String field, int port, InetAddress address) throws IOException {
+        try {
+            return new ServerSocket(port, 1, address);
+        } catch (BindException ex) {
+            throw bindFailure(field, port, address.getHostAddress(), ex);
+        }
+    }
+
+    private DatagramSocket probeDiscovery(int port, InetAddress address) throws IOException {
+        try {
+            return new DatagramSocket(port, address);
+        } catch (BindException ex) {
+            throw bindFailure("discoveryPort", port, address.getHostAddress(), ex);
+        }
+    }
+
+    private IllegalStateException bindFailure(String field, int port, String ip, BindException cause) {
+        // BindException can also indicate an unavailable local address. Changing the port cannot help.
+        if (port == 0 || !("0.0.0.0".equals(ip) || registry.policy().isLocalInterfaceIp(ip))) {
+            return new IllegalStateException("Listener bind failed on " + ip + ":" + port, cause);
+        }
+        return new ListenerPortInUse(field, port, cause);
     }
 
     private OnvifDeviceRuntime startOnvifRuntime(String deviceId, OnvifListeners target, String epr,
@@ -667,6 +695,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 registry.onSocketOpened();
             } catch (IOException | RuntimeException ex) {
                 if (candidate != null) candidate.close();
+                if (ex instanceof BindException busy) throw bindFailure("sipPort", port, bindIp, busy);
                 throw new IllegalStateException("GB28181 UDP bind failed on " + bindIp + ":" + port + ": " + ex.getMessage(), ex);
             }
             this.localPort = socket.getLocalPort();
@@ -1390,7 +1419,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 // SDK 0.1.4 allocates HTTP before discovery. On JDK 17 a failed UDP bind can
                 // leave that unstarted HTTP listener occupying its port. Check even on first start.
                 if (target.discovery != 0) {
-                    new DatagramSocket(target.discovery, InetAddress.getByName(bindIp)).close();
+                    probeDiscovery(target.discovery, InetAddress.getByName(bindIp)).close();
                 }
                 this.server = OnvifServer.start(cfg, identity, ev -> {}, extensions);
             }

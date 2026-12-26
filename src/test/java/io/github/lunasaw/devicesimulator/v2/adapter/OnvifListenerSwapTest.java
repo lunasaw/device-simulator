@@ -1,14 +1,20 @@
 package io.github.lunasaw.devicesimulator.v2.adapter;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.V2Application;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
+import io.github.lunasaw.devicesimulator.v2.runtime.SettingsService;
+import io.github.lunasaw.devicesimulator.v2.store.V2FileStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.net.BindException;
 import java.net.DatagramSocket;
@@ -19,6 +25,7 @@ import java.net.SocketAddress;
 import java.net.SocketException;
 import java.net.StandardProtocolFamily;
 import java.nio.channels.DatagramChannel;
+import java.nio.file.Path;
 import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -128,6 +135,78 @@ class OnvifListenerSwapTest {
         gateway.startProtocol("A", "ONVIF", config.put("name", "renamed"), 3);
         new Ports(soap, rtsp, discovery).assertListening("A");
         assertThat(registry.onvifDevice("A").generation()).isEqualTo(3);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"sipPort,true", "soapPort,true", "rtspPort,true", "discoveryPort,true",
+            "sipPort,false", "soapPort,false", "rtspPort,false", "discoveryPort,false"})
+    void automaticListenerSkipsBusyPortAndPreservesExplicitRequests(String field, boolean hot, @TempDir Path dir)
+            throws IOException {
+        boolean sip = "sipPort".equals(field);
+        boolean udp = sip || "discoveryPort".equals(field);
+        String transport = udp ? "UDP" : "TCP";
+        // The two-port allocation range starts at an even port, so the initial cursor tries it first.
+        int first = freePorts().discovery & ~1;
+        var settings = SettingsService.defaultSettings().put("portFirst", first).put("portLast", first + 1);
+        var state = StrictJson.obj();
+        state.set("active", settings);
+        state.set("saved", settings);
+        var store = new V2FileStore(dir);
+        store.writeAtomic(store.resolve("settings.json"), state);
+        try (Closeable busy = udp ? udp(first) : tcp(first);
+             var app = new V2Application(dir, "run", "control", "preview", false, new Properties(),
+                     gateway, null, null, null, null)) {
+            var devices = app.devices();
+            var create = StrictJson.obj().put("templateId", "fixed").put("startNow", hot);
+            Ports old;
+            String id;
+            ObjectNode patch;
+            try (Closeable other = udp ? udp(first + 1) : tcp(first + 1)) {
+                old = freePorts();
+                patch = old.config();
+                if (sip) patch.putObject("network").put("mode", "SHARED_IP").put("sipPort", old.discovery);
+                var overrides = create.putObject("overrides");
+                overrides.putArray("protocols").add(sip ? "GB28181" : "ONVIF");
+                if (!hot) patch.withObject("/network").remove(field);
+                overrides.set("network", patch.get("network").deepCopy());
+                id = devices.createDeviceDirectly("S1", create, null);
+                patch.withObject("/network").remove(field);
+            }
+            assertThatCode(() -> {
+                if (hot) devices.patchDeviceDirectly("S1", id, patch, "NOW");
+                else devices.setPowerDirectly("S1", id, "START");
+            }).doesNotThrowAnyException();
+            Ports active = new Ports("soapPort".equals(field) ? first + 1 : old.soap,
+                    "rtspPort".equals(field) ? first + 1 : old.rtsp, udp ? first + 1 : old.discovery);
+            if (sip) assertThat(registry.gbDevice(id).sipPort()).isEqualTo(first + 1);
+            else active.assertListening(id);
+            assertThat(app.ports().listPorts(null, first, transport)).isEmpty();
+            assertThat(app.ports().listPorts(null, first + 1, transport)).singleElement()
+                    .satisfies(row -> assertThat(row.at("/owners/0/id").asText()).isEqualTo(id));
+            var detail = devices.getDevice("S1", id);
+            assertThat(detail.at("/active/network/" + field).isMissingNode()).isTrue();
+            assertThat(detail.at("/saved/network/" + field).isMissingNode()).isTrue();
+
+            var before = app.ports().listPorts(null, null, null);
+            patch.withObject("/network").put(field, first);
+            assertThatThrownBy(() -> devices.patchDeviceDirectly("S1", id, patch, "NOW"))
+                    .isInstanceOf(V2Exception.class).extracting("code").isEqualTo("APPLY_FAILED");
+            assertThat(app.ports().listPorts(null, null, null)).isEqualTo(before);
+            if (sip) assertThat(registry.gbDevice(id).sipPort()).isEqualTo(first + 1);
+            else active.assertListening(id);
+            devices.setPowerDirectly("S1", id, "STOP");
+            assertThat(app.ports().listPorts(null, null, null)).isEmpty();
+            if (sip) assertUdpFree(first + 1);
+            else active.assertFree();
+
+            // The last successful preference and the other candidate are both busy on restart.
+            try (Closeable other = udp ? udp(first + 1) : tcp(first + 1)) {
+                assertThatThrownBy(() -> devices.setPowerDirectly("S1", id, "START"))
+                        .isInstanceOf(V2Exception.class).extracting("code").isEqualTo("LIMIT_REACHED");
+                assertThat(app.ports().listPorts(null, null, null)).isEmpty();
+                assertThat(registry.openSocketCount()).isZero();
+            }
+        }
     }
 
     @Test
