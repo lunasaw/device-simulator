@@ -177,14 +177,14 @@ public final class PeerService {
     }
 
     public ObjectNode getPeer(String sceneId, String peerId) {
-        var snapshot = devices.listDevices(sceneId, null, null, null, null);
+        var snapshot = devices.deviceSnapshots(sceneId);
         synchronized (this) {
             return toPeerView(requireRecord(sceneId, peerId), snapshot);
         }
     }
 
     public List<ObjectNode> listPeers(String sceneId, String source, String role, String state, String search) {
-        var snapshot = devices.listDevices(sceneId, null, null, null, null);
+        var snapshot = devices.deviceSnapshots(sceneId);
         synchronized (this) {
             return listPeersLocked(sceneId, source, role, state, search, snapshot);
         }
@@ -601,7 +601,7 @@ public final class PeerService {
     }
 
     public ObjectNode previewDelete(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
-        var deviceSnapshot = devices.listDevices(sceneId, null, null, null, null);
+        var deviceSnapshot = devices.deviceSnapshots(sceneId);
         synchronized (this) {
             PeerRecord rec = requireRecord(sceneId, peerId);
             RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
@@ -624,7 +624,7 @@ public final class PeerService {
         ObjectNode request = body.deepCopy();
         String bodyFp = PlanEngine.resolveBodyFp(fingerprint);
         Runnable validate = () -> {
-            var snapshot = devices.listDevices(sceneId, null, null, null, null);
+            var snapshot = devices.deviceSnapshots(sceneId);
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
                 RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
@@ -659,7 +659,7 @@ public final class PeerService {
 
     /** Acquire device snapshots before peer state to avoid a device -> peer / peer -> device lock cycle. */
     public List<ObjectNode> registrations(String sceneId, String peerId) {
-        var devicesNow = devices.listDevices(sceneId, null, null, null, null);
+        var devicesNow = devices.deviceSnapshots(sceneId);
         synchronized (this) {
             return registrationRows(requireRecord(sceneId, peerId), devicesNow);
         }
@@ -711,7 +711,7 @@ public final class PeerService {
 
     public List<ObjectNode> relations(String sceneId, String deviceIdFilter, String channelIdFilter,
                                       String peerIdFilter, boolean includeCandidates) {
-        var snapshot = devices.listDevices(sceneId, null, null, null, null);
+        var snapshot = devices.deviceSnapshots(sceneId);
         synchronized (this) {
             return RelationIndex.list(sceneId, snapshot, byScene.getOrDefault(sceneId, Map.of()),
                     peer -> registrationRows(peer, snapshot), deviceIdFilter, channelIdFilter, peerIdFilter, includeCandidates);

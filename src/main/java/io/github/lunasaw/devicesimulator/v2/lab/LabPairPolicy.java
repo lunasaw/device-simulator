@@ -109,7 +109,7 @@ final class LabPairPolicy {
         checkParent(scene, target, protocol);
         String id = target.path("id").asText();
         if ("DEVICE".equals(target.path("kind").asText())) {
-            ObjectNode device = devices.getDevice(scene, id);
+            ObjectNode device = devices.deviceSnapshot(scene, id);
             for (JsonNode enabled : device.at("/active/protocols")) {
                 if (protocol.equals(enabled.asText())) {
                     return new Endpoint(target, device, "GB28181".equals(protocol) ? "GB_DEVICE" : "ONVIF_DEVICE", "LOCAL");
@@ -122,7 +122,13 @@ final class LabPairPolicy {
         return new Endpoint(target, peer, peer.at("/active/role").asText(), peer.at("/active/source").asText());
     }
 
-    private static String controllerRole(String protocol) {
+    static JsonNode deviceChannel(JsonNode device, String channelId) {
+        JsonNode channel = byId(device.at("/status/channels"), "channelId", channelId);
+        if (channel == null) throw V2Exception.notFound("当前设备未找到通道: " + channelId);
+        return channel;
+    }
+
+    static String controllerRole(String protocol) {
         return switch (protocol) {
             case "GB28181" -> "GB_UPPER";
             case "ONVIF" -> "ONVIF_CLIENT";
@@ -165,13 +171,17 @@ final class LabPairPolicy {
         return new Pair(scene, spec, controller, managed, registration);
     }
 
-    record Quick(ObjectNode managed, String controllerId, String channel) {}
+    record Quick(Endpoint subject, Pair selected, String channel) {
+        ObjectNode managed() { return subject.target(); }
+        String controllerId() { return selected == null ? null : selected.controller().id(); }
+    }
 
     Quick quick(String scene, ObjectNode body) {
-        String protocol = body.path("protocol").asText();
-        String role = controllerRole(protocol);
-        if (!role.equals(body.path("role").asText())) throw mismatch("快速配对需要匹配的本地上级或客户端");
-        JsonNode target = body.path("target");
+        return quick(scene, body.path("protocol").asText(), body.path("role").asText(), body.path("target"));
+    }
+
+    Quick quick(String scene, String protocol, String role, JsonNode target) {
+        if (!controllerRole(protocol).equals(role)) throw mismatch("快速配对需要匹配的本地上级或客户端");
         checkParent(scene, target, protocol);
         String channel = target.path("channelId").asText(null);
         ObjectNode subject = (ObjectNode) target.deepCopy();
@@ -181,17 +191,19 @@ final class LabPairPolicy {
             channel = target.path("id").asText();
             subject = target.has("deviceId") ? target(scene, "DEVICE", target.path("deviceId").asText())
                     : target(scene, "PEER", target.path("peerId").asText());
+            if (target.has("generation")) subject.set("generation", target.get("generation"));
         }
         subject.remove("channelId");
         Endpoint managed = endpoint(scene, subject, protocol);
         validateManaged(managed, protocol, null);
         checkGeneration(managed);
-        if (channel != null && managed.device()) devices.getChannel(scene, managed.id(), channel);
+        if (channel != null && managed.device()) deviceChannel(managed.document(), channel);
         var controllers = peers.listPeers(scene, "LOCAL", role, null, null);
         if (controllers.size() > 1) throw prerequisite("存在多个可选控制端，请显式选择后打开实验室");
-        String id = controllers.isEmpty() ? null : controllers.get(0).at("/status/peerId").asText();
-        if (id != null) resolve(scene, pair(protocol, subject, target(scene, "PEER", id), channel));
-        return new Quick(subject, id, channel);
+        if (controllers.isEmpty()) return new Quick(managed, null, channel);
+        String id = controllers.get(0).at("/status/peerId").asText();
+        Pair selected = resolve(scene, pair(protocol, subject, target(scene, "PEER", id), channel));
+        return new Quick(managed, selected, channel);
     }
 
     private ObjectNode registration(String scene, Endpoint controller, Endpoint managed, String lease) {
@@ -234,11 +246,14 @@ final class LabPairPolicy {
         pair.managed().requireReady(pair.gb());
         Route route = pair.gb() ? gbRoute(pair) : onvifRoute(pair, body, channelRequired);
         if (channelRequired && pair.managed().device()) {
-            ObjectNode channel = devices.getChannel(pair.scene(), pair.managed().id(), route.channel());
+            JsonNode channel = deviceChannel(pair.managed().document(), route.channel());
             if (!channel.path("online").asBoolean()) throw prerequisite("目标通道当前离线");
             if ("remotePtz".equals(action) && !channel.has("ptz")) throw unsupported("所选通道不支持云台");
         }
         if ("play".equals(action)) {
+            if (!Set.of("LIVE", "REPLAY", "DOWNLOAD").contains(body.at("/media/type").asText("LIVE"))) {
+                throw unsupported("内置媒体引擎仅支持直播、回放和下载");
+            }
             String transport = body.path("transport").asText(pair.gb() ? "UDP" : "RTSP_TCP");
             if (!"BUILTIN".equals(body.path("mediaEngine").asText("BUILTIN")) || body.has("tcpMode")
                     || !(pair.gb() ? "UDP" : "RTSP_TCP").equals(transport)) {
@@ -248,7 +263,21 @@ final class LabPairPolicy {
         return route;
     }
 
+    private static boolean usesSipUdp(JsonNode config) {
+        return config == null || ("UDP".equals(config.path("transport").asText("UDP"))
+                && "UDP".equals(config.at("/network/transport").asText("UDP")));
+    }
+
+    static void requireSipUdp(Pair pair) {
+        JsonNode upper = byId(pair.managed().active().path("uppers"), "peerId", pair.controller().id());
+        if (!usesSipUdp(pair.controller().active()) || !usesSipUdp(pair.managed().active())
+                || !usesSipUdp(upper) || !usesSipUdp(pair.registration())) {
+            throw unsupported("当前只支持 SIP UDP，请核对双方与所选绑定的传输");
+        }
+    }
+
     private Route gbRoute(Pair pair) {
+        requireSipUdp(pair);
         if (!pair.managed().local()) {
             if (pair.registration() == null) throw prerequisite("该上级没有目标的有效注册租约");
             return catalogueRoute(pair);

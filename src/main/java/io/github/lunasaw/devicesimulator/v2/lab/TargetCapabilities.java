@@ -45,10 +45,10 @@ final class TargetCapabilities {
         if (!CONTROL.contains(action) && !Set.of("registration", "stopSession", "openLab", "quickPair").contains(action)) {
             if (result.path("path").asText().contains("{deviceId}")) {
                 if (!q.containsKey("deviceId")) throw prerequisite("请选择本实例设备");
-                devices.getDevice(scene, q.get("deviceId"));
+                ObjectNode device = devices.deviceSnapshot(scene, q.get("deviceId"));
                 if (result.path("path").asText().contains("{channelId}")) {
                     if (!q.containsKey("channelId")) throw prerequisite("请选择设备通道");
-                    devices.getChannel(scene, q.get("deviceId"), q.get("channelId"));
+                    deviceChannel(device, q.get("channelId"));
                 }
             }
             if (PEER_ACTIONS.contains(action)) checkPeer(scene, q, action, result);
@@ -57,8 +57,14 @@ final class TargetCapabilities {
         String labId = q.get("labId");
         ObjectNode lab = labId == null ? null : labs.getLab(scene, labId);
         if (lab != null && lab.has("closedAt") && !"stopSession".equals(action)) throw V2Exception.expired("实验室视图已关闭");
-        ObjectNode spec = lab == null ? selectedPair(scene, q) : (ObjectNode) lab.get("pair");
-        Pair pair = policy.resolve(scene, spec);
+        Pair pair;
+        if ("quickPair".equals(action)) {
+            pair = quickSelection(scene, q, lab, result);
+            if (pair == null) return; // The write can prepare the missing local controller.
+        } else {
+            pair = policy.resolve(scene, lab == null ? selectedPair(scene, q) : (ObjectNode) lab.get("pair"));
+        }
+        ObjectNode spec = pair.spec();
         result.put("role", pair.controller().role()).put("source", pair.controller().source()).put("protocol", pair.protocol());
         result.set("target", pair.managed().target().deepCopy());
         checkFilter(q, "protocol", pair.protocol());
@@ -77,12 +83,14 @@ final class TargetCapabilities {
         }
         if (q.containsKey("sipTransport")) {
             if (!pair.gb()) throw unsupported("ONVIF 不使用 SIP 传输");
-            String configured = pair.controller().active().at("/network/transport").asText("UDP");
-            if (!q.get("sipTransport").equals(configured)) throw unsupported("所选传输与当前 SIP 端点不匹配");
+            requireSipUdp(pair);
+            if (!"UDP".equals(q.get("sipTransport"))) throw unsupported("所选传输与当前 SIP 端点不匹配");
         }
         if (q.containsKey("profile") || q.containsKey("profileToken")) {
             if (pair.gb()) throw mismatch("国标不使用 ONVIF Profile");
-            if (q.containsKey("profile")) result.putArray("profiles").add(q.get("profile"));
+            if (q.containsKey("profile")) {
+                checkProfile(q.get("profile"), pair.managed().active(), pair.controller().active(), result);
+            }
         }
         if (q.containsKey("version")) {
             if (!pair.gb()) throw mismatch("ONVIF 不使用国标版本");
@@ -91,6 +99,7 @@ final class TargetCapabilities {
         }
         if ("registration".equals(action)) {
             if (!pair.gb() || !pair.managed().device()) throw mismatch("仅本地国标设备可对上级执行注册");
+            requireSipUdp(pair);
             pair.managed().requireReady(true);
             for (JsonNode b : pair.managed().status().path("bindings")) {
                 if (pair.controller().id().equals(b.path("peerId").asText())) return;
@@ -119,15 +128,68 @@ final class TargetCapabilities {
         }
     }
 
+    private Pair quickSelection(String scene, Map<String, String> q, ObjectNode lab, ObjectNode result) {
+        ObjectNode spec = lab == null ? null : (ObjectNode) lab.get("pair");
+        if (spec == null && q.containsKey("peerId")) spec = selectedPair(scene, q);
+        String protocol = spec == null ? q.get("protocol") : spec.path("protocol").asText();
+        if (protocol == null) {
+            if (!q.containsKey("role")) throw prerequisite("请选择快捷配对的协议或控制端角色");
+            protocol = "ONVIF_CLIENT".equals(q.get("role")) ? "ONVIF" : "GB28181";
+        }
+        String role = q.getOrDefault("role", controllerRole(protocol));
+        ObjectNode subject = spec == null ? selectedSubject(scene, q) : managedTarget(spec).deepCopy();
+        String channel = spec == null ? q.get("channelId") : spec.path("channelId").asText(null);
+        if (channel != null) subject.put("channelId", channel);
+        Quick quick = policy.quick(scene, protocol, role, subject);
+        if (spec != null) {
+            if (!controllerTarget(spec).path("id").asText().equals(quick.controllerId())) {
+                throw mismatch("快捷配对仅能使用对应的本地控制端");
+            }
+            return policy.resolve(scene, spec);
+        }
+        if (quick.selected() != null) return quick.selected();
+
+        checkFilter(q, "source", "LOCAL");
+        checkFilter(q, "leaseId", null);
+        checkFilter(q, "networkMode", quick.subject().active().at("/network/mode").asText(null));
+        if (q.containsKey("sipTransport") && !("GB28181".equals(protocol) && "UDP".equals(q.get("sipTransport")))) {
+            throw unsupported("当前只支持国标 SIP UDP");
+        }
+        if (q.containsKey("profile")) {
+            if (!"ONVIF".equals(protocol)) throw mismatch("国标不使用 ONVIF Profile");
+            checkProfile(q.get("profile"), quick.subject().active(), StrictJson.obj(), result);
+        }
+        result.put("role", role).put("source", "LOCAL").put("protocol", protocol);
+        result.set("target", quick.managed().deepCopy());
+        return null;
+    }
+
+    private static void checkProfile(String profile, JsonNode managed, JsonNode controller, ObjectNode result) {
+        JsonNode selected = controller.path("profiles");
+        if (!Set.of("S", "T", "G").contains(profile) || !hasProfile(managed.path("profiles"), profile)
+                || (!selected.isEmpty() && !hasProfile(selected, profile))) {
+            throw unsupported("所选 ONVIF Profile 不在设备与客户端共同支持的范围内");
+        }
+        result.putArray("profiles").add(profile);
+    }
+
+    private static boolean hasProfile(JsonNode profiles, String profile) {
+        for (JsonNode item : profiles) if (profile.equals(item.asText())) return true;
+        return false;
+    }
+
+    private static ObjectNode selectedSubject(String scene, Map<String, String> q) {
+        if (q.containsKey("deviceId") == q.containsKey("managedPeerId")) throw prerequisite("请选择唯一的被管端");
+        return q.containsKey("deviceId") ? target(scene, "DEVICE", q.get("deviceId"))
+                : target(scene, "PEER", q.get("managedPeerId"));
+    }
+
     private ObjectNode selectedPair(String scene, Map<String, String> q) {
         String peerId = q.get("peerId");
-        if (peerId == null || q.containsKey("deviceId") == q.containsKey("managedPeerId")) {
-            throw prerequisite("请选择唯一的被管端和控制端");
-        }
+        if (peerId == null) throw prerequisite("请选择控制端");
+        ObjectNode subject = selectedSubject(scene, q);
         String role = peers.getPeer(scene, peerId).at("/active/role").asText();
         String protocol = q.getOrDefault("protocol", "ONVIF_CLIENT".equals(role) ? "ONVIF" : "GB28181");
-        ObjectNode subject = q.containsKey("deviceId") ? target(scene, "DEVICE", q.get("deviceId"))
-                : target(scene, "PEER", q.get("managedPeerId"));
         ObjectNode spec = pair(protocol, subject, target(scene, "PEER", peerId), q.get("channelId"));
         if (q.containsKey("leaseId")) spec.put("leaseId", q.get("leaseId"));
         return spec;

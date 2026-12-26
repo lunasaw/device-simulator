@@ -262,6 +262,18 @@ public final class DeviceService {
         return toDeviceView(requireRecord(sceneId, deviceId));
     }
 
+    /** Internal identity and authorization reads use the last observations, never an active source probe. */
+    public synchronized ObjectNode deviceSnapshot(String sceneId, String deviceId) {
+        return toDeviceSnapshot(requireRecord(sceneId, deviceId));
+    }
+
+    public synchronized List<ObjectNode> deviceSnapshots(String sceneId) {
+        scenes.requireExists(sceneId);
+        return byScene.getOrDefault(sceneId, Map.of()).values().stream()
+                .sorted(Comparator.comparing(rec -> rec.deviceId))
+                .map(this::toDeviceSnapshot).toList();
+    }
+
     public synchronized List<ObjectNode> listDevices(String sceneId, String kind, String power,
                                                      String groupId, String search) {
         scenes.requireExists(sceneId);
@@ -528,6 +540,7 @@ public final class DeviceService {
         ObjectNode network = ov.has("network") ? (ObjectNode) ov.path("network").deepCopy()
                 : (ObjectNode) settings.activeSettings().path("network").deepCopy();
         ports.validateNetworkConfig(network, "/overrides/network");
+        if (hasGb) validateSipTransports(network, uppers);
 
         ObjectNode identity;
         if (dryRun) {
@@ -721,6 +734,7 @@ public final class DeviceService {
         RevisionGuard.requireHeaderBodyRevisionMatch(ifMatch, body.path("revision").asLong(-1));
         RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
         if (!"DISCARD".equals(body.path("action").asText())) {
+            validateSipTransports(rec.saved);
             boolean checkCh = !rec.saved.path("channels").equals(rec.active.path("channels"))
                     || (!containsText(rec.active.path("protocols"), "GB28181") && containsText(rec.saved.path("protocols"), "GB28181"));
             if (checkCh) {
@@ -748,6 +762,7 @@ public final class DeviceService {
                 RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
                 plans.verify(planId, "applyDevice", fingerprint, "applydev:" + sceneId + ":" + deviceId + ":" + rec.revision, false);
                 if (!"DISCARD".equals(body.path("action").asText())) {
+                    validateSipTransports(rec.saved);
                     boolean checkCh = !rec.saved.path("channels").equals(rec.active.path("channels"))
                             || (!containsText(rec.active.path("protocols"), "GB28181") && containsText(rec.saved.path("protocols"), "GB28181"));
                     if (checkCh) {
@@ -780,6 +795,7 @@ public final class DeviceService {
 
     private OperationEngine.Outcome applyActiveConfigOrRollback(DeviceRecord rec, ObjectNode previousActive,
                                                                 ObjectNode target, boolean channelsChanged) {
+        validateSipTransports(rec.saved);
         Set<String> previousUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
         Map<String, ObjectNode> previousBindings = new LinkedHashMap<>();
         rec.bindingsByPeer.forEach((k, v) -> previousBindings.put(k, v.deepCopy()));
@@ -956,6 +972,7 @@ public final class DeviceService {
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 if ("START".equals(action) || "RESTART".equals(action)) {
+                    validateSipTransports(rec.active);
                     String plFault = activePowerLossFaultFinder.apply(sceneId, deviceId);
                     if (plFault != null) {
                         throw V2Exception.busy("设备存在生效中的 POWER_LOSS 故障，请先调用 recoverFault 恢复",
@@ -990,6 +1007,7 @@ public final class DeviceService {
                     throw V2Exception.unprocessable("UNSUPPORTED", "设备未启用协议 " + protocol, "请先在设备配置中启用该协议");
                 }
                 if (!"STOP".equals(action)) {
+                    if ("GB28181".equals(protocol)) validateSipTransports(rec.active);
                     checkActiveConflictsLocked(rec, rec.active, "/identity");
                 }
             }
@@ -1026,6 +1044,9 @@ public final class DeviceService {
                 }
                 ObjectNode binding = findBindingLocked(rec, bindingId);
                 registrationGuard.check(sceneId, body.path("labId").asText(null), deviceId, binding.path("peerId").asText());
+                if (Set.of("REGISTER", "RENEW").contains(body.path("action").asText())) {
+                    validateSipBinding(rec.active.path("network"), findUpperByPeer(rec.active, binding.path("peerId").asText()));
+                }
             }
         }, handle -> {
             synchronized (this) {
@@ -1049,6 +1070,7 @@ public final class DeviceService {
                 switch (action) {
                     case "REGISTER", "RENEW" -> {
                         ObjectNode upper = findUpperByPeer(rec.active, peerId);
+                        validateSipBinding(rec.active.path("network"), upper);
                         var ev = gateway.registerBindingDetailed(deviceId, bindingId, upper, rec.generation);
                         b.put("state", ev.state()).put("heartbeat", ev.heartbeat());
                         if (ev.issue() == null && "REGISTERED".equals(ev.state())) {
@@ -1817,6 +1839,7 @@ public final class DeviceService {
     }
 
     private void startListenersLocked(DeviceRecord rec, EnumSet<Listener> wanted, boolean powerOn) {
+        if (wanted.contains(Listener.SIP)) validateSipTransports(rec.active);
         Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
         List<String> claimedNow = ensureIdentitiesClaimedLocked(rec, rec.active, "/identity");
         long prevGen = rec.generation;
@@ -1974,6 +1997,11 @@ public final class DeviceService {
     }
 
     private ObjectNode toDeviceView(DeviceRecord rec) {
+        rec.channels.values().forEach(ch -> refreshHybridChannelState(rec, ch));
+        return toDeviceSnapshot(rec);
+    }
+
+    private ObjectNode toDeviceSnapshot(DeviceRecord rec) {
         ObjectNode out = StrictJson.obj();
         out.set("saved", rec.saved.deepCopy());
         out.set("active", rec.active.deepCopy());
@@ -1996,10 +2024,7 @@ public final class DeviceService {
         ArrayNode bArr = st.putArray("bindings");
         rec.bindingsByPeer.values().forEach(b -> bArr.add(b.deepCopy()));
         ArrayNode cArr = st.putArray("channels");
-        for (ObjectNode ch : rec.channels.values()) {
-            refreshHybridChannelState(rec, ch);
-            cArr.add(ch.deepCopy());
-        }
+        rec.channels.values().forEach(ch -> cArr.add(channelSnapshot(rec, ch)));
         ArrayNode fArr = st.putArray("faultIds");
         rec.activeFaultIds.forEach(fArr::add);
         ArrayNode sArr = st.putArray("sessionIds");
@@ -2012,6 +2037,20 @@ public final class DeviceService {
         if (rec.lastIssue != null) st.set("issue", rec.lastIssue.deepCopy());
         out.set("status", st);
         return out;
+    }
+
+    private ObjectNode channelSnapshot(DeviceRecord rec, ObjectNode channel) {
+        ObjectNode copy = channel.deepCopy();
+        JsonNode source = copy.path("source");
+        if (!"IPC".equals(source.path("type").asText())) return copy;
+        String ipcId = source.path("ipcId").asText();
+        DeviceRecord ipc = byScene.getOrDefault(rec.sceneId, Map.of()).get(ipcId);
+        // A newly linked source may still have the previous channel's online flag.
+        boolean unobserved = "ONVIF_RTSP".equals(source.path("access").asText())
+                && (!ipcId.equals(copy.at("/sourceTarget/id").asText()) || !copy.has("sourceStages")
+                || copy.path("generation").asLong(-1) != rec.generation);
+        if (unobserved || ipc == null || !"ON".equals(ipc.power)) copy.put("online", false);
+        return copy;
     }
 
     private List<String> allSessionsForDevice(DeviceRecord rec) {
@@ -2064,7 +2103,26 @@ public final class DeviceService {
         if (!containsText(next.path("protocols"), "GB28181") && !next.path("uppers").isEmpty()) {
             throw V2Exception.invalidInput("禁用国标时 uppers 必须为空", "/patch/uppers");
         }
+        validateSipTransports(next);
         return next;
+    }
+
+    private static void validateSipTransports(JsonNode config) {
+        if (containsText(config.path("protocols"), "GB28181")) {
+            validateSipTransports(config.path("network"), config.path("uppers"));
+        }
+    }
+
+    private static void validateSipTransports(JsonNode network, JsonNode uppers) {
+        if (uppers.isEmpty()) validateSipBinding(network, null);
+        for (JsonNode upper : uppers) validateSipBinding(network, upper);
+    }
+
+    private static void validateSipBinding(JsonNode network, JsonNode upper) {
+        if (!"UDP".equals(network.path("transport").asText("UDP"))
+                || (upper != null && !"UDP".equals(upper.path("transport").asText("UDP")))) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "当前国标设备仅支持 SIP UDP", "请核对设备监听和上级绑定的传输");
+        }
     }
 
     private static void validateUniqueUpperPeers(JsonNode uppers, String field) {
