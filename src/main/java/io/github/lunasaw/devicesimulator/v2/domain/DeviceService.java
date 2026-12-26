@@ -602,7 +602,7 @@ public final class DeviceService {
             validateAndCheckChannelGbIdsLocked(rec, merged, "/patch/channels");
         }
         if ("ON".equals(rec.power) && "NOW".equals(body.path("apply").asText())) {
-            checkIdentityConflictsLocked(rec, merged, "/identity");
+            checkActiveConflictsLocked(rec, merged, "/identity");
         }
         ArrayNode changes = RevisionGuard.diff(rec.saved, merged);
         ObjectNode target = StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId);
@@ -630,7 +630,7 @@ public final class DeviceService {
                     validateAndCheckChannelGbIdsLocked(rec, merged, "/patch/channels");
                 }
                 if ("ON".equals(rec.power) && "NOW".equals(body.path("apply").asText("LATER"))) {
-                    checkIdentityConflictsLocked(rec, merged, "/identity");
+                    checkActiveConflictsLocked(rec, merged, "/identity");
                 }
             }
         }, handle -> applyDeviceConfigureInternal(sceneId, deviceId, (ObjectNode) body.path("patch"),
@@ -661,7 +661,7 @@ public final class DeviceService {
             validateAndCheckChannelGbIdsLocked(rec, next, "/patch/channels");
         }
         if ("ON".equals(rec.power) && !"LATER".equals(applyMode)) {
-            checkIdentityConflictsLocked(rec, next, "/identity");
+            checkActiveConflictsLocked(rec, next, "/identity");
         }
         ObjectNode previousActive = rec.active.deepCopy();
         rec.saved = next.deepCopy();
@@ -687,7 +687,7 @@ public final class DeviceService {
                 validateAndCheckChannelGbIdsLocked(rec, rec.saved, "/channels");
             }
             if ("ON".equals(rec.power)) {
-                checkIdentityConflictsLocked(rec, rec.saved, "/identity");
+                checkActiveConflictsLocked(rec, rec.saved, "/identity");
             }
         }
         ObjectNode target = StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId);
@@ -714,7 +714,7 @@ public final class DeviceService {
                         validateAndCheckChannelGbIdsLocked(rec, rec.saved, "/channels");
                     }
                     if ("ON".equals(rec.power)) {
-                        checkIdentityConflictsLocked(rec, rec.saved, "/identity");
+                        checkActiveConflictsLocked(rec, rec.saved, "/identity");
                     }
                 }
             }
@@ -748,7 +748,8 @@ public final class DeviceService {
         String previousOnvifState = rec.onvifState;
         List<String> claimedNow = List.of();
         boolean gatewayTouched = false;
-        try {
+        try (ResourceRegistry.Change change = "ON".equals(rec.power) && listenersChanged(rec, rec.saved)
+                ? ports.replace(rec.deviceId, () -> reserveNetwork(rec, rec.saved)) : null) {
             if ("ON".equals(rec.power)) {
                 claimedNow = ensureIdentitiesClaimedLocked(rec, rec.saved, "/identity");
             } else if (channelsChanged) {
@@ -782,6 +783,7 @@ public final class DeviceService {
             rec.activeRevision = rec.revision;
             rec.applyState = "ACTIVE";
             persistDeviceLocked(rec);
+            if (change != null) change.commit();
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", rec.deviceId));
@@ -896,7 +898,7 @@ public final class DeviceService {
                         throw V2Exception.busy("设备存在生效中的 POWER_LOSS 故障，请先调用 recoverFault 恢复",
                                 plFault, StrictJson.obj().put("kind", "FAULT").put("id", plFault).put("sceneId", sceneId).put("deviceId", deviceId));
                     }
-                    checkIdentityConflictsLocked(rec, rec.active, "/identity");
+                    checkActiveConflictsLocked(rec, rec.active, "/identity");
                 }
             }
         }, handle -> {
@@ -925,7 +927,7 @@ public final class DeviceService {
                     throw V2Exception.unprocessable("UNSUPPORTED", "设备未启用协议 " + protocol, "请先在设备配置中启用该协议");
                 }
                 if ("START".equals(action)) {
-                    checkIdentityConflictsLocked(rec, rec.active, "/identity");
+                    checkActiveConflictsLocked(rec, rec.active, "/identity");
                 }
             }
         }, handle -> {
@@ -1603,45 +1605,12 @@ public final class DeviceService {
     }
 
     public synchronized void patchDeviceDirectly(String sceneId, String deviceId, ObjectNode patch, String apply) {
-        DeviceRecord rec = requireRecord(sceneId, deviceId);
-        ObjectNode next = applyDevicePatch(rec.saved, patch);
-        boolean channelsChanged = (patch != null && patch.has("channels"))
-                || (!containsText(rec.saved.path("protocols"), "GB28181") && containsText(next.path("protocols"), "GB28181"));
-        if (channelsChanged) {
-            validateAndCheckChannelGbIdsLocked(rec, next, "/patch/channels");
+        ObjectNode target = StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId);
+        var outcome = applyDeviceConfigureInternal(sceneId, deviceId, patch, apply, target);
+        if (!"SUCCEEDED".equals(outcome.state())) {
+            throw V2Exception.of(409, "APPLY_FAILED", "设备配置应用失败，已回退原有效值", "APPLY", true, "检查设备配置");
         }
-        if ("ON".equals(rec.power) && !"LATER".equals(apply)) {
-            checkIdentityConflictsLocked(rec, next, "/identity");
-        }
-        Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
-        List<String> claimedNow = List.of();
-        if (!"LATER".equals(apply)) {
-            if ("ON".equals(rec.power)) {
-                claimedNow = ensureIdentitiesClaimedLocked(rec, next, "/identity");
-            } else if (channelsChanged) {
-                claimedNow = claimChannelGbIdsLocked(rec, next, "/channels");
-            }
-        }
-        try {
-            rec.saved = next;
-            rec.revision++;
-            if (!"LATER".equals(apply)) {
-                rec.active = next.deepCopy();
-                rec.activeRevision = rec.revision;
-                rec.applyState = "ACTIVE";
-                rec.initRuntimeChannelsFromActive();
-                if (channelsChanged || "ON".equals(rec.power)) {
-                    syncChannelOwnershipAfterCommitLocked(rec);
-                }
-            } else {
-                rec.applyState = "PENDING";
-            }
-            persistDeviceLocked(rec);
-            runtime.bumpInstanceRevision();
-        } catch (RuntimeException ex) {
-            rollbackClaimedIdentitiesLocked(rec, claimedNow, prevUnclaimed, next.path("identity"));
-            throw ex;
-        }
+        runtime.bumpInstanceRevision();
     }
 
     public synchronized void deleteDeviceDirectly(String sceneId, String deviceId) {
@@ -1670,6 +1639,35 @@ public final class DeviceService {
         persistDeviceLocked(nvr);
     }
 
+    private static boolean listenersChanged(DeviceRecord rec, ObjectNode config) {
+        return !rec.active.path("network").equals(config.path("network"))
+                || !rec.active.path("protocols").equals(config.path("protocols"));
+    }
+
+    private void reserveNetwork(DeviceRecord rec, ObjectNode config) {
+        ObjectNode owner = StrictJson.obj().put("kind", "DEVICE").put("id", rec.deviceId).put("sceneId", rec.sceneId);
+        ObjectNode net = (ObjectNode) config.path("network");
+        String mode = net.path("mode").asText("SHARED_IP");
+        boolean shared = "SHARED_LISTENER".equals(mode);
+        String listenerId = shared ? net.path("listenerId").asText() : null;
+        String bindIp = net.path("bindIp").asText("127.0.0.1");
+
+        if (containsText(config.path("protocols"), "GB28181")) {
+            Integer sipPort = net.has("sipPort") ? net.path("sipPort").asInt() : null;
+            ports.reserve(bindIp, sipPort, "UDP", "SIP", shared, listenerId, owner);
+        }
+        if (containsText(config.path("protocols"), "ONVIF")) {
+            Integer httpPort = ResourceRegistry.soapPort(net);
+            ports.reserve(bindIp, httpPort, "TCP", "ONVIF_SOAP", shared, listenerId, owner);
+            if (net.has("discoveryPort")) {
+                ports.reserve(bindIp, net.path("discoveryPort").asInt(), "UDP", "ONVIF_DISCOVERY", false, null, owner);
+            }
+            if (net.has("rtspPort")) {
+                ports.reserve(bindIp, net.path("rtspPort").asInt(), "TCP", "RTSP", false, null, owner);
+            }
+        }
+    }
+
     private void startDeviceLocked(DeviceRecord rec) {
         if ("ON".equals(rec.power)) return;
         Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
@@ -1680,22 +1678,12 @@ public final class DeviceService {
         try {
             rec.generation++;
             rec.startedAtMillis = System.currentTimeMillis();
-            ObjectNode owner = StrictJson.obj().put("kind", "DEVICE").put("id", rec.deviceId).put("sceneId", rec.sceneId);
-            ObjectNode net = (ObjectNode) rec.active.path("network");
-            String mode = net.path("mode").asText("SHARED_IP");
-            boolean shared = "SHARED_LISTENER".equals(mode);
-            String listenerId = shared ? net.path("listenerId").asText() : null;
-            String bindIp = net.path("bindIp").asText("127.0.0.1");
-
+            reserveNetwork(rec, rec.active);
             if (containsText(rec.active.path("protocols"), "GB28181")) {
-                Integer sipPort = net.has("sipPort") ? net.path("sipPort").asInt() : null;
-                ports.reserve(bindIp, sipPort, "UDP", "SIP", shared, listenerId, owner);
                 gateway.startProtocol(rec.deviceId, "GB28181", rec.active.deepCopy(), rec.generation);
                 rec.gbState = "READY";
             }
             if (containsText(rec.active.path("protocols"), "ONVIF")) {
-                Integer httpPort = net.has("onvifPort") ? net.path("onvifPort").asInt() : null;
-                ports.reserve(bindIp, httpPort, "TCP", "ONVIF_SOAP", shared, listenerId, owner);
                 gateway.startProtocol(rec.deviceId, "ONVIF", rec.active.deepCopy(), rec.generation);
                 rec.onvifState = "READY";
             }
@@ -2002,7 +1990,10 @@ public final class DeviceService {
         return chCodes;
     }
 
-    private void checkIdentityConflictsLocked(DeviceRecord rec, ObjectNode config, String fieldPath) {
+    private void checkActiveConflictsLocked(DeviceRecord rec, ObjectNode config, String fieldPath) {
+        if ("ON".equals(rec.power) && listenersChanged(rec, config)) {
+            ports.previewReplacement(rec.deviceId, () -> reserveNetwork(rec, config));
+        }
         List<String> chCodes = collectChannelGbIds(config);
         synchronized (ids) {
             List<IdentityAllocator.ConflictEntry> conflicts = ids.findConflictEntries(config.path("identity"), chCodes, rec.deviceId);

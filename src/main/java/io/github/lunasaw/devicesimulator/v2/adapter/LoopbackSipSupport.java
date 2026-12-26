@@ -527,7 +527,7 @@ final class LoopbackSipSupport {
                     request("TEARDOWN", uri, "");
                     remoteConfirmed = true;
                 }
-            } catch (IOException ignored) {
+            } catch (IOException | RuntimeException ignored) {
                 remoteConfirmed = false;
             } finally {
                 close();

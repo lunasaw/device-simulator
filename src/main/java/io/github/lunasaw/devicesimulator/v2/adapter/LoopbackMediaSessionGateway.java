@@ -308,9 +308,15 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         try {
             rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, useUdp, Math.max(800, Math.min(ctx.observationMs(), 3000)), registry.policy());
             registry.onSocketOpened();
-            rtsp.setupAndPlay();
-        } catch (IOException ex) {
-            return signalFailed("UNREACHABLE", "RTSP SETUP/PLAY 失败: " + ex.getMessage(), true);
+            try {
+                rtsp.setupAndPlay();
+            } catch (IOException | RuntimeException failure) {
+                // No activeSessions entry owns the handle until setup and play both succeed.
+                try { rtsp.teardown(); } finally { registry.onSocketClosed(); }
+                throw failure;
+            }
+        } catch (IOException | RuntimeException ex) {
+            return signalFailed("UNREACHABLE", "RTSP SETUP/PLAY 失败", true);
         }
         long signalMs = elapsedMs(startNs);
 

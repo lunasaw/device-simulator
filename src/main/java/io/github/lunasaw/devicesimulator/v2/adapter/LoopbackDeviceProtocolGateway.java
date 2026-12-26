@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import gov.nist.javax.sip.message.SIPMessage;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.devicesimulator.v2.runtime.ResourceRegistry;
 import io.github.lunasaw.onvif.client.Discovery;
 import io.github.lunasaw.onvif.client.OnvifClient;
 import io.github.lunasaw.onvif.server.DeviceManagement;
@@ -351,17 +353,19 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             registry.policy().validateBindAddress(bindIp, "/network/advertisedIp");
         }
         if (shared && (!"127.0.0.1".equals(bindIp) || !"127.0.0.1".equals(advertisedIp))) {
-            throw io.github.lunasaw.devicesimulator.v2.http.V2Exception.unprocessable(
+            throw V2Exception.unprocessable(
                     "UNSUPPORTED", "共享 ONVIF 监听仅支持回环", "跨机请改用独立 ONVIF 监听");
         }
         String listenerId = shared ? net.path("listenerId").asText("default") : null;
-        Integer explicitPort = net.has("onvifPort") ? net.path("onvifPort").asInt() : null;
+        Integer explicitPort = ResourceRegistry.soapPort(net);
         String epr = activeConfig.path("identity").path("onvifUuid").asText("urn:uuid:" + UUID.randomUUID());
 
         if (existing != null) {
             boolean listenerChanged = !existing.bindIp.equals(bindIp)
                     || !existing.rtsp.advertisedIp().equals(advertisedIp)
                     || (explicitPort != null && explicitPort != existing.httpPort)
+                    || (net.has("discoveryPort") && net.path("discoveryPort").asInt() != existing.server.discoveryPort())
+                    || (net.has("rtspPort") && net.path("rtspPort").asInt() != existing.rtsp.port())
                     || existing.shared != shared
                     || !Objects.equals(existing.listenerId, listenerId)
                     || !existing.epr.equals(epr);
@@ -388,7 +392,8 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         try {
             // The reader routes and listener belong to this generation, including on failed rebind.
             String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, activeConfig.path("network"));
-            LoopbackRtspServer rtsp = new LoopbackRtspServer(registry, bindIp, advertisedIp);
+            LoopbackRtspServer rtsp = new LoopbackRtspServer(registry, bindIp, advertisedIp,
+                    activeConfig.path("network").path("rtspPort").asInt(0));
             try {
                 return new OnvifDeviceRuntime(deviceId, bindIp, httpPort, shared, listenerId, epr, activeConfig, generation, rtsp);
             } catch (IOException | RuntimeException failure) {
@@ -1259,7 +1264,8 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             UUID uuid = parseEprUuid(epr, deviceId);
 
             OnvifServer.Config cfg = new OnvifServer.Config(
-                    bindIp, shared ? 0 : requestedHttpPort, 0, firstMain, firstSub, model, username, password, false);
+                    bindIp, shared ? 0 : requestedHttpPort, activeConfig.at("/network/discoveryPort").asInt(0),
+                    firstMain, firstSub, model, username, password, false);
             OnvifServer.Identity identity = new OnvifServer.Identity(uuid, serial);
             V2OnvifBridge bridgeAdapter = new V2OnvifBridge();
             OnvifServer.Extensions extensions = new OnvifServer.Extensions(

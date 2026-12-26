@@ -55,15 +55,15 @@ public final class LoopbackRtspServer implements AutoCloseable {
     private final String advertisedIp;
 
     public LoopbackRtspServer(LoopbackProtocolRegistry registry) throws IOException {
-        this(registry, "127.0.0.1", "127.0.0.1");
+        this(registry, "127.0.0.1", "127.0.0.1", 0);
     }
 
-    LoopbackRtspServer(LoopbackProtocolRegistry registry, String bindIp, String advertisedIp) throws IOException {
+    LoopbackRtspServer(LoopbackProtocolRegistry registry, String bindIp, String advertisedIp, int requestedPort) throws IOException {
         this.registry = registry;
         registry.policy().validateBindAddress(bindIp, "/network/bindIp");
         if (!registry.policy().isHostAllowed(advertisedIp)) throw new IOException("RTSP address denied");
         this.advertisedIp = advertisedIp;
-        this.listener = new ServerSocket(0, 16, InetAddress.getByName(bindIp));
+        this.listener = new ServerSocket(requestedPort, 16, InetAddress.getByName(bindIp));
         registry.onSocketOpened();
         this.baseUrl = "rtsp://" + advertisedIp + ":" + listener.getLocalPort();
         this.scheduler = new ScheduledThreadPoolExecutor(2, r -> {
