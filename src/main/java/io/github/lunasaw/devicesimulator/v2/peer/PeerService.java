@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
+import io.github.lunasaw.devicesimulator.v2.domain.AuthorityChange;
 import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
@@ -83,6 +84,11 @@ public final class PeerService {
     private ObjectNode defaults;
     private final SceneService scenes;
     private final DeviceService devices;
+    private volatile java.util.function.Consumer<AuthorityChange> authorityObserver = change -> {};
+
+    public void setAuthorityObserver(java.util.function.Consumer<AuthorityChange> listener) {
+        authorityObserver = listener;
+    }
     private final ResourceRegistry ports;
     private final PeerProtocolGateway gateway;
     private final Map<String, Map<String, PeerRecord>> byScene = new LinkedHashMap<>();
@@ -517,6 +523,9 @@ public final class PeerService {
                         b.put("heartbeat", "REGISTERED".equals(b.path("state").asText()) ? "FRESH" : "NONE");
                     }
                     default -> throw V2Exception.invalidInput("无效动作: " + action, "/action");
+                }
+                if (!"REGISTERED".equals(b.path("state").asText())) {
+                    authorityObserver.accept(AuthorityChange.binding(sceneId, peerId, b.path("peerId").asText()));
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
@@ -993,6 +1002,7 @@ public final class PeerService {
         rec.running = null;
         rec.issue = null;
         rec.state = "STOPPED";
+        authorityObserver.accept(AuthorityChange.peer(rec.sceneId, rec.peerId));
     }
 
     private void stopPeerLocked(PeerRecord rec) {

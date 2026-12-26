@@ -46,7 +46,17 @@ public final class PreviewService {
     private final Clock clock;
     private final Map<String, Lease> leases = new ConcurrentHashMap<>();
     private final AtomicLong seq = new AtomicLong();
-    private volatile BiPredicate<String, String> receiverDecodedPredicate = (sceneId, sessionId) -> true;
+    private volatile BiPredicate<String, String> receiverDecodedPredicate = (sceneId, sessionId) -> false;
+    private volatile SourceGuard sourceGuard = (scene, lab, view, input) -> {};
+
+    @FunctionalInterface
+    public interface SourceGuard {
+        void check(String scene, String lab, String view, ObjectNode input);
+    }
+
+    public void setSourceGuard(SourceGuard guard) {
+        this.sourceGuard = guard;
+    }
 
     public PreviewService(SceneService scenes, DeviceService devices, PreviewStreamGateway gateway, Clock clock) {
         this.scenes = scenes;
@@ -78,6 +88,7 @@ public final class PreviewService {
         return ops.submit(requestId, fingerprint, "openPreview", List.of(target), () -> {
             scenes.requireExists(sceneId);
             ObjectNode input = extractPreviewInput(body);
+            sourceGuard.check(sceneId, body.path("labId").asText(null), body.path("viewId").asText(), input);
             if ("LOCAL".equals(input.path("source").asText())) {
                 devices.getChannel(sceneId, input.path("deviceId").asText(), input.path("channelId").asText());
             }
@@ -92,6 +103,12 @@ public final class PreviewService {
                 lease.state = "UNAVAILABLE";
             }
             leases.put(id, lease);
+            try {
+                sourceGuard.check(sceneId, labId, viewId, input);
+            } catch (RuntimeException failure) {
+                leases.remove(id, lease);
+                throw failure;
+            }
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", StrictJson.obj().put("kind", "PREVIEW").put("id", id).put("sceneId", sceneId));
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("previewId", id, "viewId", viewId));
@@ -194,6 +211,7 @@ public final class PreviewService {
             gateway.onLeaseReleased(previewId);
             throw V2Exception.expired("预览租约已过期或已释放，请重新调用 openPreview");
         }
+        sourceGuard.check(sceneId, lease.labId, viewId, lease.sourceInput);
         return lease;
     }
 

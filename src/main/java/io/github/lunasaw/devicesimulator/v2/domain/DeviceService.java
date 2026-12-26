@@ -133,6 +133,18 @@ public final class DeviceService {
     private volatile BiFunction<String, String, String> activePowerLossFaultFinder = (sceneId, deviceId) -> null;
     private volatile Function<String, List<String>> externalSessionsByDevice = deviceId -> List.of();
     private volatile RegistrationObserver registrationObserver;
+    private volatile java.util.function.Consumer<AuthorityChange> authorityObserver = change -> {};
+    private volatile RegistrationGuard registrationGuard = (scene, lab, device, peer) -> {};
+
+    @FunctionalInterface
+    public interface RegistrationGuard {
+        void check(String scene, String lab, String device, String peer);
+    }
+
+    public void setAuthorityHooks(java.util.function.Consumer<AuthorityChange> observer, RegistrationGuard guard) {
+        authorityObserver = observer;
+        registrationGuard = guard;
+    }
 
     public DeviceService(V2FileStore store, InstanceRuntime runtime, PlanEngine plans, SettingsService settings,
                          TemplateService templates, SceneService scenes, GroupService groups,
@@ -826,6 +838,11 @@ public final class DeviceService {
                 change.commit();
                 rec.rememberPorts(nextPorts);
             }
+            previousBindings.forEach((id, before) -> AuthorityChange.compare(rec.sceneId, rec.deviceId, before,
+                    rec.bindingsByPeer.get(id), authorityObserver));
+            if ("READY".equals(previousOnvifState) && !"READY".equals(rec.onvifState)) {
+                authorityObserver.accept(AuthorityChange.protocol(rec.sceneId, "ONVIF", rec.deviceId));
+            }
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", rec.deviceId));
@@ -1007,12 +1024,14 @@ public final class DeviceService {
                 if (!containsText(rec.active.path("protocols"), "GB28181")) {
                     throw V2Exception.unprocessable("ROLE_MISMATCH", "ONVIF 设备不支持国标注册操作", "仅国标设备支持 registration");
                 }
-                findBindingLocked(rec, bindingId);
+                ObjectNode binding = findBindingLocked(rec, bindingId);
+                registrationGuard.check(sceneId, body.path("labId").asText(null), deviceId, binding.path("peerId").asText());
             }
         }, handle -> {
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 ObjectNode b = findBindingLocked(rec, bindingId);
+                registrationGuard.check(sceneId, body.path("labId").asText(null), deviceId, b.path("peerId").asText());
                 String peerId = b.path("peerId").asText();
                 String action = body.path("action").asText();
                 String labId = body.hasNonNull("labId") && !body.path("labId").asText().isBlank()
@@ -1111,6 +1130,9 @@ public final class DeviceService {
                     default -> throw V2Exception.invalidInput("无效 registration 动作: " + action, "/action");
                 }
                 long elapsedMs = Math.max(0L, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
+                if (!"REGISTERED".equals(b.path("state").asText())) {
+                    authorityObserver.accept(AuthorityChange.binding(sceneId, deviceId, peerId));
+                }
                 RegistrationObserver obs = this.registrationObserver;
                 if (obs != null) {
                     obs.onRegistration(sceneId, labId, handle.operationId(), deviceId, peerId, bindingId,
@@ -1777,6 +1799,7 @@ public final class DeviceService {
         } else {
             gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
             rec.onvifState = "STOPPED";
+            authorityObserver.accept(AuthorityChange.protocol(rec.sceneId, "ONVIF", rec.deviceId));
         }
         synchronized (ports) {
             for (Listener listener : listeners(gb, !gb)) {
@@ -1861,6 +1884,7 @@ public final class DeviceService {
         if ("READY".equals(rec.onvifState)) {
             gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
             rec.onvifState = "STOPPED";
+            authorityObserver.accept(AuthorityChange.protocol(rec.sceneId, "ONVIF", rec.deviceId));
         }
         rec.power = "OFF";
         rec.listenerPorts.clear();
@@ -1883,6 +1907,7 @@ public final class DeviceService {
         }
         gateway.stopProtocol(rec.deviceId, "GB28181", rec.generation);
         rec.gbState = "STOPPED";
+        authorityObserver.accept(AuthorityChange.protocol(rec.sceneId, "GB28181", rec.deviceId));
     }
 
     private void syncBindingsWithUppersLocked(DeviceRecord rec) {

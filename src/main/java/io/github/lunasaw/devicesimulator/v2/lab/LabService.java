@@ -83,6 +83,7 @@ public final class LabService {
 
     private final Map<String, LabRecord> labs = new ConcurrentHashMap<>();
     private final Map<String, ObjectNode> queryResults = new ConcurrentHashMap<>();
+    private final ProtocolOwnership ownership = new ProtocolOwnership();
     private final Map<String, ObjectNode> sessions = new ConcurrentHashMap<>();
     private final Map<String, ObjectNode> subscriptions = new ConcurrentHashMap<>();
     private final Map<String, SubscriptionLink> subscriptionLinks = new ConcurrentHashMap<>();
@@ -111,6 +112,7 @@ public final class LabService {
         this.files = files;
         this.mediaGw = mediaGw == null ? MediaSessionGateway.defaultLocalGateway() : mediaGw;
         this.previews.setReceiverDecodedPredicate(this::isSessionDecoded);
+        this.previews.setSourceGuard(this::guardPreview);
     }
 
     public void clearAll() {
@@ -120,15 +122,84 @@ public final class LabService {
         subscriptionLinks.clear();
         labs.clear();
         queryResults.clear();
+        ownership.clear();
         sessions.clear();
         subscriptions.clear();
         notificationsBySub.clear();
         captures.clear();
     }
 
+    public void guardRegistration(String scene, String labId, String device, String peer) {
+        if (labId == null) return;
+        LabRecord lab = requireLab(scene, labId);
+        if (lab.closedAt != null) throw V2Exception.expired("实验室已关闭");
+        if (!"GB28181".equals(lab.pair.path("protocol").asText())
+                || !RelationIndex.matches(lab.pair, "DEVICE", device)
+                || !RelationIndex.matches(lab.pair, "PEER", peer)) {
+            throw V2Exception.targetDenied("注册绑定与指定实验室不匹配");
+        }
+    }
+
+    private void guardPreview(String scene, String labId, String view, ObjectNode input) {
+        LabRecord lab = labId == null ? null : requireLab(scene, labId);
+        if (lab != null && !lab.viewId.equals(view)) throw V2Exception.targetDenied("预览与实验室的视图不匹配");
+        if (lab != null && lab.closedAt != null) throw V2Exception.expired("实验室已关闭");
+        if ("LOCAL".equals(input.path("source").asText())) {
+            if (lab != null && (!RelationIndex.matches(lab.pair, "DEVICE", input.path("deviceId").asText())
+                    || !input.path("channelId").equals(lab.pair.path("channelId")))) {
+                throw V2Exception.targetDenied("本地预览与已选设备通道不匹配");
+            }
+            return;
+        }
+        String id = input.path("sessionId").asText();
+        ObjectNode session = getSession(scene, id);
+        String owner = session.path("labId").asText(null);
+        if (owner != null) {
+            LabRecord original = requireLab(scene, owner);
+            if (!original.viewId.equals(view) || (labId != null && !owner.equals(labId))) {
+                throw V2Exception.targetDenied("该会话属于其他实验室或视图");
+            }
+            if (original.closedAt != null) throw V2Exception.expired("原实验室已关闭");
+        } else if (lab != null && !lab.sessionIds.contains(id)) {
+            throw V2Exception.targetDenied("该会话未关联到指定实验室");
+        }
+        ownership.check(id);
+        if (Set.of("STOPPING", "RELEASED").contains(session.path("state").asText())) {
+            throw V2Exception.expired("媒体会话已停止");
+        }
+    }
+
+    public void revoke(AuthorityChange change, OperationEngine operations) {
+        ownership.revoke(change, operations, this::retire);
+    }
+
+    private void retire(String id) {
+        ObjectNode session = sessions.get(id);
+        if (session != null) {
+            release(session.path("sceneId").asText(), id, session);
+            return;
+        }
+        SubscriptionLink link = subscriptionLinks.remove(id);
+        ObjectNode sub = subscriptions.get(id);
+        if (link != null) {
+            boolean cancelled;
+            try {
+                cancelled = cancelLink(link);
+            } catch (RuntimeException unavailable) {
+                cancelled = false;
+            }
+            if (sub != null) {
+                sub.put("state", cancelled ? "CANCELLED" : "EXPIRED");
+                if (!cancelled) sub.set("issue", V2Exception.expired("授权已失效，无法确认远端退订").toIssueNode());
+            }
+            ownership.end(id);
+        }
+    }
+
     private boolean isSessionDecoded(String sceneId, String sessionId) {
         ObjectNode s = sessions.get(sessionId);
-        if (s == null || !sceneId.equals(s.path("sceneId").asText())) return false;
+        if (s == null || !sceneId.equals(s.path("sceneId").asText())
+                || !Set.of("ACTIVE", "PAUSED").contains(s.path("state").asText())) return false;
         for (JsonNode st : s.path("stages")) {
             if ("DECODE".equals(st.path("phase").asText()) && "SUCCEEDED".equals(st.path("state").asText())) return true;
         }
@@ -447,8 +518,22 @@ public final class LabService {
             boolean receiverObservable = "BROADCAST".equals(mediaType)
                     ? route.pair().managed().local() : route.pair().controller().local();
 
-            MediaSessionGateway.Observation obs = mediaGw.startSession(new MediaSessionGateway.SessionContext(
-                    sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs, receiverObservable));
+            ownership.begin(sessionId, ProtocolOwnership.Scope.of(route.pair(), route.channel()));
+            MediaSessionGateway.Observation obs;
+            try {
+                var current = authorize(sceneId, labId, "play", body);
+                if (current.pair().controller().generation() != route.pair().controller().generation()
+                        || current.pair().managed().generation() != route.pair().managed().generation()
+                        || !Objects.equals(current.sharedCode(), route.sharedCode())) {
+                    throw V2Exception.expired("媒体请求对应的端点或通道已变更");
+                }
+                ownership.check(sessionId);
+                obs = mediaGw.startSession(new MediaSessionGateway.SessionContext(
+                        sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs, receiverObservable));
+            } catch (RuntimeException failed) {
+                ownership.end(sessionId);
+                throw failed;
+            }
 
             ObjectNode sTarget = route.channelTarget();
             ObjectNode sess = StrictJson.obj()
@@ -504,6 +589,12 @@ public final class LabService {
             synchronized (this) {
                 sessions.put(sessionId, sess);
                 l.sessionIds.add(sessionId);
+            }
+            try {
+                ownership.check(sessionId);
+            } catch (V2Exception revoked) {
+                release(sceneId, sessionId, sess);
+                throw revoked;
             }
 
             ObjectNode actor = peerSideTarget(l.pair);
@@ -670,6 +761,7 @@ public final class LabService {
         String action = command.path("action").asText();
         boolean local = "LOCAL".equals(session.path("source").asText());
         if (!local) {
+            ownership.check(session.path("sessionId").asText());
             var route = authorize(sceneId, session.path("labId").asText(), "playbackControl", command);
             if (!route.channelTarget().equals(session.path("target"))
                     || route.pair().sessionGeneration() != session.path("generation").asLong()
@@ -744,7 +836,10 @@ public final class LabService {
                     && Set.of("RESTORED", "NOT_NEEDED").contains(cleanup.path("restored").asText())
                     && !"PENDING".equals(cleanup.path("remote").asText()) && cleanup.path("remaining").isEmpty();
             session.set("cleanup", cleanup.deepCopy());
-            if (done) session.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+            if (done) {
+                session.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+                ownership.end(sessionId);
+            }
             return new Release(done, true, cleanup);
         }
     }
@@ -845,9 +940,23 @@ public final class LabService {
             String peer = pair.controller().id();
             int lease = body.path("leaseSeconds").asInt(body.path("expiresSeconds").asInt(300));
             String type = body.path("type").asText();
-            var response = pair.gb() ? peers.peerGateway().subscribeGb(sceneId, peer, device, type, lease)
-                    : peers.peerGateway().subscribeOnvifEvents(sceneId, peer, device, lease);
-            if (response == null || !response.ok()) return subscriptionFailure(target, labId, response);
+            String subId = "SUB" + subSeq.incrementAndGet();
+            ownership.begin(subId, ProtocolOwnership.Scope.of(pair, pair.channel()));
+            PeerProtocolGateway.SubscriptionHandle response;
+            try {
+                validateSubscription(new SubscriptionLink(peer, device, "", sceneId, labId, pair.gb(),
+                        pair.controller().generation(), pair.managed().generation()));
+                ownership.check(subId);
+                response = pair.gb() ? peers.peerGateway().subscribeGb(sceneId, peer, device, type, lease)
+                        : peers.peerGateway().subscribeOnvifEvents(sceneId, peer, device, lease);
+            } catch (RuntimeException failed) {
+                ownership.end(subId);
+                throw failed;
+            }
+            if (response == null || !response.ok()) {
+                ownership.end(subId);
+                return subscriptionFailure(target, labId, response);
+            }
             var link = new SubscriptionLink(peer, device, response.subscriptionRef(), sceneId, labId, pair.gb(),
                     pair.controller().generation(), pair.managed().generation());
             String expiresAt;
@@ -856,10 +965,10 @@ public final class LabService {
                 if (!Instant.parse(expiresAt).isAfter(Instant.now())) throw V2Exception.expired("订阅已过期");
                 validateSubscription(link);
             } catch (RuntimeException failure) {
+                ownership.end(subId);
                 cancelLink(link);
                 throw failure;
             }
-            String subId = "SUB" + subSeq.incrementAndGet();
             ObjectNode sub = StrictJson.obj().put("subscriptionId", subId).put("labId", labId)
                     .put("type", type).put("expiresAt", expiresAt).put("state", "ACTIVE");
             sub.set("target", pair.managed().target().deepCopy());
@@ -868,6 +977,12 @@ public final class LabService {
                 subscriptions.put(subId, sub);
                 notificationsBySub.put(subId, new ArrayList<>());
                 lab.subscriptionIds.add(subId);
+            }
+            try {
+                ownership.check(subId);
+            } catch (V2Exception revoked) {
+                retire(subId);
+                throw revoked;
             }
             String event = timeline.append(sceneId, pair.controller().target(), pair.managed().target(), "CONFIRMED",
                     link.protocol(), (pair.gb() ? "SUBSCRIBE" : "CreatePullPointSubscription") + " (" + subId + ")",
@@ -943,6 +1058,7 @@ public final class LabService {
             } else {
                 if (!cancelLink(link)) return subscriptionFailure(target, lab.labId, null);
                 subscriptionLinks.remove(subId, link);
+                ownership.end(subId);
                 sub.put("state", "CANCELLED");
             }
             timeline.append(sceneId, peerSideTarget(lab.pair), deviceSideTarget(lab.pair), "CONFIRMED", link.protocol(),

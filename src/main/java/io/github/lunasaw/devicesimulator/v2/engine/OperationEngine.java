@@ -74,6 +74,25 @@ public final class OperationEngine implements AutoCloseable {
     private final Map<String, LedgerEntry> byRequest = new ConcurrentHashMap<>();
     private final Map<String, LedgerEntry> byOpId = new ConcurrentHashMap<>();
     private final Object ledgerLock = new Object();
+    private final ThreadLocal<List<Runnable>> completion = new ThreadLocal<>();
+
+    /** Run cleanup outside service monitors and before a worker publishes its terminal receipt. */
+    public void afterWork(Runnable cleanup) {
+        List<Runnable> pending = completion.get();
+        if (pending != null) pending.add(cleanup);
+        else if (!workers.isShutdown()) workers.execute(cleanup);
+    }
+
+    private Outcome runWithCleanup(OpHandle handle, Function<OpHandle, Outcome> work) {
+        var pending = new ArrayList<Runnable>();
+        completion.set(pending);
+        try {
+            return work.apply(handle);
+        } finally {
+            completion.remove();
+            for (var cleanup : pending) cleanup.run();
+        }
+    }
     private final ExecutorService workers = Executors.newFixedThreadPool(8, r -> {
         Thread t = new Thread(r, "ds2-op-worker");
         t.setDaemon(true);
@@ -177,7 +196,7 @@ public final class OperationEngine implements AutoCloseable {
             entry.operation.put("state", "RUNNING");
         }
         try {
-            Outcome out = work.apply(new OpHandle(entry.operationId, this));
+            Outcome out = runWithCleanup(new OpHandle(entry.operationId, this), work);
             synchronized (ledgerLock) {
                 ObjectNode op = entry.operation.deepCopy();
                 op.put("state", out.state());
