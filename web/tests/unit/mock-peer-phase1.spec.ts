@@ -319,7 +319,7 @@ describe('per-binding registration and Case readback', () => {
   });
 
   it.each([['REJECT_BUSY', '486'], ['REJECT_AUTH', '403'], ['ALLOWLIST', '403']])('keeps %s visible in the upper Case list and offline', async (policy, status) => {
-    const config = policy === 'ALLOWLIST' ? { ...local, registrationPolicy: policy, allowlistRef: 'office' } :
+    const config = policy === 'ALLOWLIST' ? { ...local, registrationPolicy: policy, allowlistRef: 'office', credentialRef: 'owner' } :
       { ...local, responsePolicy: policy };
     await planned('configurePeer', { config, apply: 'NOW' }, path(upper), 1);
     const op = await write('registration', { action: 'REGISTER' }, { deviceId, bindingId: 'bind-dev-ptz-002-1' });
@@ -577,7 +577,7 @@ describe('readback after authorization changes', () => {
   });
 
   it('resolves a permitted office identity and applies the user-provided device id', async () => {
-    const id = await create({ ...local, registrationPolicy: 'ALLOWLIST', allowlistRef: 'office' });
+    const id = await create({ ...local, registrationPolicy: 'ALLOWLIST', allowlistRef: 'office', credentialRef: 'owner' });
     await write('peerPower', { action: 'START' }, path(id));
     const gbId = '34020000001320000007';
     const created = await planned('createDevice', { templateId: 'ptz', overrides: { identity: { gbId }, uppers: [{ peerId: id }] } }, {});
@@ -730,5 +730,70 @@ describe('registration Case transitions', () => {
     await expect(write('quickPair', { target: { ...target, id }, role: 'GB_UPPER', protocol: 'GB28181', viewId: 'v' }))
       .rejects.toMatchObject({ code: 'AMBIGUOUS' });
     expect((await read('labs')).items).toHaveLength(0);
+  });
+});
+
+it('projects the local lease on the relation row and never onto the openLab pair', async () => {
+  const rows = () => read('relations', {}, { peerId: upper, deviceId });
+  const bindingId = 'bind-dev-ptz-002-1';
+  const registration = (await read('registrations', path(upper), { bindingId })).items[0];
+  expect(registration.leaseId).toBeTruthy();
+  expect((await rows()).items).toMatchObject([{ eligible: true, bindingId, origin: 'LOCAL_DEVICE', resolvedRole: 'GB_DEVICE',
+    runId: registration.runId, upperGeneration: registration.upperGeneration, leaseId: registration.leaseId }]);
+  expect((await rows()).items[0].pair).toEqual(gb);
+  await write('registration', { action: 'UNREGISTER' }, { deviceId, bindingId });
+  const offline = (await rows()).items[0];
+  expect(offline).toMatchObject({ state: 'OFFLINE', eligible: false });
+  expect(offline.leaseId).toBeUndefined();
+});
+
+describe('peer version and Digest validation parity', () => {
+  it.each([
+    [{ version: '2011' }, 'UNSUPPORTED'],
+    [{ role: 'GB_LOWER', uppers: [{ peerId: upper, version: '2011' }] }, 'UNSUPPORTED'],
+    [{ network: { mode: 'SHARED_LISTENER', listenerId: 'u1' } }, 'UNSUPPORTED'],
+    [{ realm: '3402000000' }, 'MISSING_REFERENCE'],
+    [{ role: 'GB_LOWER', realm: '3402000000' }, 'MISSING_REFERENCE'],
+    [{ authMode: 'DIGEST' }, 'MISSING_REFERENCE'],
+    [{ registrationPolicy: 'OPEN' }, 'MISSING_REFERENCE'],
+    [{ registrationPolicy: 'ALLOWLIST', allowlistRef: 'office' }, 'MISSING_REFERENCE'],
+  ] as const)('rejects %j before accepting a write', async (config, code) => {
+    const before = await read('peers');
+    await expect(write('createPeer', { ...local, ...config })).rejects.toMatchObject({ status: 422, code });
+    expect((await read('peers')).items).toEqual(before.items);
+    expect((await read('operations')).items).toEqual([]);
+  });
+
+  it.each([
+    { registrationPolicy: 'ALLOWLIST', allowlistRef: 'office' },
+    { authMode: 'DIGEST' }, { realm: 'another' },
+  ])('rejects an explicit policy without a credential at preview, preserving the original upper %j', async config => {
+    const pathParams = path(upper);
+    const before = await read('peer', pathParams);
+    await expect(client.preview('configurePeer', { pathParams, revision: 1, body: {
+      apply: 'NOW', config: { ...local, ...config },
+    } })).rejects.toMatchObject({ status: 422, code: 'MISSING_REFERENCE' });
+    expect(await read('peer', pathParams)).toEqual(before);
+  });
+
+  it('accepts a projected legacy peer when only its name changed and does not downgrade an alias to defaults', async () => {
+    const ids = path(await create(local));
+    const { passwordConfigured, credentialReady, ...config } = (await read('peer', ids)).saved;
+    expect({ passwordConfigured, credentialReady }).toEqual({ passwordConfigured: false, credentialReady: true });
+    await planned('configurePeer', { apply: 'NOW', config: { ...config, name: '保留旧回环配置' } }, ids, 1);
+    expect((await read('peer', ids)).active).toMatchObject({ name: '保留旧回环配置', authMode: 'DIGEST' });
+    const protectedIds = path(await create({ ...local, credentialRef: 'owner' }));
+    await expect(client.preview('configurePeer', { pathParams: protectedIds, revision: 1, body: {
+      apply: 'NOW', config: local,
+    } })).rejects.toMatchObject({ code: 'MISSING_REFERENCE' });
+  });
+
+  it('does not treat a cleared lower password as a legacy credential', async () => {
+    const lower = { ...local, role: 'GB_LOWER' };
+    const ids = path(await create({ ...lower, password: 'fixture-only' }));
+    await expect(client.preview('configurePeer', { pathParams: ids, revision: 1, body: {
+      apply: 'LATER', config: { ...lower, clearPassword: true },
+    } })).rejects.toMatchObject({ code: 'MISSING_REFERENCE' });
+    expect((await read('peer', ids)).saved).toMatchObject({ passwordConfigured: true, credentialReady: true });
   });
 });

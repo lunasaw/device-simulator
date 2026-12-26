@@ -94,7 +94,8 @@ export async function execute(action: DS2OperationId, options: DS2InvokeOptions)
   try {
     return await ds2Client.executeAndWait(action, { ...options, idempotencyKey });
   } catch (error) {
-    if (error instanceof DS2ApiError && error.status < 500 && error.code !== 'IDEMPOTENCY_CONFLICT') throw error;
+    // A 409 for a reused key refers to another payload. Its receipt cannot confirm this write.
+    if (error instanceof DS2ApiError && error.status < 500) throw error;
     // A missing response is not a failed write. Only recover by the same request key.
     try {
       const op = await ds2Api.byRequest<DS2Operation>({ pathParams: { requestId: idempotencyKey } });

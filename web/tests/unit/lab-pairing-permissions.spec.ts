@@ -11,6 +11,7 @@ import { useInstanceStore } from '@/stores/instance';
 import { useLabStore } from '@/stores/lab';
 import { useSceneStore } from '@/stores/scene';
 import ProtocolLabView from '@/views/lab/ProtocolLabView.vue';
+import { entryForRelation } from '@/views/peers/peerEntry';
 
 const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../docs/contracts/product-v1/openapi.json'), 'utf8'));
 const sample = contract.paths['/sim/v2/scenes/{sceneId}/devices/{deviceId}'].get.responses[200]
@@ -55,6 +56,8 @@ type Options = {
   viewId?: string;
   profiles?: string[];
   preview?: Promise<void>;
+  relationRows?: unknown[];
+  registrationPage?: (cursor: string | null) => { items: unknown[]; nextCursor?: string };
 };
 
 afterEach(() => {
@@ -100,9 +103,12 @@ async function render(query: string, options: Options = {}) {
     reads.push(request);
     const id = request.pathname.split('/').pop();
     const filter = request.searchParams.get('action');
+    if (action === 'registrations' && options.registrationPage) {
+      return { status: 200, headers: {}, json: { ...options.registrationPage(request.searchParams.get('cursor')), total: 2, asOf } };
+    }
     const items: Record<string, unknown[]> = {
       devices: [d.status], peers: peers.map(p => p.status), labs, groups: [], captures: [], sessions: [],
-      relations: [{ relationId: 'R1', eligible: true, state: 'READY', source: 'LOCAL', pair: { ...gb(), channelId: 'C1' } }],
+      relations: options.relationRows ?? [{ relationId: 'R1', eligible: true, state: 'READY', source: 'LOCAL', pair: { ...gb(), channelId: 'C1' } }],
       capabilities: options.noCapabilities ? [] : capabilities.filter(c => !filter || filter === c.action),
     };
     const details: Record<string, unknown> = {
@@ -334,4 +340,136 @@ it('does not submit a pending fault plan after leaving its authorized lab', asyn
   resume();
   await flushPromises();
   expect(writes.map(w => w.action)).toEqual(['injectFault']);
+});
+
+// The local binding returned by device detail can lack wire metadata. The
+// registration and relation rows, not the pair itself, identify the lease.
+const expiresAt = '2099-01-01T00:00:00Z';
+const lease = { leaseId: 'L7', runId: 'run1', upperGeneration: 3,
+  origin: 'LOCAL_DEVICE', resolvedRole: 'GB_DEVICE' } as const;
+const leasedRelation = { ...lease, bindingId: 'B1', relationId: 'R7', source: 'LOCAL', eligible: true, state: 'READY', pair: gb() };
+const registration = {
+  ...lease, target: device, upperPeerId: 'P1', deviceGbId: '34020000001320000007', expiresAt,
+  state: { ...sample.status.bindings[0], upperGeneration: 3, leaseId: 'L7', expiresAt },
+  authenticated: true, channelCount: 1,
+};
+const prepareRegistration: Options['prepare'] = ({ d, upper }) => {
+  upper.status.generation = 3;
+  Object.assign(d.status.bindings[0], { expiresAt });
+};
+const drawerLink = 'protocol=GB28181&deviceId=D7&controllerPeerId=P1&bindingId=B1&leaseId=L7&generation=1&runId=run1&upperGeneration=3&managedRole=GB_DEVICE';
+
+it.each([drawerLink, 'relationId=R7'])('selects the exact local registration across HTTP pages for %s', async query => {
+  const { writes, reads } = await render(query, {
+    prepare: prepareRegistration, relationRows: [leasedRelation],
+    registrationPage: cursor => cursor === 'next' ? { items: [registration] } :
+      { items: [{ ...registration, target: peer('Sub'), origin: 'LOCAL_LOWER', resolvedRole: 'GB_LOWER',
+        leaseId: 'other', state: { ...registration.state, bindingId: 'B2', leaseId: 'other' } }], nextCursor: 'next' },
+  });
+  expect(reads.filter(url => url.pathname.endsWith('/peers/P1/registrations')).map(url => url.searchParams.get('cursor'))).toEqual([null, 'next']);
+  expect(writes).toEqual([{ action: 'openLab', body: { viewId: 'V1', pair: gb() } }]);
+});
+
+it('pins the selected graph registration even if the same relation id gets a new lease', async () => {
+  const query = entryForRelation(leasedRelation);
+  expect(query).toMatchObject({ sceneId: 'S1', relationId: 'R7', bindingId: 'B1', leaseId: 'L7', runId: 'run1' });
+  const next = { ...leasedRelation, leaseId: 'L8' };
+  const { writes } = await render('relationId=R7&' + drawerLink, {
+    prepare: prepareRegistration, relationRows: [next],
+    registrationPage: () => ({ items: [{ ...registration, leaseId: 'L8', state: { ...registration.state, leaseId: 'L8' } }] }),
+  });
+  expect(writes).toEqual([]);
+});
+
+it.each([
+  ['missing row', []], ['ambiguous rows', [registration, registration]],
+  ['external', [{ ...registration, origin: 'EXTERNAL_PEER' }]],
+  ['dynamic', [{ ...registration, origin: 'DYNAMIC_EXTERNAL' }]],
+  ['wrong role', [{ ...registration, resolvedRole: 'GB_LOWER' }]],
+  ['wrong scene', [{ ...registration, target: { ...device, sceneId: 'S2' } }]],
+  ['wrong target', [{ ...registration, target: { ...device, id: 'D8' } }]],
+  ['wrong target binding', [{ ...registration, target: { ...device, bindingId: 'B2' } }]],
+  ['wrong target generation', [{ ...registration, target: { ...device, generation: 2 } }]],
+  ['wrong controller', [{ ...registration, upperPeerId: 'Other' }]],
+  ['wrong binding owner', [{ ...registration, state: { ...registration.state, peerId: 'Other' } }]],
+  ['wrong binding', [{ ...registration, state: { ...registration.state, bindingId: 'B2' } }]],
+  ['wrong GB identity', [{ ...registration, deviceGbId: '34020000001320000008' }]],
+  ['previous run', [{ ...registration, runId: 'run0' }]],
+  ['previous upper generation', [{ ...registration, upperGeneration: 2 }]],
+  ['previous managed generation', [{ ...registration, state: { ...registration.state, generation: 2 } }]],
+  ['new lease', [{ ...registration, leaseId: 'L8' }]],
+  ['inconsistent lease', [{ ...registration, state: { ...registration.state, leaseId: 'old' } }]],
+  ['expired lease', [{ ...registration, expiresAt: '2000-01-01T00:00:00Z' }]],
+  ['expired binding', [{ ...registration, state: { ...registration.state, state: 'EXPIRED' } }]],
+] satisfies [string, unknown[]][])('rejects a registered-device link with %s before opening a lab', async (_, items) => {
+  const { writes, reads } = await render(drawerLink, { prepare: prepareRegistration, registrationPage: () => ({ items }) });
+  expect(reads.some(url => url.pathname.endsWith('/peers/P1/registrations'))).toBe(true);
+  expect(writes).toEqual([]);
+  expect(useLabStore().activeTab).toBeNull();
+});
+
+it.each([
+  ['multiple bound local controllers', 'deviceId=D7', true],
+  ['an already-bound device opened in modal with another local controller', 'openModal=1&deviceId=D7', false],
+])('requires explicit selection instead of quickPair for %s over pure HTTP mock', async (_, query, bindBoth) => {
+  const { writes } = await render(query, {
+    prepare: ({ d, peers }) => {
+      peers.push(endpoint('P2', 'GB_UPPER'));
+      if (bindBoth) {
+        d.active.uppers.push({ peerId: 'P2' });
+        d.status.bindings.push(Object.assign({ ...d.status.bindings[0] }, { bindingId: 'B2', peerId: 'P2' }));
+      }
+    },
+    relationRows: [
+      { relationId: 'R1', eligible: true, state: 'READY', source: 'LOCAL', pair: gb(device, 'P1') },
+      ...(bindBoth ? [{ relationId: 'R2', eligible: true, state: 'READY', source: 'LOCAL', pair: gb(device, 'P2') }] : []),
+    ],
+  });
+  expect(writes).toEqual([]);
+  expect(document.querySelector('.ant-modal input[type=checkbox]')).toBeNull();
+  const submit = document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!;
+  expect(submit.disabled).toBe(true);
+  const selectors = document.querySelectorAll<HTMLElement>('.ant-modal .ant-select-selector');
+  expect(selectors[0].textContent).toContain('南门球机');
+  selectors[1].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  await flushPromises();
+  const options = Array.from(document.querySelectorAll<HTMLElement>('.ant-select-item-option'));
+  expect(options.map(el => el.textContent)).toEqual(expect.arrayContaining([
+    expect.stringContaining('端-P1'),
+    expect.stringContaining('端-P2'),
+  ]));
+  options.find(el => el.textContent?.includes('端-P2'))!.click();
+  await flushPromises();
+  expect(submit.disabled).toBe(false);
+  submit.click();
+  await flushPromises();
+  expect(writes).toEqual([{ action: 'openLab', body: { viewId: 'V1', pair: gb(device, 'P2') } }]);
+});
+
+it('requires explicit managed-side selection when a local controller has multiple eligible local targets', async () => {
+  const { writes } = await render('controllerPeerId=P1', {
+    relationRows: [
+      { relationId: 'R1', eligible: true, state: 'READY', source: 'LOCAL', pair: gb(device, 'P1') },
+      { relationId: 'R2', eligible: true, state: 'READY', source: 'LOCAL', pair: gb(peer('Sub'), 'P1') },
+    ],
+  });
+  expect(writes).toEqual([]);
+  expect(document.querySelector('.ant-modal input[type=checkbox]')).toBeNull();
+  const submit = document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!;
+  expect(submit.disabled).toBe(true);
+  const selectors = document.querySelectorAll<HTMLElement>('.ant-modal .ant-select-selector');
+  expect(selectors[1].textContent).toContain('端-P1');
+  selectors[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  await flushPromises();
+  const options = Array.from(document.querySelectorAll<HTMLElement>('.ant-select-item-option'));
+  expect(options.map(el => el.textContent)).toEqual(expect.arrayContaining([
+    expect.stringContaining('南门球机'),
+    expect.stringContaining('端-Sub'),
+  ]));
+  options.find(el => el.textContent?.includes('端-Sub'))!.click();
+  await flushPromises();
+  expect(submit.disabled).toBe(false);
+  submit.click();
+  await flushPromises();
+  expect(writes).toEqual([{ action: 'openLab', body: { viewId: 'V1', pair: gb(peer('Sub'), 'P1') } }]);
 });

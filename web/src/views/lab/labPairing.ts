@@ -1,5 +1,5 @@
 import type { LocationQuery } from 'vue-router';
-import type { DS2Device, DS2Lab, DS2Peer, DS2Relation, DS2Target, DS2UpperBindingConfig } from '@/api/types';
+import type { DS2Binding, DS2Device, DS2Lab, DS2Peer, DS2Registration, DS2Relation, DS2Target, DS2UpperBindingConfig } from '@/api/types';
 import {
   buildLabPair, channelOf, channelsOf, deviceIdOf, deviceNameOf, isExternalPeer, pairSides,
   peerIdOf, peerNameOf, peerRoleForProtocol, peerRoleOf, protocolForPeer, type LabProtocol,
@@ -14,6 +14,7 @@ export type LabSelection = {
   managed?: Managed;
   controller?: DS2Peer;
   channelId?: string;
+  registration?: { bindingId: string; leaseId: string; runId?: string; generation?: string; upperGeneration?: string };
 };
 
 export function managedKey(target?: DS2Target | Managed) {
@@ -75,7 +76,6 @@ export function legalSides({ managed, controller, protocol }: LabSelection) {
 }
 
 type Grant = { channelId: string };
-type Binding = { bindingId: string; generation: number; peerId: string; state: string; sharedChannels: Grant[]; upperGeneration?: number };
 function upperConfig(target: Managed, id: string) {
   const list = (target.device || target.peer).active.uppers as DS2UpperBindingConfig[] | undefined;
   const matches = list?.filter(b => b.peerId === id);
@@ -87,7 +87,7 @@ export function bindingOf(managed: Managed, controller: DS2Peer) {
   const upper = upperConfig(managed, id);
   if (!upper) return;
   const status = (managed.device || managed.peer).status;
-  const bindings = (status.bindings ?? status.uppers) as Binding[] | undefined;
+  const bindings = (status.bindings ?? status.uppers) as DS2Binding[] | undefined;
   const matches = bindings?.filter(b => b.peerId === id);
   if (matches?.length !== 1 || !matches[0].bindingId) return;
   const binding = matches[0];
@@ -130,6 +130,70 @@ export function resolvePair(dir: Directory, pair: DS2Lab['pair']) {
   return { managed, controller, protocol: protocol as LabProtocol, channelId, profileToken };
 }
 
+// A local registration link identifies the observation that was selected.
+// The lease is checked against a fresh upper read, never sent as an external Pair lease.
+const registrationKeys = ['bindingId', 'leaseId', 'generation', 'upperGeneration', 'runId', 'managedRole'];
+export function isRegistrationLink(query: LocationQuery) {
+  return registrationKeys.some(key => key in query);
+}
+
+function registeredSelection(choice: LabSelection, query: LocationQuery, relation?: DS2Relation): LabSelection | undefined {
+  const { managed, controller } = choice;
+  if (!managed || !controller || choice.protocol !== 'GB28181' || query.openModal || query.labId ||
+      isExternalPeer(controller) || isExternalPeer(managed.peer)) return;
+  const role = managed.device ? 'GB_DEVICE' : 'GB_LOWER';
+  if ((query.role && query.role !== 'GB_UPPER') || (query.managedRole && query.managedRole !== role)) return;
+  if (relation) {
+    if (relation.source !== 'LOCAL' || relation.state !== 'READY' ||
+        relation.origin !== (managed.device ? 'LOCAL_DEVICE' : 'LOCAL_LOWER') ||
+        (relation.resolvedRole && relation.resolvedRole !== role)) return;
+    for (const key of ['bindingId', 'leaseId', 'runId', 'upperGeneration'] as const) {
+      if (key in query && query[key] !== String(relation[key])) return;
+    }
+  }
+  const bindingId = relation ? relation.bindingId : query.bindingId;
+  const leaseId = relation ? relation.leaseId : query.leaseId;
+  if (typeof bindingId !== 'string' || !bindingId || typeof leaseId !== 'string' || !leaseId) return;
+  const { runId, generation, upperGeneration } = query as Record<string, string>;
+  return { ...choice, registration: { bindingId, leaseId, generation, runId: relation?.runId ?? runId,
+    upperGeneration: relation?.upperGeneration?.toString() ?? upperGeneration } };
+}
+
+export function currentRegistration(scene: string, selection: LabSelection, rows: DS2Registration[], runId?: string) {
+  const { managed, controller, registration: link } = selection;
+  if (!managed || !controller || !link || controller.status.state !== 'READY') return false;
+  const owner = managed.device || managed.peer;
+  if ((managed.device ? owner.status.gb : owner.status.state) !== 'READY') return false;
+  const binding = bindingOf(managed, controller);
+  if (!binding || binding.bindingId !== link.bindingId || binding.state !== 'REGISTERED' ||
+      binding.generation !== owner.status.generation || !(binding.generation > 0)) return false;
+
+  const matches = rows.filter(r => r.state?.bindingId === link.bindingId);
+  if (matches.length !== 1) return false;
+  const row = matches[0];
+  const { state, target } = row;
+  const upperId = peerIdOf(controller);
+  const upperGeneration = row.upperGeneration ?? state.upperGeneration;
+  const gbId = upperConfig(managed, upperId)?.gbId ?? (managed.device ? managed.device.active.identity?.gbId : owner.active.gbId);
+  if (target?.sceneId !== scene || target.kind !== managed.kind || target.id !== managed.id ||
+      (target.bindingId != null && target.bindingId !== link.bindingId) ||
+      (target.generation != null && target.generation !== binding.generation) ||
+      row.origin !== (managed.device ? 'LOCAL_DEVICE' : 'LOCAL_LOWER') ||
+      row.resolvedRole !== (managed.device ? 'GB_DEVICE' : 'GB_LOWER') ||
+      row.upperPeerId !== upperId || state.peerId !== upperId || state.state !== 'REGISTERED' ||
+      state.generation !== binding.generation || state.gbId !== binding.gbId || row.deviceGbId !== binding.gbId ||
+      (gbId !== undefined && gbId !== binding.gbId)) return false;
+  if (!upperGeneration || upperGeneration !== controller.status.generation ||
+      (state.upperGeneration != null && state.upperGeneration !== upperGeneration) ||
+      (link.upperGeneration && link.upperGeneration !== String(upperGeneration)) ||
+      (link.generation && link.generation !== String(binding.generation)) ||
+      (link.runId && row.runId !== link.runId) || (runId && row.runId !== runId)) return false;
+  if ((row.leaseId ?? state.leaseId) !== link.leaseId ||
+      (state.leaseId != null && state.leaseId !== link.leaseId) ||
+      (binding.leaseId != null && binding.leaseId !== link.leaseId)) return false;
+  return [row.expiresAt, state.expiresAt, binding.expiresAt].every(time => time === undefined || Date.parse(time) > Date.now());
+}
+
 export function observation(scene: string, selection: LabSelection) {
   const { protocol, managed, controller, channelId } = selection;
   if (!managed || !controller || !legalSides(selection)) return;
@@ -170,7 +234,7 @@ function associations(dir: Directory, choice: LabSelection, relations: DS2Relati
 
 export function matchesLabLink(dir: Directory, query: LocationQuery, lab: DS2Lab) {
   const selected = resolvePair(dir, lab.pair);
-  if (!selected || lab.leaseId) return false;
+  if (!selected || lab.leaseId || isRegistrationLink(query)) return false;
   const { managed, controller, protocol, channelId, profileToken } = selected;
   const expected: Record<string, unknown> = {
     sceneId: dir.scene, protocol, channelId, profileToken, relationId: lab.relationId,
@@ -181,10 +245,10 @@ export function matchesLabLink(dir: Directory, query: LocationQuery, lab: DS2Lab
   return Object.keys(expected).every(k => !(k in query) || query[k] === expected[k]);
 }
 
-export function labEntry(dir: Directory, query: LocationQuery, relations: DS2Relation[]) {
-  const keys = ['sceneId', 'labId', 'relationId', 'deviceId', 'peerId', 'controllerPeerId', 'managedPeerId', 'channelId', 'protocol'];
+export function labEntry(dir: Directory, query: LocationQuery, relations: DS2Relation[]): LabSelection | undefined {
+  const keys = ['sceneId', 'labId', 'relationId', 'deviceId', 'peerId', 'controllerPeerId', 'managedPeerId', 'channelId', 'protocol', ...registrationKeys];
   if (keys.some(k => k in query && (typeof query[k] !== 'string' || !query[k]))
-      || (query.sceneId && query.sceneId !== dir.scene) || 'leaseId' in query || 'profileToken' in query) return;
+      || (query.sceneId && query.sceneId !== dir.scene) || 'profileToken' in query) return;
   const { deviceId, peerId, managedPeerId, controllerPeerId, channelId, protocol, relationId } = query as Record<string, string>;
   if (protocol !== undefined && protocol !== 'GB28181' && protocol !== 'ONVIF') return;
   let managedId = managedPeerId;
@@ -213,12 +277,14 @@ export function labEntry(dir: Directory, query: LocationQuery, relations: DS2Rel
   if (relationId) {
     const rows = relations.filter(r => r.relationId === relationId);
     const row = rows[0];
-    if (rows.length !== 1 || !row.eligible || row.state === 'EXPIRED' || row.leaseId) return;
+    if (rows.length !== 1 || !row.eligible || row.state === 'EXPIRED' || row.origin === 'DYNAMIC_EXTERNAL') return;
     const matched = resolvePair(dir, row.pair as DS2Lab['pair']);
     if (!matched || (managed && matched.managed !== managed) || (controller && matched.controller !== controller)
         || (protocol && protocol !== matched.protocol) || (channelId && matched.channelId && matched.channelId !== channelId)) return;
-    return { ...matched, channelId };
+    const selection = { ...matched, channelId };
+    return row.leaseId || isRegistrationLink(query) ? registeredSelection(selection, query, row) : selection;
   }
+  if (isRegistrationLink(query)) return registeredSelection(choice, query);
   if (!query.openModal && Boolean(managed) !== Boolean(controller)) {
     return associations(dir, choice, relations, protocol) || choice;
   }

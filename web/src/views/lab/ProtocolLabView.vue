@@ -12,10 +12,11 @@ import {
 } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { loadLabDevices, loadLabPeers, loadRelations } from './labData';
+import { loadLabDevices, loadLabPeers, loadRegistrations, loadRelations } from './labData';
 import { capabilityTarget, labAccess, type LabCapability } from './labAccess';
 import {
-  bindingOf, labDirectory, labEntry, legalSides, managedKey, matchesLabLink, matchesProtocol, observation, resolvePair, selectedChannels,
+  bindingOf, currentRegistration, isRegistrationLink, labDirectory, labEntry, legalSides, managedKey, matchesLabLink,
+  matchesProtocol, observation, resolvePair, selectedChannels,
   type LabSelection,
 } from './labPairing';
 import { message } from 'ant-design-vue';
@@ -353,7 +354,7 @@ async function initLabData() {
   peers.value = [];
   if (!(await refreshTargets())) return;
   const explicit = ['labId', 'deviceId', 'peerId', 'managedPeerId', 'controllerPeerId', 'channelId', 'relationId', 'protocol', 'openModal']
-    .some(key => key in query);
+    .some(key => key in query) || isRegistrationLink(query);
   const needsRelations = !query.labId && !query.openModal && (query.relationId ||
     (!(query.deviceId || query.managedPeerId) && (query.controllerPeerId || query.peerId))
     || (query.deviceId && !(query.controllerPeerId || query.peerId)));
@@ -387,6 +388,15 @@ async function initLabData() {
     }
     showPairModal(choice);
     return;
+  }
+  if (choice.registration) {
+    const sequence = loadSequence;
+    const rows = await loadRegistrations(scene, peerIdOf(choice.controller), choice.registration.bindingId).catch(() => null);
+    if (sequence !== loadSequence || scene !== sceneId.value || query !== route.query) return;
+    if (!rows || !currentRegistration(scene, choice, rows, instanceStore.instance?.runId)) {
+      entryError.value = '无法确认当前注册关系或租约已失效，请刷新上级详情后重新选择';
+      return;
+    }
   }
   const pair = observation(scene, choice);
   if (!pair) {

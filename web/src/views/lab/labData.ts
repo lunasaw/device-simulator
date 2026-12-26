@@ -1,5 +1,5 @@
 import { ds2Api } from '@/api/ds2';
-import type { DS2Device, DS2ListResponse, DS2Peer, DS2Relation } from '@/api/types';
+import type { DS2Device, DS2ListResponse, DS2Peer, DS2Registration, DS2Relation } from '@/api/types';
 import { deviceIdOf, peerIdOf } from './labContract';
 import { readPeer } from '../peers/peerOperations';
 
@@ -20,6 +20,12 @@ async function allPages<T>(load: (cursor?: string) => Promise<DS2ListResponse<T>
 export function loadRelations(sceneId: string) {
   return allPages(cursor => ds2Api.relations<DS2ListResponse<DS2Relation>>({
     pathParams: { sceneId }, query: { cursor, limit: 200, includeCandidates: false },
+  }));
+}
+
+export function loadRegistrations(sceneId: string, peerId: string, bindingId: string) {
+  return allPages(cursor => ds2Api.registrations<DS2ListResponse<DS2Registration>>({
+    pathParams: { sceneId, peerId }, query: { bindingId, cursor, limit: 200 },
   }));
 }
 

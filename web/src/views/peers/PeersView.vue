@@ -306,7 +306,7 @@ function enterLab(peer: DS2Peer) {
       if (query.controllerPeerId && (query.deviceId || query.managedPeerId)) delete query.openModal;
       else query.openModal = '1';
     }
-    for (const key of ['channelId', 'profileToken', 'relationId', 'bindingId']) {
+    for (const key of ['channelId', 'profileToken', 'relationId', 'bindingId', 'leaseId', 'runId', 'generation', 'upperGeneration', 'managedRole']) {
       if (typeof q[key] === 'string' && q[key]) query[key] = q[key];
     }
   }

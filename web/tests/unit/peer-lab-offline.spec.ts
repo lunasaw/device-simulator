@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 import { ds2Client } from '@/api/ds2';
 import { createOfflineMockTransport } from '@/api/mock-transport';
-import type { DS2Lab, DS2Preview, DS2Session } from '@/api/types';
+import type { DS2Lab, DS2Preview, DS2Relation, DS2Session } from '@/api/types';
 import { useInstanceStore } from '@/stores/instance';
 import { useLabStore } from '@/stores/lab';
 import { useSceneStore } from '@/stores/scene';
@@ -118,4 +118,69 @@ it('releases an unavailable offline preview without requesting content or stoppi
   expect(source.text()).toContain('未确认');
   expect(source.attributes('data-media-rendered')).toBe('false');
   expect(requests.some(r => ['previewContent', 'stopSession', 'closeLab'].includes(r.operationId))).toBe(false);
+});
+
+it.each([
+  ['scene-default', 'peer-gb-upper-local', 'DEVICE', 'dev-ipc-001'],
+  ['scene-cascade', 'peer-gb-upper-cascade', 'PEER', 'peer-gb-lower-local'],
+])('opens a local %s registration from the upper drawer after re-reading its lease', async (sceneId, peerId, kind, id) => {
+  const requests = await render('/peers', sceneId);
+  await wrapper.get('[data-testid="peer-details-' + peerId + '"]').trigger('click');
+  await flushPromises();
+  const { items } = await ds2Client.invoke<{ items: { target: { id: string }; state: { bindingId: string }; leaseId?: string }[] }>(
+    'registrations', { pathParams: { sceneId, peerId } });
+  const registration = items.find(r => r.target.id === id)!;
+  expect(registration.leaseId).toBeTruthy();
+  const before = requests.length;
+  document.querySelector<HTMLButtonElement>('[data-testid="registration-lab-' + registration.state.bindingId + '"]')!.click();
+  await flushPromises();
+  await flushPromises();
+  const pair = { protocol: 'GB28181', initiator: { kind, id, sceneId }, responder: { kind: 'PEER', id: peerId, sceneId } };
+  expect(useLabStore().activeTab?.lab.pair).toEqual(pair);
+  expect(requests.slice(before).some(r => r.operationId === 'registrations' && r.url.includes('/peers/' + peerId + '/'))).toBe(true);
+  expect(requests.filter(r => r.method === 'POST').map(r => [r.operationId, r.body])).toEqual([['openLab', { viewId, pair }]]);
+});
+
+it('does not reuse a stale drawer link after unregistering and registering the same device again', async () => {
+  const requests = await render('/peers');
+  const peerId = 'peer-gb-upper-local';
+  await wrapper.get('[data-testid="peer-details-' + peerId + '"]').trigger('click');
+  await flushPromises();
+  const pathParams = { sceneId, deviceId: 'dev-ipc-001', bindingId: 'bind-ipc-1' };
+  for (const action of ['UNREGISTER', 'REGISTER']) {
+    await ds2Client.executeAndWait('registration', { pathParams, body: { action } });
+  }
+  const before = requests.length;
+  document.querySelector<HTMLButtonElement>('[data-testid="registration-lab-bind-ipc-1"]')!.click();
+  await flushPromises();
+  await flushPromises();
+  expect(requests.slice(before).some(r => r.operationId === 'registrations')).toBe(true);
+  expect(requests.some(r => r.operationId === 'openLab')).toBe(false);
+  expect(useLabStore().activeTab).toBeNull();
+});
+
+it.each([false, true])('checks the lease on the clicked graph edge after re-registration=%s', async renewed => {
+  const requests = await render('/peers');
+  const { items } = await ds2Client.invoke<{ items: DS2Relation[] }>('relations', { pathParams: { sceneId } });
+  const index = items.findIndex(row => row.bindingId === 'bind-dev-ptz-002-1');
+  const row = items[index];
+  expect(row.leaseId).toBeTruthy();
+  await wrapper.findAll('label').find(label => label.text() === '连接关系图')!.trigger('click');
+  const graph = wrapper.get('[data-testid="peer-relation-graph"]');
+  await graph.findAll('svg g.cursor-pointer')[index].trigger('click');
+  if (renewed) {
+    const pathParams = { sceneId, deviceId: 'dev-ptz-002', bindingId: row.bindingId! };
+    for (const action of ['UNREGISTER', 'REGISTER']) {
+      await ds2Client.executeAndWait('registration', { pathParams, body: { action } });
+    }
+  }
+  const before = requests.length;
+  await graph.findAll('button').find(b => b.text().includes('沿此关系进入实验室'))!.trigger('click');
+  await flushPromises();
+  await flushPromises();
+  const opened = requests.slice(before);
+  expect(opened.some(r => r.operationId === 'relations')).toBe(true);
+  expect(opened.filter(r => r.method === 'POST').map(r => [r.operationId, r.body])).toEqual(
+    renewed ? [] : [['openLab', { viewId, pair: row.pair }]]);
+  expect(useLabStore().activeTab?.lab.pair).toEqual(renewed ? undefined : row.pair);
 });

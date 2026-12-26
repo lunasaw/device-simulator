@@ -462,3 +462,18 @@ describe('配置和入口复查', () => {
     expect(el('[data-testid="registration-lab-old"]').disabled).toBe(true);
   });
 });
+
+it('409 幂等键冲突保留当前草稿，不把旧请求的回执显示为创建成功', async () => {
+  await render(action => {
+    if (action === 'createPeer') return reply({ error: { code: 'IDEMPOTENCY_CONFLICT', message: '请求内容已变化' } }, 409);
+    if (action === 'byRequest') return reply(operation);
+  });
+  await click('[data-testid="create-peer-btn"]');
+  await fill(nameField, '未成功创建');
+  await click(confirm);
+  expect(sent('createPeer')).toHaveLength(1);
+  expect(sent('byRequest')).toHaveLength(0);
+  expect(message.success).not.toHaveBeenCalled();
+  expect(message.error).toHaveBeenCalledWith(expect.stringContaining('IDEMPOTENCY_CONFLICT'));
+  expect(el<HTMLInputElement>(nameField).value).toBe('未成功创建');
+});

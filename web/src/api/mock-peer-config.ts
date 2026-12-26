@@ -117,6 +117,15 @@ function validateGb(c: Json, path: string) {
   supported(c.transport === undefined || c.transport === 'UDP');
 }
 
+// Only old loopback configs can use the implicit Digest fixture. Read models
+// project the defaults, so an unmodified projection can also be saved again.
+function legacyDigest(input: Json, old?: Json) {
+  const security = ['realm', 'registrationPolicy', 'authMode'];
+  if (input.clearPassword || (old && (!old.credentialReady || old.passwordConfigured || old.credentialRef))) return false;
+  if (security.every(key => input[key] === undefined)) return true;
+  return !!old && (input.gbId ?? old.gbId) === old.gbId && security.every(key => input[key] === old[key]);
+}
+
 export function peerConfig(input: Json, peers: DS2Peer[], devices: DS2Device[], ordinal: number, old?: Json): Json {
   const p = old ? '/config' : '';
   check(input && typeof input === 'object', p || '/');
@@ -174,14 +183,16 @@ export function peerConfig(input: Json, peers: DS2Peer[], devices: DS2Device[], 
   if (clearPassword !== undefined) check(gb && old && clearPassword === true && password === undefined, p + '/clearPassword');
   if (!gb) return cfg;
   validateGb(cfg, p);
+  supported(cfg.version !== '2011');
   cfg.passwordConfigured = clearPassword ? false : password !== undefined || !!old?.passwordConfigured;
   if (local) {
+    supported(cfg.network?.mode !== 'SHARED_LISTENER');
     cfg.gbId ??= old?.gbId ?? '340200000020' + String(ordinal).padStart(8, '0');
     cfg.realm ??= cfg.gbId.slice(0, 10);
     cfg.responsePolicy ??= 'STANDARD';
     check(['STANDARD', 'REJECT_AUTH', 'REJECT_BUSY'].includes(cfg.responsePolicy), p + '/responsePolicy');
     if (role === 'GB_UPPER') {
-      cfg.authMode ??= password ? 'DIGEST' : old?.authMode ?? 'DIGEST';
+      cfg.authMode ??= 'DIGEST';
       cfg.registrationPolicy ??= 'OPEN';
       check(['DIGEST', 'NONE'].includes(cfg.authMode) &&
         !(cfg.authMode === 'NONE' && (cfg.passwordConfigured || cfg.credentialRef)), p + '/authMode');
@@ -189,9 +200,6 @@ export function peerConfig(input: Json, peers: DS2Peer[], devices: DS2Device[], 
         check(isId(cfg.allowlistRef), p + '/allowlistRef');
         if (cfg.allowlistRef !== 'office') throw new Refusal(422, 'MISSING_REFERENCE', '准入清单不可用', p + '/allowlistRef');
       } else check(cfg.registrationPolicy === 'OPEN' && cfg.allowlistRef === undefined, p + '/registrationPolicy');
-      if (clearPassword && cfg.authMode !== 'NONE' && !cfg.credentialRef) {
-        throw new Refusal(422, 'MISSING_REFERENCE', '清除口令后需要有效别名或明确选择免鉴权');
-      }
     } else {
       const sources = cfg.sharedSources ?? [];
       check(Array.isArray(sources), p + '/sharedSources');
@@ -204,6 +212,10 @@ export function peerConfig(input: Json, peers: DS2Peer[], devices: DS2Device[], 
         check(dev.active.channels.some(c => c.channelId === item.sourceChannelId), p + '/sharedSources');
       }
       validateBindings(cfg.uppers ?? [], sources, peers, p + '/uppers');
+      supported(!cfg.uppers?.some((up: DS2UpperBindingConfig) => up.version === '2011'));
+    }
+    if (cfg.authMode !== 'NONE' && !cfg.passwordConfigured && !cfg.credentialRef && !legacyDigest(input, old)) {
+      throw new Refusal(422, 'MISSING_REFERENCE', '国标凭据缺失，请提供口令或有效的部署凭据别名');
     }
   }
   // Local loopback has a legacy Digest fixture. Anonymous registrations remain unauthenticated.

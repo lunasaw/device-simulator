@@ -1,5 +1,6 @@
 import { DS2ApiError, type DS2Client } from '@/api/client';
 import type { DS2Backup, DS2Operation, DS2SettingsState } from '@/api/types';
+import { validAdvertisedIp } from '@/components/deviceCreateContract';
 
 /**
  * System settings & backup wiring for docs/contracts/product-v1/openapi.json (DS2):
@@ -16,6 +17,7 @@ export type SettingsConfig = Record<string, any>;
 export interface SettingsForm {
   networkMode: string;
   bindIp: string;
+  advertisedIp: string;
   portFirst: number;
   portLast: number;
   gbVersion: string;
@@ -36,6 +38,7 @@ export function formFromConfig(cfg: SettingsConfig | null | undefined): Settings
   return {
     networkMode: String(cfg.network.mode ?? ''),
     bindIp: String(cfg.network.bindIp ?? ''),
+    advertisedIp: String(cfg.network.advertisedIp ?? ''),
     portFirst: Number(cfg.portFirst),
     portLast: Number(cfg.portLast),
     gbVersion: String(cfg.gbVersion ?? ''),
@@ -59,6 +62,10 @@ export function buildConfig(base: SettingsConfig, form: SettingsForm): SettingsC
   cfg.network = { ...(cfg.network || {}) };
   if (form.bindIp.trim()) cfg.network.bindIp = form.bindIp.trim();
   else delete cfg.network.bindIp;
+  const advertisedIp = form.advertisedIp.trim();
+  if (advertisedIp && !validAdvertisedIp(advertisedIp)) throw new SettingsOperationError('通告地址须为可达的 IPv4，不能使用 0.0.0.0');
+  if (advertisedIp) cfg.network.advertisedIp = advertisedIp;
+  else delete cfg.network.advertisedIp;
   cfg.portFirst = form.portFirst;
   cfg.portLast = form.portLast;
   cfg.gbVersion = form.gbVersion;

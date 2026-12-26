@@ -2,23 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import { useRouter } from 'vue-router';
-import type { DS2Peer, DS2Target } from '@/api/types';
+import type { DS2Binding as Binding, DS2Peer, DS2Registration as Registration } from '@/api/types';
 import { readPeerId, readPeerRole, readPeerSource } from '@/components/deviceCreateContract';
 import { type Address, type PeerConfig, type Role, roles } from './peerConfig';
 import { execute, explain, operationFailure, readAll, readPeer, redact, unavailable } from './peerOperations';
 import PeerCases from './PeerCases.vue';
 
-interface Binding {
-  peerId: string; bindingId: string; generation: number; gbId: string; state: string; heartbeat: string;
-  lastAckAt?: string; lastHeartbeatAt?: string; leaseId?: string; expiresAt?: string; transport?: string;
-  sharedChannels: { channelId: string; gbId?: string }[];
-}
-interface Registration {
-  state: Binding; target: DS2Target; authenticated: boolean; origin?: string; resolvedRole?: Role;
-  deviceGbId?: string; upperPeerId?: string; upperGeneration?: number; remoteAddress?: Address; transport?: string; leaseId?: string;
-  expiresAt?: string; lastHeartbeatAt?: string; alarmCount?: number; channelCount: number; catalogComplete?: boolean;
-  catalogChannels?: { target: DS2Target; sharedCode?: string; name?: string }[];
-}
 const props = defineProps<{ sceneId: string; peer: DS2Peer }>();
 const emit = defineEmits<{ close: []; refresh: []; edit: [peer: DS2Peer] }>();
 const row = ref(props.peer);
@@ -66,11 +55,17 @@ function copyConnection() {
 
 function reason(r: Registration) {
   if (r.origin === 'DYNAMIC_EXTERNAL') return '动态租约尚未启用';
+  if (r.origin === 'EXTERNAL_PEER') return '外部租约尚未启用';
   if (!['DEVICE','PEER'].includes(r.target.kind) || !r.target.id || r.target.sceneId !== props.sceneId ||
     (r.upperPeerId && r.upperPeerId !== peerId) || r.state.peerId !== peerId) return '注册归属无法确认';
-  if (r.upperGeneration && status.value.generation && r.upperGeneration !== status.value.generation) return '上级已重启，请刷新注册列表';
-  if (r.state.state !== 'REGISTERED') return '注册未生效或已失效';
-  if (r.target.kind === 'PEER' && !r.resolvedRole && r.origin !== 'LOCAL_LOWER') return '角色待确认';
+  if ([r.upperGeneration, r.state.upperGeneration].some(g => g != null && status.value.generation && g !== status.value.generation)) {
+    return '上级已重启，请刷新注册列表';
+  }
+  if (r.state.state !== 'REGISTERED' || !(r.leaseId || r.state.leaseId)
+    || [r.expiresAt, r.state.expiresAt].some(time => time && !(Date.parse(time) > Date.now()))) return '注册未生效或已失效';
+  const device = r.target.kind === 'DEVICE';
+  if (r.origin !== (device ? 'LOCAL_DEVICE' : 'LOCAL_LOWER') ||
+    r.resolvedRole !== (device ? 'GB_DEVICE' : 'GB_LOWER')) return '角色待确认';
   return '';
 }
 
@@ -78,10 +73,11 @@ function open(r: Registration, channelId?: string) {
   if (reason(r)) return;
   const target = r.target;
   router.push({ path: '/lab', query: {
-    protocol: 'GB28181', peerId, controllerPeerId: peerId, role: 'GB_UPPER',
+    sceneId: props.sceneId, protocol: 'GB28181', peerId, controllerPeerId: peerId, role: 'GB_UPPER',
     [target.kind === 'DEVICE' ? 'deviceId' : 'managedPeerId']: target.id,
     bindingId: r.state.bindingId, channelId, leaseId: r.leaseId || r.state.leaseId,
-    managedRole: r.resolvedRole || (target.kind === 'DEVICE' ? 'GB_DEVICE' : 'GB_LOWER'),
+    managedRole: r.resolvedRole, generation: r.state.generation, upperGeneration: r.upperGeneration ?? r.state.upperGeneration,
+    runId: r.runId,
   } });
 }
 

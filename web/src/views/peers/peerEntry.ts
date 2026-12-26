@@ -49,11 +49,13 @@ export function entryForRelation(rel: DS2Relation) {
   const { managed, controller } = sides(rel.pair);
   if (controller?.kind !== 'PEER' || !controller.id || !managed?.id ||
     !['DEVICE', 'PEER'].includes(managed.kind) || !rel.pair.protocol || !rel.eligible ||
-    rel.state === 'EXPIRED' || rel.origin === 'DYNAMIC_EXTERNAL') return;
+    rel.state === 'EXPIRED' || rel.origin === 'DYNAMIC_EXTERNAL' || (rel.leaseId && rel.source !== 'LOCAL')) return;
   return {
     protocol: rel.pair.protocol, relationId: rel.relationId, peerId: controller.id,
     role: rel.pair.protocol === 'ONVIF' ? 'ONVIF_CLIENT' : 'GB_UPPER', controllerPeerId: controller.id,
     [managed.kind === 'DEVICE' ? 'deviceId' : 'managedPeerId']: managed.id,
+    ...(rel.leaseId && { sceneId: controller.sceneId, bindingId: rel.bindingId, leaseId: rel.leaseId,
+      runId: rel.runId, upperGeneration: rel.upperGeneration?.toString(), managedRole: rel.resolvedRole }),
     channelId: rel.pair.channelId || managed.channelId, profileToken: rel.pair.profileToken as string | undefined,
   };
 }

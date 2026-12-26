@@ -163,7 +163,7 @@ function capabilities(s: Scene, q: Json) {
   });
 }
 
-function relations(s: Scene, q: Json) {
+function relations(s: Scene, q: Json, runId: string) {
   const items: Json[] = [];
   for (const owner of [...s.devices, ...s.peers.filter(p => ['GB_DEVICE', 'GB_LOWER', 'ONVIF_DEVICE'].includes(String(p.active.role)))]) {
     for (const master of s.peers.filter(p => ['GB_UPPER', 'ONVIF_CLIENT'].includes(String(p.active.role)))) {
@@ -181,9 +181,14 @@ function relations(s: Scene, q: Json) {
         if (q.relationId && q.relationId !== relationId) continue;
         const binding = res.binding;
         const state = binding?.state === 'REJECTED' ? 'FAILED' : binding?.state === 'EXPIRED' ? 'EXPIRED' :
+          binding?.state === 'MANUAL_OFF' ? 'OFFLINE' :
           (gb ? binding?.state === 'REGISTERED' : res.device?.status.onvif === 'READY' && master.status.state === 'READY') ? 'READY' : 'UNTRIED';
-        items.push({ relationId, pair, state, eligible: true, bindingId: binding?.bindingId, issue: binding?.issue,
-          source: master.active.source === 'EXTERNAL' || owner.active.source === 'EXTERNAL' ? 'EXTERNAL' : 'LOCAL' });
+        const source = master.active.source === 'EXTERNAL' || owner.active.source === 'EXTERNAL' ? 'EXTERNAL' : 'LOCAL';
+        items.push({ relationId, pair, state, eligible: !binding || state === 'READY', bindingId: binding?.bindingId,
+          issue: binding?.issue, source, ...(source === 'LOCAL' && binding && {
+            origin: res.device ? 'LOCAL_DEVICE' : 'LOCAL_LOWER', resolvedRole: res.role,
+            ...(binding.leaseId && { runId, upperGeneration: binding.upperGeneration, leaseId: binding.leaseId }),
+          }) });
       } catch (e) {
         if (!(e instanceof Refusal)) throw e;
       }
@@ -370,7 +375,7 @@ export function createPeerLab(state: OfflineState) {
         case 'credentials': return page(credentials.filter(c => (!q.protocol || q.protocol === 'ANY' || q.protocol === c.protocol) && q.ready !== 'false'));
         case 'endpoints': return page(endpoints.filter(e => !q.role || q.role === e.role));
         case 'capabilities': return page(capabilities(s, q));
-        case 'relations': return page(relations(s, q));
+        case 'relations': return page(relations(s, q, runId));
         case 'registrations': {
           const p = findPeer(s, peerId);
           requireRole(p.active.role === 'GB_UPPER' && p.active.source === 'LOCAL');

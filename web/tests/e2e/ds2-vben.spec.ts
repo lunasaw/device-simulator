@@ -139,3 +139,29 @@ test.describe('Device Simulator Vben Web Functional Replay (Offline Frozen Contr
     expect(errors).toEqual([]);
   });
 });
+
+test('opens the selected local registration without a default channel and saves an advertised address offline', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.goto('/peers?mock=1');
+  await page.getByTestId('peer-details-peer-gb-upper-local').click();
+  await expect(page.getByTestId('registration-lab-bind-ipc-1')).toBeEnabled();
+  await page.getByTestId('registration-lab-bind-dev-ptz-002-1').click();
+  await expect(page.getByTestId('lab-left-pane')).toContainText('PTZ-002');
+  await expect(page.getByTestId('lab-left-pane')).toContainText('通道: -');
+  if ((page.viewportSize()?.width ?? 1440) < 768) await page.getByText(/测试端侧/).click();
+  await expect(page.getByTestId('lab-right-pane')).toContainText('本地测试上级甲');
+  await expect(page.getByTestId('lab-play-btn')).toBeDisabled();
+  await expect(page.locator('[data-preview-mode]')).toHaveCount(0);
+
+  await navTo(page, '系统设置');
+  const address = page.getByTestId('settings-advertised-ip').locator('input');
+  await address.fill('127.0.0.6');
+  await address.press('Tab');
+  await page.getByTestId('settings-save-btn').click();
+  await expect(page.getByText(/saved v2 \/ active v2/)).toBeVisible();
+  await navTo(page, '测试端');
+  await navTo(page, '系统设置');
+  await expect(address).toHaveValue('127.0.0.6');
+  expect(errors).toEqual([]);
+});
