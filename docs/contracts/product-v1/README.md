@@ -1,6 +1,6 @@
 # Device Simulator 首期业务契约
 
-**控制面 2.0.0-rc.3 · 待评审**　对应 [PRD v1.0](../../product/device-simulator-prd.md) 的 [4f0b78b4e90a1f06f36c7878b222872d7bf8890e](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)。独立开发前，模拟器服务端、Vben、CLI 和 QA 要核对同一组文件与摘要。本文定义目标行为，未发布服务、SDK 或性能结论。
+**控制面 2.0.0-rc.4 · 待评审**　对应 [PRD v1.0](../../product/device-simulator-prd.md) 的 [4f0b78b4e90a1f06f36c7878b222872d7bf8890e](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)。独立开发前，模拟器服务端、Vben、CLI 和 QA 要核对同一组文件与摘要。本文定义目标行为，未发布服务、SDK 或性能结论。
 
 | 要做什么 | 交付物 |
 |---|---|
@@ -9,6 +9,10 @@
 | 判断协议角色、能力边界与证据 | [国标、ONVIF 和媒体](protocols.md) · [原生消息示例](wire/) |
 | 联调分支和固定响应 | [Apifox 交接](review.md) · [接口与 Mock ID](review-index.json) · [JSON Mock](mock.json) · [回读样例链](flows.md) |
 | 核对需求和验收范围 | [对照 PRD 的审核与修订说明](audit.md) · [36 项功能、18 项页面、87 个 AC 和补充边界](traceability.md) · [结构校验](verify.py) |
+
+## 模拟端与配对变更
+
+按[审核修订稿](../../superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md)评审。保留 138 个方法及路径，新增五个模型，更新凭据、租约、会话与证据。具体见[迁移和回滚](migration-rc4.md)、[原生协议向量](rc4-wire/README.md)和[旧版完整归档](../product-v1-rc.3/README.md)。静态 Mock 可选择九种配对，不能替代执行、权限或释放检查。
 
 ## 一次点播怎样判定
 
@@ -95,8 +99,10 @@ CLI 使用本地实例文件，标准输出一份 JSON，诊断仅写标准错�
 ```sh
 python3 build.py
 python3 verify.py --oas
+python3 check_compat.py --self-test
+(cd rc4-wire && python3 -B -m unittest discover -v && sha256sum -c SHA256SUMS)
 python3 check_apifox.py
 sha256sum -c SHA256SUMS
 ```
 
-校验依赖 Python 3.11+、jsonschema 4 与 openapi-spec-validator 0.7.2。`verify.py` 校验结构、实例、错误体、选择值、反例与样例之间的关联；`check_apifox.py` 核对 [review-index.json](review-index.json) 中锁定的 `2.0.0-rc.3` 接口、Mock 与导出摘要。没有运行产品处理器、设备、媒体、压测、平台联调或独立 QA。实跑记录与未覆盖项见[交接页](review.md)。
+校验依赖 Python 3.11+、jsonschema 4 与 openapi-spec-validator 0.7.2。`verify.py` 校验结构、实例、错误体、选择值、反例与样例之间的关联；`check_apifox.py` 核对 [review-index.json](review-index.json) 中锁定的 `2.0.0-rc.4` 接口、Mock 与导出摘要。没有运行产品处理器、设备、媒体、压测、平台联调或独立 QA。实跑记录与未覆盖项见[交接页](review.md)。

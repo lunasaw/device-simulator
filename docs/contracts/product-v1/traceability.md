@@ -168,3 +168,9 @@
 | EXT-07 补充检查 |  | `exportInventory` `file` | 清单不含凭据和场景包，可按摘要核对格式。 | `ds.v2.exportInventory.ok` `ds.v2.file.ok` |
 | EXT-08 补充检查 |  | `runtime` `tasks` `streams` `logs` | 全局按 ID 交叉查询，区分实例级与场景级记录，日志中不含认证头。 | `ds.v2.runtime.ok` `ds.v2.streams.ok` `ds.v2.logs.ok` |
 | EXT-09 补充检查 |  | `backups` `backup` `deleteBackup` | 删除已确认的备份不影响当前生效配置与其他备份。 | `ds.v2.backups.ok` `ds.v2.deleteBackup.plan` |
+| EXT-10 补充检查 |  | `createPeer` `configurePeer` `applyPeer` `peers` `peer` | OPEN 与鉴权独立。LATER 清除口令只在新版本生效，状态可见且无明文，部署外目标拒绝。 | `ds.v2.peer.pendingCredential` `ds.v2.peers.upper` `ds.v2.createPeer.addressDenied` |
+| EXT-11 补充检查 |  | `registrations` `openLab` `labView` `createPeer` `relations` | 动态身份不猜角色，同租约建档，过期不能复用。 | `ds.v2.registrations.unresolved` `ds.v2.registrations.saved` `ds.v2.registrations.expiredLease` `ds.v2.openLab.staleLease` `ds.v2.labView.C3` |
+| EXT-12 补充检查 |  | `openLab` `quickPair` `labView` `query` `play` `remotePtz` | 按协议方向建立九种组合，禁止外部代控、未选通道与越权。 | `ds.v2.labView.C1` `ds.v2.labView.C2` `ds.v2.labView.C3` `ds.v2.labView.C4` `ds.v2.labView.C5` `ds.v2.labView.C6` `ds.v2.labView.C7a` `ds.v2.labView.C7b` `ds.v2.labView.C8` `ds.v2.openLab.role` `ds.v2.query.externalControl` `ds.v2.play.noChannel` `ds.v2.remotePtz.noShare` |
+| EXT-13 补充检查 |  | `query` `queryResult` | 缺批保留结果，明确空目录可完成，两次查询不拼接。 | `ds.v2.queryResult.missingBatch` `ds.v2.queryResult.confirmedEmpty` |
+| EXT-14 补充检查 |  | `sessions` `session` `operation` `byRequest` `timeline` | 外部入站保留事务和操作标识，无标签可回查。外部接收未确认。 | `ds.v2.session.inbound` `ds.v2.operation.inbound` `ds.v2.byRequest.inbound` |
+| EXT-15 补充检查 |  | `play` `session` `timeline` `preview` `previewLease` | 按接收端协商 TCP 主被动，接收、解复用和解码分别举证，关闭仅释放当前读者。 | `ds.v2.session.tcpActive` `ds.v2.session.tcpPassive` `ds.v2.play.ambiguousTcp` `ds.v2.timeline.decoder` `ds.v2.preview.releasedReader` |

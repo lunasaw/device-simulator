@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 
 import examples as ex
+from peer_examples import register as register_peer_examples
 
 WIRE = Path(__file__).resolve().parent / "wire"
 CASES = {}
@@ -505,3 +506,7 @@ case("operation", "inventory", ex.operation("stageFile", targets=[dict(kind="FIL
      fileId="inventoryFile", results=[outcome(dict(kind="FILE", id="inventoryFile"))]))
 case("retryItems", "failed", dict(ex.plan("retryItems"), planId="plan-failed",
      targets=[ref("TASK", "J0")], warnings=["仅重试原清单第 3 行 i2，不重复创建已成功的第 2 行"]))
+
+
+# Keep additions separate from the original three review rounds.
+register_peer_examples(case, request)

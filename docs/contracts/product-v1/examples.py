@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from operations import operations
 
-VERSION = "2.0.0-rc.3"
+VERSION = "2.0.0-rc.4"
 T = "2026-12-23T10:00:00Z"
 T1 = "2026-12-23T10:00:05Z"
 END = "2026-12-23T10:05:00Z"

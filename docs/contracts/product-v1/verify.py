@@ -8,8 +8,11 @@ import re
 import shlex
 from collections import Counter
 from check_chains import check_chains
+from check_compat import check_compat
 from check_wire import verify_wire
 from check_review import review
+from check_peer_lab import check_peer_lab
+from check_peer_examples import check_peer_examples
 
 from jsonschema import Draft4Validator, FormatChecker
 from build import ROOT, MEDIA, artifacts, MOCK_HEADER
@@ -131,6 +134,8 @@ def test(official=False):
     counts = Counter()
     counts["wireFixtures"] = verify_wire()
     counts["reviewChecks"] = review()
+    counts.update(check_peer_lab(spec))
+    counts.update(check_compat(spec, mocks))
     counts["paths"] = len(spec["paths"])
     counts["schemas"] = len(spec["components"]["schemas"])
     counts["tags"] = len(spec["tags"])
@@ -218,6 +223,7 @@ def test(official=False):
     require({n for op in ops.values() for n in op["x-ds-readback"]} <= set(ops), "Missing readback")
     counts["namedMocks"] = len(cases)
     counts["chainChecks"] = check_chains(spec, cases)
+    counts["peerLabExampleChecks"] = check_peer_examples(spec, cases)
 
     require(mocks["header"] == MOCK_HEADER, "mock selection header")
     for selector, case in cases.items():

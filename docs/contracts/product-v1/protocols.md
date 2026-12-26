@@ -1,4 +1,4 @@
-# 协议与媒体契约 · DS2 2.0.0-rc.3
+# 协议与媒体契约 · DS2 2.0.0-rc.4
 
 适用范围为模拟 IPC、NVR、国标测试上级、模拟下级和 ONVIF 测试客户端。依据本仓[国标设计](../../protocols/gb28181/README.md)、[ONVIF 设计](../../protocols/onvif/README.md)、[媒体模型](../../media/media-session.md)、[能力矩阵](../../capabilities/README.md)和 [POM](../../../pom.xml)。控制 HTTP 和协议端口独立。以下是候选约定与合成报文，所有目标组合尚待各自验收。
 
@@ -14,9 +14,11 @@
 
 `Pair.initiator` 指关系方向。国标设备或下级指向上级，ONVIF 客户端指向设备。点播等具体动作的发起端按消息定义重新判断，不能沿用关系箭头。关系保留 UNTRIED、READY、FAILED、OFFLINE、EXPIRED、UNCONFIRMED。多个匹配项必须显式选定，唯一项可直接打开。不存在匹配本地端时只有 quickPair 可按需创建。配对只选择和准备对象，不等于注册、授权或点播完成。
 
-本地上级、模拟下级、ONVIF 客户端通过 `PeerConfig.source=LOCAL` 建立。`GB_LOWER` 在 `peer.status.bindings` 读取绑定，再按下级和绑定调用 `lowerRegistration`。generation 为 0 说明尚未启动。对同一场景内多个目录源，按 peerId、bindingId 和 channelId 查共享关系，不能跨绑定复用权限。
+[rc.4 原生向量](rc4-wire/README.md)按交互方向记录请求、应答和观测要求。建立配对时，控制方为外部只能观察，双方均为外部、同向、跨协议或角色冲突拒绝。协议操作前按当前代次重新检查。缺通道可查目录或 Profile，不能触发点播或云台。外部发起的对话即使没有打开页面，也能在会话和操作列表查到。上级和客户端的操作者不能接管外部控制意图。
 
-外部目标用 `source=EXTERNAL`，不接受本地应答策略、autoStart 或宿主机网络参数。可使用允许范围内的 targetRef；外部国标对端可选指定 SIP `transport`（UDP/TCP）和 `realm`，凭据别名通过只读 `credentials` 发现。只有 ONVIF_DEVICE 也可直接给出 address，包括 IPv4、端口、HTTP/HTTPS 和可选服务路径（允许包含 `.` 如 `/onvif/device_service.cgi`，禁止 `..` 路径穿越）。未给路径按 `/onvif/device_service` 解析。发现结果、重定向、返回的服务和流地址每次都须复核部署授权，不因保存目标或发现服务而扩展可访问范围。导入文件中的外部对象只认已授权的别名。缺少凭据时返回待补字段，不发起访问。若部署允许同窗嵌入外部平台诊断页，`Endpoint` 暴露 `embedSupport` 与脱敏 `diagnosticViewUrl`（不含令牌或会话），由 `Lab.externalViewUrl` 透出；前端面板仅通过 `labExternalView` 同步粗粒度可见状态，不向模拟器传递任何登录态或平台记录。
+本地上级、模拟下级、ONVIF 客户端通过 `PeerCreate.source=LOCAL` 建立。`GB_LOWER` 在 `peer.status.bindings` 读取绑定，再按下级和绑定调用 `lowerRegistration`。generation 为 0 说明尚未启动。对同一场景内多个目录源，按 peerId、bindingId 和 channelId 查共享关系，不能跨绑定复用权限。
+
+外部目标用 `source=EXTERNAL`，不接受本地应答策略、autoStart 或宿主机网络参数。可使用允许范围内的 targetRef；外部国标对端可选指定 SIP `transport`（UDP/TCP）和 `realm`，凭据别名通过只读 `credentials` 发现。国标目标也可选经授权的 address.ip 和 port。仅国标设备或下级允许只填上级与本机编号，以该上级的有效注册寻址。ONVIF_DEVICE 也可直接给出 address，包括 IPv4、端口、HTTP/HTTPS 和可选服务路径（允许包含 `.` 如 `/onvif/device_service.cgi`，禁止 `..` 路径穿越）。未给路径按 `/onvif/device_service` 解析。发现结果、重定向、返回的服务和流地址每次都须复核部署授权，不因保存目标或发现服务而扩展可访问范围。导入文件中的外部对象只认已授权的别名。缺少凭据时返回待补字段，不发起访问。若部署允许同窗嵌入外部平台诊断页，`Endpoint` 暴露 `embedSupport` 与脱敏 `diagnosticViewUrl`（不含令牌或会话），由 `Lab.externalViewUrl` 透出；前端面板仅通过 `labExternalView` 同步粗粒度可见状态，不向模拟器传递任何登录态或平台记录。
 
 ## 能力与版本门槛
 
@@ -100,3 +102,11 @@ ONVIF 服务命名空间与 Profile 资格分开记录。沿用仓库服务设�
 - **国标目录、订阅与控制**：[2016 目录查询](wire/catalog-query.sip) 与 [目录应答](wire/catalog-response.sip)（SN=701，ASCII 通道名示例 `Gate`，业务层按 Unicode 映射）、[2022 GB18030 目录查询](wire/catalog-2022.sip)、[报警订阅](wire/subscribe-alarm.sip) 与 [NOTIFY 通知](wire/notify-alarm.sip)、[云台控制](wire/ptz-control.sip)、[回放 MANSRTSP INFO](wire/playback-info.sip)。
 - **国标点播与媒体**：[邀请](wire/01-invite.sip) 成功分支依次是 [200 与 SDP](wire/02-accepted.sip)、[ACK](wire/03-ack.sip)、[BYE](wire/04-bye.sip)、[结束响应](wire/05-released.sip)；拒绝分支用 [488](wire/02-rejected.sip) 和 [失败 ACK](wire/03-rejected-ack.sip)。[PS/RTP 前缀](wire/ps-rtp.hex) 只用于核对包头、SSRC 及 PS 起始码，不能作为解码成功证据。
 - **ONVIF 与 RTSP**：[WS-Discovery Probe](wire/onvif-probe.xml) 与 [ProbeMatches](wire/onvif-probe-matches.xml)、[设备查询](wire/get-device-information.xml) 对应 [成功响应](wire/device-information.xml) 或 [鉴权 Fault](wire/not-authorized.xml)、[PullPoint 事件](wire/onvif-pull-messages.xml)。RTSP 包含 [SETUP](wire/rtsp-setup.rtsp)、[PLAY](wire/play.rtsp) 对应 [成功](wire/play-ok.rtsp) 或 [会话无效](wire/play-failed.rtsp) 以及 [TEARDOWN](wire/rtsp-teardown.rtsp)。本机地址与协议字段只作契约样例，禁止将其作为旧会话重放输入。
+
+## 租约与证据补充
+
+- 注册准入缺省为 OPEN。按部署授权、上级准入、认证的顺序独立核验。无有效租约不允许查询或控制。401、403、486 和注册成功分别留痕，只有成功建立或刷新租约。心跳仅更新活跃时间。注销或过期使旧寻址失效。
+- 目录按当前上级、身份、租约、代次、CmdType、SN 和来源匹配。事务应答不产生业务结果。按 SumNum 去重汇集，明确返回的空目录才允许完整空集合。部分结果保留已收条目。换代后不再使用旧批次。
+- INVITE 建立对话前按 Via branch、Call-ID、CSeq 和方法去重，对话按双方 tag 和绑定限定。ACK 前不发送。CANCEL 只取消未成立对话，BYE、撤权或停机仅回收所属会话。RTSP 按设备、代次和 Session 限定读者，PullPoint 逐订阅回收。
+- 内置引擎只协商 UDP。ZLM 按接收方视角选 UDP、被动监听或主动连接。主动连接必先核实应答 SDP 的远端被动地址，再连接对应流。每次交互检查业务返回。闭流失败须报告剩余资源。详情见[媒体协商向量](rc4-wire/media.md)。
+- 解复用通过 Evidence.checkpoint=DEMUX 附加取证。完整编码帧未经过解码器时不报告解码。只有可归属的解码输出或播放器实际呈现可分别确认 DECODE、PRESENT。无观测器时省略计数。原观测窗口结束后补到的数据只能追加，不能改变该窗口的结论。

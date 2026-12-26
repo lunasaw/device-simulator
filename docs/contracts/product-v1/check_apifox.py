@@ -10,10 +10,11 @@ SPEC = json.loads((ROOT / "openapi.json").read_bytes())
 MOCK = json.loads((ROOT / "mock.json").read_bytes())
 OPS = {op["operationId"]: (path, verb, op) for path, methods in SPEC["paths"].items()
        for verb, op in methods.items()}
-PROJECT, BRANCH, MODULE = 6629203, 9004463, 9078889
-NAME = "ai/20261223-from-main-deviceSimulatorV2"
+PROJECT, BRANCH, MODULE = 6629203, 9012421, 9078889
+NAME = "ai/20261226-from-main-deviceSimulatorPeerLab"
 AUTH_ID = 2098462
 INDEX = ROOT / "review-index.json"
+EXPORTS = ("export-openapi.json", "export-native.json", "export-native-all.json")
 
 
 def equal(left, right, key):
@@ -74,9 +75,39 @@ def native_endpoints(tree):
                 yield from native_endpoints(value)
 
 
-def rule_check(native, endpoint_list, mock_list):
-    components = {int(r["id"]): r["name"] for folder in native["responseCollection"]
-                  if int(folder["moduleId"]) == MODULE for r in folder["items"]}
+def response_components(native, module):
+    # CLI 2.2.12 omits DS2Error412/428 from the selected-API native export.
+    # Require a second unfiltered module export. The exact same endpoint definitions
+    # and all their examples and mocks must be present in both exports.
+    selected = list(native_endpoints(native["apiCollection"]))
+    ids = {str(ep["id"]) for ep in selected}
+    complete = [ep for ep in native_endpoints(module["apiCollection"])
+                if str(ep["id"]) in ids or ep["operationId"] in OPS]
+    by_id = lambda ep: str(ep["id"])
+    equal(sorted(selected, key=by_id), sorted(complete, key=by_id), "module/selected operations")
+
+    def components(doc):
+        items = [r for folder in doc["responseCollection"] if int(folder["moduleId"]) == MODULE
+                 for r in folder["items"]]
+        result = {int(r["id"]): r for r in items}
+        equal(len(result), len(items), "unique reusable response IDs")
+        for r in items:
+            equal((int(r["moduleId"]), r["name"], r["jsonSchema"], r["contentType"]),
+                  (MODULE, "DS2Error" + str(r["code"]), {"$ref": "#/definitions/338875970"}, "json"),
+                  "response component " + str(r["id"]))
+        return result
+
+    scoped, all_responses = components(native), components(module)
+    for key, value in scoped.items():
+        equal(value, all_responses.get(key), "component overlap " + str(key))
+    missing = {v["name"] for k, v in all_responses.items() if k not in scoped}
+    if missing - {"DS2Error412", "DS2Error428"}:
+        raise ValueError("Missing selected response components")
+    return {key: r["name"] for key, r in all_responses.items()}
+
+
+def rule_check(native, endpoint_list, mock_list, module):
+    components = response_components(native, module)
     equal(sorted(components.values()), sorted(SPEC["components"]["responses"]), "reusable responses")
     rows = list(native_endpoints(native["apiCollection"]))
     by_action = {r["operationId"]: r for r in rows}
@@ -162,7 +193,7 @@ def validate_index(index):
     equal((index["projectId"], index["branchId"], index["moduleId"]), (PROJECT, BRANCH, MODULE), "scope")
     equal(index["branch"], NAME, "branch name")
     equal(index["version"], SPEC["info"]["version"], "version")
-    equal(set(index["exports"]), {"export-openapi.json", "export-native.json"}, "export types")
+    equal(set(index["exports"]), set(EXPORTS), "export types")
     if not all(re.fullmatch(r"[a-f0-9]{64}", digest) for digest in index["exports"].values()):
         raise ValueError("Invalid export SHA-256")
     equal(index["openapiSHA256"], sha(ROOT / "openapi.json"), "input OAS")
@@ -199,7 +230,8 @@ def main():
         equal(branch["isAiWritableBranch"], True, "writable AI branch")
         export = read("export-openapi.json")
         compare_spec(export)
-        endpoints, rules = rule_check(read("export-native.json"), listed("endpoints.json"), listed("mocks.json"))
+        endpoints, rules = rule_check(read("export-native.json"), listed("endpoints.json"), listed("mocks.json"),
+                                      read("export-native-all.json"))
         for action, api_id in endpoints.items():
             path, verb, _ = OPS[action]
             equal(export["paths"][path][verb]["x-run-in-apifox"],
@@ -207,7 +239,7 @@ def main():
         index = dict(projectId=PROJECT, branchId=BRANCH, branch=branch["name"], moduleId=MODULE,
                      version=SPEC["info"]["version"], openapiSHA256=sha(ROOT / "openapi.json"),
                      mockSHA256=sha(ROOT / "mock.json"),
-                     exports={f: sha(opts.exports / f) for f in ("export-openapi.json", "export-native.json")},
+                     exports={f: sha(opts.exports / f) for f in EXPORTS},
                      endpoints=endpoints, rules=rules)
         if INDEX.is_file():
             locked = json.loads(INDEX.read_bytes())

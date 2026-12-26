@@ -1,11 +1,17 @@
 ---
 name: device-simulator-v2
-description: 使用同一实例的 Web、CLI 和 API 接续模拟设备调试、提取证据、执行获准的单次专项任务及整理 Apifox 用例。只适用于 2.0.0-rc.3 的候选 CLI。
+description: 使用同一实例的 Web、CLI 和 API 接续模拟设备调试、提取证据、执行获准的单次专项任务及整理 Apifox 用例。只适用于 2.0.0-rc.4 的候选 CLI。
 ---
 
 # Agent 接续调试
 
 本文件是随契约交付的候选 Skill。现行 JAR 仍按[旧命令](../../../platform/cli.md)运行。执行前核对产品版本与 `instance` 实际返回值。遇到旧版不要执行下列新命令，也不要解析网页、绕过鉴权或模拟平台登录。
+
+## 选择实验室对象
+
+先用 `capabilities` 确认具体目标的 `available`。按注册项的 `target` 传入国标发起方，所属上级作响应方。待确认时在 `pair.managedRole` 提交明确选择，保留 `pair.leaseId`。外部平台或客户端作为主控时，使用 `sessions`、`timeline` 与 `byRequest` 查询入站事实。登记平台行为与人工备注时分别核实执行方。不得替外部发起控制。
+
+配置输入使用受保护文件或标准输入，禁止在命令行、终端历史或聊天中粘贴明文口令。保留旧值时省略口令字段，替换时只提交新值，清除时使用 `clearPassword=true`。回读只检查状态。详见[迁移规则](../migration-rc4.md)。
 
 ## 统一调用约定
 

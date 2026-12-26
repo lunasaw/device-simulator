@@ -91,15 +91,15 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 
 | Web 操作 | CLI 动作 | HTTP | 前提与结果 | 约束 | 读回 |
 |---|---|---|---|---|---|
-| 查看本地与外部测试端 | `peers` | `GET /scenes/{sceneId}/peers` | 列表与关系图共用对象。外部目标仅保存授权连接引用。 | — | 直接返回 |
+| 查看本地与外部测试端 | `peers` | `GET /scenes/{sceneId}/peers` | 这里只列持久对象。待确认的外部注册在所属上级的 registrations 中查看。 | — | 直接返回 |
 | 查看测试端配置和运行值 | `peer` | `GET /scenes/{sceneId}/peers/{peerId}` | 外部目标的运行状态只展示最近可观测证据。 | — | 直接返回 |
-| 创建测试角色或保存外部目标 | `createPeer` | `POST /scenes/{sceneId}/peers` | 本地角色默认停止。外部目标使用授权引用、发现结果或获准的 ONVIF 地址。保存不联网、不自动纳管。 | — | peer |
-| 更新连接与分上级共享范围 | `configurePeer` | `PUT /scenes/{sceneId}/peers/{peerId}/config` | 不可更换角色或来源。共享收缩仅中断被取消授权的会话。 | VP | peer relations |
+| 创建测试角色或保存外部目标 | `createPeer` | `POST /scenes/{sceneId}/peers` | 本地默认停止。国标目标使用授权引用、部署允许的地址或所属上级下的被动身份。注册引用按当前租约核验。外部保存不联网。 | — | peer |
+| 更新连接与分上级共享范围 | `configurePeer` | `PUT /scenes/{sceneId}/peers/{peerId}/config` | 不可更换角色或来源。口令省略保留，清除后重验凭据。LATER 不改变当前有效配置。撤权仅中断对应绑定和通道。 | VP | peer relations |
 | 处理待生效测试端配置 | `applyPeer` | `POST /scenes/{sceneId}/peers/{peerId}/pending` | 重新检查绑定影响，失败保留原有效版本。 | VP | peer |
 | 启停本地测试端 | `peerPower` | `POST /scenes/{sceneId}/peers/{peerId}/lifecycle` | 外部角色拒绝。停止只清理该角色负责的资源。 | — | peer |
 | 控制模拟下级的注册 | `lowerRegistration` | `POST /scenes/{sceneId}/peers/{peerId}/bindings/{bindingId}/registration` | 限本地下级的指定上级，暂停心跳不改其他绑定。 | — | registrations |
 | 移除本地测试端或目标引用 | `deletePeer` | `POST /scenes/{sceneId}/peers/{peerId}/delete` | 引用未解除时拒绝。外部目标不调用关机或平台删除。 | VPC | peers |
-| 读取注册及心跳证据 | `registrations` | `GET /scenes/{sceneId}/peers/{peerId}/registrations` | 国标上级列已知下级和设备，下级按上级列绑定，未注册的绑定也可在 peer.status.bindings 定位。 | — | 直接返回 |
+| 读取注册及心跳证据 | `registrations` | `GET /scenes/{sceneId}/peers/{peerId}/registrations` | 按上级、国标身份和租约合并。未确认角色不推断。免鉴权记录 authenticated=false，目录完整性单独回读。 | — | 直接返回 |
 | 查看获准地址和发现结果 | `endpoints` | `GET /endpoints` | 只返回可选别名、脱敏地址与同窗能力声明，无凭据值。发现不等于鉴权。 | — | 直接返回 |
 | 查看部署级凭据别名 | `credentials` | `GET /credentials` | 只读返回部署配置中已登记的凭据别名及就绪状态，严禁返回口令或密钥值。 | — | 直接返回 |
 | ONVIF 单播或范围发现 | `discover` | `POST /scenes/{sceneId}/peers/{peerId}/discovery` | 限就绪的本地 ONVIF 客户端，targetRef 指向获准单地址或发现范围。 | — | endpoints |
@@ -111,15 +111,15 @@ V 核对 If-Match，P 先预览，C 明确确认。快速创建与批量删除�
 |---|---|---|---|---|---|
 | 定位调试会话 | `labs` | `GET /scenes/{sceneId}/labs` | 按两端和通道稳定定位，关闭后在留存期内可追溯。 | — | 直接返回 |
 | 查看配对和关联会话 | `labView` | `GET /scenes/{sceneId}/labs/{labId}` | 只读取当前组合，不推断外部平台对象。 | — | 直接返回 |
-| 打开或复用调试组合 | `openLab` | `POST /scenes/{sceneId}/labs` | 同视图同组合默认复用。离线可查，角色冲突拒绝，不改变注册目标。 | — | labView |
+| 打开或复用调试组合 | `openLab` | `POST /scenes/{sceneId}/labs` | 同视图同组合及租约可复用。动态注册在 pair.managedRole 明确角色。仅查看不建档。失效租约拒绝，不自动切换。 | — | labView |
 | 准备本地对端并配对 | `quickPair` | `POST /scenes/{sceneId}/labs/quick-pair` | 按用户选定角色准备本地服务并打开标签，保留外部关系。注册和访问需另行发起。 | — | labView peer |
 | 关闭观察视图 | `closeLab` | `POST /scenes/{sceneId}/labs/{labId}/close` | 只回收本视图预览，不停止媒体、订阅、任务、设备或故障。 | — | labView |
 | 上报外部诊断视图可见状态 | `labExternalView` | `POST /scenes/{sceneId}/labs/{labId}/external-view` | 仅由所属视图同步外部平台面板粗粒度状态，不传递登录态、令牌或平台记录 ID。本地对端拒绝。 | — | labView |
-| 发送协议查询 | `query` | `POST /scenes/{sceneId}/labs/{labId}/queries` | 本地上级或客户端已就绪。检索录像必填区间，目录按当前授权过滤。 | — | queryResult timeline |
+| 发送协议查询 | `query` | `POST /scenes/{sceneId}/labs/{labId}/queries` | 仅就绪的本地主控可发起。按租约及授权查询，目录缺批或无业务应答不得回读为完整空列表。 | — | queryResult timeline |
 | 读取目录、能力或录像结果 | `queryResult` | `GET /scenes/{sceneId}/labs/{labId}/queries/{operationId}` | 只读已收到的响应。按 complete 区分对端缺批和本地分页。 | — | 直接返回 |
 | 由测试端发起云台操作 | `remotePtz` | `POST /scenes/{sceneId}/labs/{labId}/ptz` | 要求可控且已授权。本地查 channel。外部另发 PTZ_STATUS 查询，以新查询的 operationId 查 queryResult。 | — | timeline channel |
 | 协议校时、重启或恢复出厂 | `remoteDevice` | `POST /scenes/{sceneId}/labs/{labId}/device-control` | 仅允许本实例受控设备和支持的协议动作。按新代状态、时间或身份读回。 | PC | timeline device |
-| 发起点播、回放、下载或语音 | `play` | `POST /scenes/{sceneId}/labs/{labId}/sessions` | 发起端须为本地上级或客户端，通道匹配且获授权。按本次 sessionId 取证。 | — | session timeline |
+| 发起点播、回放、下载或语音 | `play` | `POST /scenes/{sceneId}/labs/{labId}/sessions` | 本地主控须明确选择授权通道。国标默认 BUILTIN UDP。TCP_PASSIVE 或 TCP_ACTIVE 按接收方确定，旧 TCP 需明确方向。未获支持返回 422，不降级。 | — | session timeline |
 | 本地查看或下载模拟录像 | `localPlayback` | `POST /scenes/{sceneId}/devices/{deviceId}/channels/{channelId}/playback` | 只使用可用索引区间，不向对端发请求，不计入协议指标。下载完成后用 session.fileId 读取文件。 | — | session segments file |
 | 按对象查询媒体会话 | `sessions` | `GET /scenes/{sceneId}/sessions` | 区分发送端、接收端与本地回放，保留近期已释放终态。 | — | 直接返回 |
 | 读取媒体阶段和释放状态 | `session` | `GET /scenes/{sceneId}/sessions/{sessionId}` | 未观测时省略计数。只认本次会话与代次。 | — | 直接返回 |

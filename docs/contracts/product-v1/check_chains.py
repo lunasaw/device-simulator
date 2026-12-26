@@ -300,7 +300,14 @@ def check_chains(spec, cases):
            for c in cases.values() if c["action"] in ("byRequest", "operation") and c["status"] == 200
            for b in [c["body"]]))
     trace = list(csv.DictReader((ROOT / "acceptance.tsv").read_text().splitlines(), delimiter="\t"))
-    expect("all scenarios", [row["AC"] for row in trace] ==
+    # Preserve the original 87 + 9 assertions and exact text before checking the additional rows.
+    from hashlib import sha256
+    historical = (ROOT / "acceptance.tsv").read_bytes().splitlines(keepends=True)[:96 + 1]
+    expect("rc3 scenarios unchanged", sha256(b"".join(historical)).hexdigest() ==
+           "d6729e852ad16d95049fa693ea52d44cd55ffa4ac3d55999c5a1d0fe4f99ab91")
+    expect("rc4 additional scenarios", [row["AC"] for row in trace[96:]] ==
+           [f"EXT-{n:02d}" for n in range(10, 16)])
+    expect("all scenarios", [row["AC"] for row in trace[:96]] ==
            [f"AC-{n:02d}" for n in range(1, 88)] + [f"EXT-{n:02d}" for n in range(1, 10)])
     audit = (ROOT / "audit.md").read_text()
     for prefix, count in (("F", 36), ("P", 18)):
