@@ -81,10 +81,14 @@ public final class LoopbackRtspServer implements AutoCloseable {
 
     public int port() { return listener.getLocalPort(); }
 
+    URI uri(String deviceId, String channelId, String role) {
+        return URI.create(baseUrl + "/" + deviceId + "/" + channelId + "/" + role);
+    }
+
     public URI publish(String deviceId, String channelId, String role) {
-        String path = "/" + deviceId + "/" + channelId + "/" + role;
-        routes.put(path, new Route(deviceId, channelId, role));
-        return URI.create(baseUrl + path);
+        URI uri = uri(deviceId, channelId, role);
+        routes.put(uri.getRawPath(), new Route(deviceId, channelId, role));
+        return uri;
     }
 
     public void unpublishDevice(String deviceId) {

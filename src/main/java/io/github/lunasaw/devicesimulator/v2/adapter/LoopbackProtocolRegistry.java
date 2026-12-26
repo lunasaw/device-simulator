@@ -188,6 +188,7 @@ public final class LoopbackProtocolRegistry {
 
     public void registerGbDevice(GbDeviceEndpoint ep) { gbDevices.put(ep.deviceId(), ep); }
     public void unregisterGbDevice(String deviceId) { gbDevices.remove(deviceId); }
+    void unregisterGbDevice(GbDeviceEndpoint expected) { gbDevices.remove(expected.deviceId(), expected); }
     public GbDeviceEndpoint gbDevice(String deviceId) { return gbDevices.get(deviceId); }
 
     public GbDeviceEndpoint findGbDeviceByGbId(String gbId) {
@@ -199,6 +200,7 @@ public final class LoopbackProtocolRegistry {
 
     public void registerOnvifDevice(OnvifDeviceEndpoint ep) { onvifDevices.put(ep.deviceId(), ep); }
     public void unregisterOnvifDevice(String deviceId) { onvifDevices.remove(deviceId); }
+    void unregisterOnvifDevice(OnvifDeviceEndpoint expected) { onvifDevices.remove(expected.deviceId(), expected); }
     public OnvifDeviceEndpoint onvifDevice(String deviceId) { return onvifDevices.get(deviceId); }
     public List<OnvifDeviceEndpoint> allOnvifDevices() { return new ArrayList<>(onvifDevices.values()); }
 
