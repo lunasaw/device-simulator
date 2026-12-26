@@ -16,6 +16,7 @@ import javax.sip.header.AuthorizationHeader;
 import javax.sip.header.ContactHeader;
 import javax.sip.header.ContentTypeHeader;
 import javax.sip.header.ExpiresHeader;
+import javax.sip.header.ExtensionHeader;
 import javax.sip.header.ToHeader;
 import javax.sip.header.ViaHeader;
 import javax.sip.message.Request;
@@ -458,6 +459,10 @@ final class UpperRegistrationTable implements AutoCloseable {
 
         private Response response(int status) throws Exception {
             Response result = SipRequestUtils.createResponse(status, request);
+            if (Request.REGISTER.equals(request.getMethod()) && request.getHeader("X-GB-Ver") instanceof ExtensionHeader version
+                    && ("2.0".equals(version.getValue()) || "3.0".equals(version.getValue()))) {
+                result.setHeader(SipRequestUtils.createHeader("X-GB-Ver", version.getValue()));
+            }
             ToHeader to = (ToHeader) result.getHeader(ToHeader.NAME);
             if (to != null && to.getTag() == null) to.setTag(UUID.randomUUID().toString());
             return result;

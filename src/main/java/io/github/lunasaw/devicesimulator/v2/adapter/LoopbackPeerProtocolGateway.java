@@ -232,7 +232,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             if (up == null || !up.inScene(sceneId)) {
                 return QueryOutcome.failed("UNREACHABLE", "本地上级未启动或不属于当前场景", true, "检查已生效的上级配置");
             }
-            String targetGbId = resolveGbId(deviceId);
+            String targetGbId = up.registeredId(deviceId);
             if (targetGbId == null) {
                 return QueryOutcome.failed("UNREACHABLE",
                         "目标国标设备未启动或无国标编码，无法执行 " + queryType + " 查询",
@@ -254,10 +254,15 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
             if (up == null || !up.inScene(sceneId) || channelId == null || channelId.isBlank()) return false;
-            String devGbId = resolveGbId(deviceId);
-            String chGbId = resolveChannelGbId(deviceId, channelId, devGbId);
-            if (devGbId == null) return false;
-            return up.sendPtz(devGbId, chGbId, command);
+            String devGbId = up.registeredId(deviceId);
+            if (devGbId == null || registry.stateBridge() == null) return false;
+            String shared = null;
+            for (ObjectNode channel : registry.stateBridge().grantedChannels(deviceId, peerId)) {
+                if (!channelId.equals(channel.path("channelId").asText())) continue;
+                if (shared != null) return false;
+                shared = channel.path("gbId").asText("");
+            }
+            return shared != null && shared.matches("[0-9]{20}") && up.sendPtz(devGbId, shared, command);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
@@ -272,9 +277,10 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                     String protocol, ObjectNode body) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
-            var device = registry.gbDevice(deviceId);
-            return up != null && up.inScene(sceneId) && device != null && "RESTART".equals(body.path("action").asText())
-                    && up.sendReboot(device.gbId());
+            if (up == null || !up.inScene(sceneId) || !"RESTART".equals(body.path("action").asText())
+                    || deviceId == null || registry.gbDevice(deviceId) == null) return false;
+            String registeredId = up.registeredId(deviceId);
+            return registeredId != null && up.sendReboot(registeredId);
         }
         return false;
     }
@@ -305,30 +311,6 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         LocalOnvifClientRuntime oc = onvifClients.get(peerId);
         if (oc == null) return false;
         return oc.unsubscribeEvents(subscriptionRef);
-    }
-
-    private String resolveGbId(String deviceId) {
-        if (deviceId == null) return null;
-        var ep = registry.gbDevice(deviceId);
-        if (ep != null) return ep.gbId();
-        var peer = registry.peer(deviceId);
-        if (peer != null && !peer.serverId().isBlank()) return peer.serverId();
-        return null;
-    }
-
-    private String resolveChannelGbId(String deviceId, String channelId, String fallbackGbId) {
-        var bridge = registry.stateBridge();
-        if (bridge != null && deviceId != null) {
-            ObjectNode view = bridge.deviceView(deviceId);
-            if (view != null) {
-                for (JsonNode ch : view.path("active").path("channels")) {
-                    if (channelId.equals(ch.path("channelId").asText())) {
-                        return ch.path("gbId").asText(fallbackGbId);
-                    }
-                }
-            }
-        }
-        return fallbackGbId;
     }
 
     /** Test/inspection helper returning live registration count observed on a local GB_UPPER. */
@@ -432,6 +414,23 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return registrations.route(deviceGbId) != null;
         }
 
+        /** A local object cannot borrow a dynamic lease sharing only its GB ID. */
+        private String registeredId(String deviceId) {
+            if (deviceId == null) return null;
+            var device = registry.gbDevice(deviceId);
+            if (device != null) {
+                return registeredAt(device.gbId(), device.bindIp(), device.sipPort()) ? device.gbId() : null;
+            }
+            var lower = registry.peer(deviceId);
+            return lower != null && "GB_LOWER".equals(lower.role())
+                    && registeredAt(lower.serverId(), lower.bindIp(), lower.sipPort()) ? lower.serverId() : null;
+        }
+
+        private boolean registeredAt(String gbId, String ip, int port) {
+            RegisteredClient route = registrations.route(gbId);
+            return route != null && route.host().equals(ip) && route.port() == port;
+        }
+
         private void retire(RegisteredClient client) {
             activeDialogs.values().removeIf(d -> d.client().equals(client));
             pendingTx.values().forEach(t -> { if (t.client().equals(client)) t.result().complete(null); });
@@ -466,7 +465,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         SIPMessage msg = LoopbackSipSupport.parseSip(pkt.getData(), pkt.getLength());
                         if (msg instanceof Response resp && resp.getStatusCode() >= 200) {
                             Transaction tx = pendingTx.get(LoopbackSipSupport.TxKey.of(resp));
-                            if (tx != null && tx.client().source().equals(src) && registrations.current(tx.client())) {
+                            ViaHeader via = (ViaHeader) resp.getHeader(ViaHeader.NAME);
+                            if (tx != null && via != null && "UDP".equalsIgnoreCase(via.getTransport())
+                                    && tx.client().source().equals(src) && registrations.current(tx.client())) {
                                 tx.result().complete(resp);
                             }
                         } else if (msg instanceof Request req) {

@@ -6,6 +6,7 @@ import gov.nist.javax.sip.message.SIPMessage;
 import gov.nist.javax.sip.parser.StringMsgParser;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
+import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
 import io.github.lunasaw.gb28181.common.entity.control.instruction.PTZInstructionFormat;
 import io.github.lunasaw.sip.common.utils.SipDigestUtils;
 import io.github.lunasaw.sip.common.utils.SipRequestUtils;
@@ -27,12 +28,12 @@ import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamReader;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.StringReader;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
@@ -44,10 +45,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Shared Sip-Proxy 1.8.12 wire helpers, XXE-safe MANSCDP XML codecs, GB PTZ A.3 codecs, and RTSP client probe. */
 final class LoopbackSipSupport {
+    private static final Set<String> TOP_LEVEL_IDENTITY = Set.of("CmdType", "SN", "DeviceID");
+    private static final Set<String> AUTH_HEADERS = Set.of("authorization", "www-authenticate",
+            "proxy-authorization", "proxy-authenticate", "authentication-info", "proxy-authentication-info");
+
     private LoopbackSipSupport() {}
 
     record TxKey(String callId, long cseq, String method, String branch) {
@@ -80,20 +86,14 @@ final class LoopbackSipSupport {
         if (msg == null) return "";
         String raw = new String(encodeSip(msg), StandardCharsets.UTF_8);
         StringBuilder out = new StringBuilder(Math.min(raw.length(), 4096));
+        boolean privateHeader = false;
         for (String line : raw.split("\\r?\\n")) {
-            String lower = line.toLowerCase(Locale.ROOT);
-            if (lower.startsWith("authorization:")
-                    || lower.startsWith("www-authenticate:")
-                    || lower.startsWith("proxy-authorization:")
-                    || lower.startsWith("proxy-authenticate:")) {
-                int colon = line.indexOf(':');
-                out.append(line, 0, colon + 1).append(" [REDACTED]");
-            } else {
-                out.append(line);
-            }
-            out.append('\n');
+            if (privateHeader && !line.isEmpty() && Character.isWhitespace(line.charAt(0))) continue;
+            int colon = line.indexOf(':');
+            privateHeader = colon > 0 && AUTH_HEADERS.contains(line.substring(0, colon).strip().toLowerCase(Locale.ROOT));
+            out.append(privateHeader ? "[REDACTED]" : line).append('\n');
         }
-        return out.toString().stripTrailing();
+        return LogRingBuffer.redact(out.toString().stripTrailing());
     }
 
     static void assignSequenceAndBranch(Request req, long seq) throws Exception {
@@ -165,14 +165,15 @@ final class LoopbackSipSupport {
         if (raw == null || raw.length == 0 || raw.length > 65536) {
             throw new IllegalArgumentException("Empty or oversized MANSCDP XML");
         }
-        String xml = new String(raw, StandardCharsets.UTF_8).replaceFirst("^\uFEFF", "").strip();
-        if (xml.contains("<!DOCTYPE") || xml.contains("<!ENTITY")) {
+        // Keep the wire bytes until the XML declaration selects GB2312, GB18030 or UTF-8.
+        String markup = new String(raw, StandardCharsets.ISO_8859_1);
+        if (markup.contains("<!DOCTYPE") || markup.contains("<!ENTITY")) {
             throw new IllegalArgumentException("DTD/ENTITY forbidden");
         }
         XMLInputFactory f = XMLInputFactory.newFactory();
         f.setProperty(XMLInputFactory.SUPPORT_DTD, false);
         f.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
-        XMLStreamReader r = f.createXMLStreamReader(new StringReader(xml));
+        XMLStreamReader r = f.createXMLStreamReader(new ByteArrayInputStream(raw));
         try {
             if (r.nextTag() != XMLStreamConstants.START_ELEMENT) throw new IllegalArgumentException("Missing XML root");
             String root = r.getLocalName();
@@ -201,9 +202,14 @@ final class LoopbackSipSupport {
                         currentItem = null;
                     } else if (currentItem != null) {
                         if (!val.isEmpty()) currentItem.put(endTag, val);
+                    } else if (depth == 1 && TOP_LEVEL_IDENTITY.contains(endTag)) {
+                        if (val.isEmpty() || fields.putIfAbsent(endTag, val) != null) {
+                            throw new IllegalArgumentException("Missing or duplicate MANSCDP identity field");
+                        }
                     } else if (depth == 1 && !val.isEmpty()) {
                         fields.put(endTag, val);
-                    } else if (depth == 2 && !val.isEmpty() && !fields.containsKey(endTag)) {
+                    } else if (depth == 2 && !TOP_LEVEL_IDENTITY.contains(endTag)
+                            && !val.isEmpty() && !fields.containsKey(endTag)) {
                         fields.put(endTag, val);
                     }
                     depth--;
