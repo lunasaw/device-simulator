@@ -353,8 +353,12 @@ public final class LabService {
             var route = authorize(sceneId, labId, "query", body);
             String qType = body.path("type").asText();
             String protocol = route.pair().protocol();
-            var response = peers.peerGateway().queryPeerDetailed(sceneId, route.pair().controller().id(),
-                    route.pair().managed().id(), route.channel(), protocol, qType, body);
+            var gateway = peers.peerGateway();
+            String controller = route.pair().controller().id();
+            String managed = route.pair().managed().id();
+            var response = localGbChannelQuery(route.pair(), qType)
+                    ? gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(), route.sharedCode(), protocol, qType, body)
+                    : gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(), protocol, qType, body);
             if (response == null || response.entries() == null) {
                 response = PeerProtocolGateway.QueryOutcome.failed("UNREACHABLE", "未收到业务响应", true, "核对注册与协议连接");
             }
@@ -1437,7 +1441,24 @@ public final class LabService {
         if (pair.registration() != null && lab.leaseId == null) {
             throw LabPairPolicy.prerequisite("观察视图尚未绑定此租约，请重新选择目标");
         }
-        return policy.authorize(pair, action, body);
+        var route = policy.authorize(pair, action, body);
+        boolean ptz = "remotePtz".equals(action) && pair.gb() && pair.managed().device();
+        if (ptz || ("query".equals(action) && localGbChannelQuery(pair, body.path("type").asText()))) {
+            var grants = devices.grantedChannelsForPeer(scene, pair.managed().id(), pair.controller().id());
+            String deviceGbId = pair.managed().active().at("/identity/gbId").asText();
+            if (PeerProtocolGateway.ChannelGrant.resolve(grants, deviceGbId, route.channel(), route.sharedCode()) == null) {
+                throw LabPairPolicy.prerequisite("当前绑定没有唯一的通道授权编码");
+            }
+            JsonNode command = body.has("command") ? body.path("command") : body;
+            if (ptz && command.has("action") && !PeerProtocolGateway.supportsGbPtz(command)) {
+                throw LabPairPolicy.unsupported("当前国标云台仅支持非零方向移动、停止和编号 1–255 的预置位操作");
+            }
+        }
+        return route;
+    }
+
+    private static boolean localGbChannelQuery(LabPairPolicy.Pair pair, String type) {
+        return pair.gb() && pair.managed().device() && ("RECORDINGS".equals(type) || "PRESETS".equals(type));
     }
 
     private boolean isExternalPair(String sceneId, ObjectNode pair) {

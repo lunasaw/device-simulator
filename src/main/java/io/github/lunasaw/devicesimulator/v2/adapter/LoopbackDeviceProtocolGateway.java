@@ -590,6 +590,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             final String registeredId;
             final String targetRef;
             final String credentialRef;
+            final long upperGeneration;
             final String regCallId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
             volatile boolean registered;
             volatile boolean manualOff;
@@ -606,6 +607,8 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 this.serverId = serverId;
                 this.targetRef = targetRef;
                 this.credentialRef = credentialRef;
+                var local = registry.peer(peerId);
+                this.upperGeneration = local == null ? -1 : local.generation();
             }
 
             void cancelKeepalive() {
@@ -883,7 +886,9 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         private BindingSession sessionFor(String bindingId, String peerId, String host, int port,
                                           String serverId, String targetRef, String credentialRef) {
             BindingSession existing = bindings.get(bindingId);
+            var currentUpper = registry.peer(peerId);
             if (existing != null && existing.peerId.equals(peerId) && existing.remotePort == port
+                    && existing.upperGeneration == (currentUpper == null ? -1 : currentUpper.generation())
                     && existing.registeredId.equals(identityFor(peerId))
                     && existing.remoteHost.equals(host) && existing.serverId.equals(serverId)
                     && Objects.equals(existing.targetRef, targetRef) && Objects.equals(existing.credentialRef, credentialRef)) {
@@ -1080,54 +1085,90 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
         }
 
-        private void handleInboundMessage(Request req, InetSocketAddress src) throws Exception {
-            LoopbackSipSupport.ParsedXml xml = LoopbackSipSupport.parseManscdpXml(req.getRawContent());
-            String fromServerId = LoopbackSipSupport.fromUser(req);
-            BindingSession bs = findBindingByRemote(fromServerId, src);
-            if ("Query".equals(xml.root())) {
-                if (bs == null) {
-                    sendReply(SipRequestUtils.createResponse(403, req), src);
-                    return;
-                }
-                sendReply(SipRequestUtils.createResponse(200, req), src);
-                String respXml = buildQueryResponseXml(xml, bs);
-                if (respXml != null) {
-                    scheduler.execute(() -> sendMessageAndAwait(bs, respXml));
-                }
-            } else if ("Control".equals(xml.root()) && "DeviceControl".equals(xml.cmdType())) {
-                String targetGbId = xml.deviceId();
-                String chId = findChannelIdByGbId(targetGbId);
-                var bridge = registry.stateBridge();
-                if (bs != null && bridge != null && chId != null && !bridge.isChannelGranted(deviceId, bs.peerId, chId)) {
-                    sendReply(SipRequestUtils.createResponse(403, req), src);
-                    return;
-                }
-                if (xml.fields().containsKey("PTZCmd") && bridge != null) {
-                    ObjectNode ptzCmd = LoopbackSipSupport.decodeGbPtzHex(xml.fields().get("PTZCmd"));
-                    bridge.applyProtocolPtz(deviceId, chId == null ? firstChannelId() : chId, ptzCmd);
-                } else if (xml.fields().containsKey("TeleBoot") && bridge != null) {
-                    bridge.applyProtocolReboot(deviceId);
-                }
-                sendReply(SipRequestUtils.createResponse(200, req), src);
-                if (bs != null) {
-                    String ackXml = LoopbackSipSupport.manscdp("Response", "DeviceControl", xml.sn(), targetGbId,
-                            LoopbackSipSupport.xmlTag("Result", "OK"));
-                    scheduler.execute(() -> sendMessageAndAwait(bs, ackXml));
-                }
-            } else {
-                sendReply(SipRequestUtils.createResponse(200, req), src);
+        private BindingSession messageBinding(String serverId, InetSocketAddress source) {
+            BindingSession match = null;
+            for (BindingSession bs : bindings.values()) {
+                if (!bs.registered || bs.manualOff || !bs.serverId.equals(serverId)
+                        || bs.remotePort != source.getPort() || !bs.remoteHost.equals(source.getAddress().getHostAddress())) continue;
+                if (match != null) return null;
+                match = bs;
             }
+            if (match == null) return null;
+            if (match.upperGeneration >= 0) {
+                var upper = registry.peer(match.peerId);
+                var controller = registry.upperController(match.peerId);
+                if (upper == null || upper.generation() != match.upperGeneration
+                        || controller == null || !controller.isDeviceRegistered(match.registeredId)) return null;
+            }
+            return match;
         }
 
-        private String buildQueryResponseXml(LoopbackSipSupport.ParsedXml xml, BindingSession bs) {
+        private void handleInboundMessage(Request req, InetSocketAddress src) throws Exception {
+            LoopbackSipSupport.ParsedXml xml = LoopbackSipSupport.parseManscdpXml(req.getRawContent());
+            boolean query = "Query".equals(xml.root());
+            boolean control = "Control".equals(xml.root()) && "DeviceControl".equals(xml.cmdType());
+            if (!query && !control) {
+                sendReply(SipRequestUtils.createResponse(200, req), src);
+                return;
+            }
             var bridge = registry.stateBridge();
+            BindingSession bs = messageBinding(LoopbackSipSupport.fromUser(req), src);
+            String target = xml.deviceId();
+            if (bs == null || bridge == null || !target.equals(LoopbackSipSupport.requestUser(req))
+                    || !target.equals(LoopbackSipSupport.toUser(req))) {
+                sendReply(SipRequestUtils.createResponse(403, req), src);
+                return;
+            }
+
+            boolean ptz = control && xml.fields().containsKey("PTZCmd");
+            boolean channelQuery = query && ("PresetQuery".equals(xml.cmdType()) || "RecordInfo".equals(xml.cmdType()));
+            String channelId = null;
+            if (channelQuery || ptz) {
+                var grant = PeerProtocolGateway.ChannelGrant.resolve(bridge.grantedChannels(deviceId, bs.peerId), bs.registeredId, null, target);
+                if (grant == null || !bridge.isChannelGranted(deviceId, bs.peerId, grant.channelId())) {
+                    sendReply(SipRequestUtils.createResponse(403, req), src);
+                    return;
+                }
+                channelId = grant.channelId();
+            } else if (!bs.registeredId.equals(target)) {
+                sendReply(SipRequestUtils.createResponse(403, req), src);
+                return;
+            }
+
+            if (query) {
+                sendReply(SipRequestUtils.createResponse(200, req), src);
+                String respXml = buildQueryResponseXml(xml, bs, bridge, channelId);
+                scheduler.execute(() -> sendMessageAndAwait(bs, respXml));
+                return;
+            }
+            if (ptz && !xml.fields().containsKey("TeleBoot")) {
+                ObjectNode command;
+                try {
+                    command = LoopbackSipSupport.decodeGbPtzHex(xml.fields().get("PTZCmd"));
+                } catch (IllegalArgumentException invalid) {
+                    sendReply(SipRequestUtils.createResponse(400, req), src);
+                    return;
+                }
+                bridge.applyProtocolPtz(deviceId, channelId, command);
+            } else if (!ptz && "Boot".equals(xml.fields().get("TeleBoot"))) {
+                bridge.applyProtocolReboot(deviceId);
+            } else {
+                sendReply(SipRequestUtils.createResponse(400, req), src);
+                return;
+            }
+            sendReply(SipRequestUtils.createResponse(200, req), src);
+            String ackXml = LoopbackSipSupport.manscdp("Response", "DeviceControl", xml.sn(), target,
+                    LoopbackSipSupport.xmlTag("Result", "OK"));
+            scheduler.execute(() -> sendMessageAndAwait(bs, ackXml));
+        }
+
+        private String buildQueryResponseXml(LoopbackSipSupport.ParsedXml xml, BindingSession bs,
+                                             DeviceStateBridge bridge, String channelId) {
             String sn = xml.sn();
             String targetId = xml.deviceId();
             return switch (xml.cmdType()) {
                 case "Catalog" -> {
-                    List<ObjectNode> granted = (bridge != null && bs != null)
-                            ? bridge.grantedChannels(deviceId, bs.peerId)
-                            : defaultChannelsFromConfig();
+                    List<ObjectNode> granted = bridge.grantedChannels(deviceId, bs.peerId);
                     StringBuilder items = new StringBuilder();
                     for (ObjectNode ch : granted) {
                         String cid = ch.path("channelId").asText("C1");
@@ -1154,7 +1195,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                                 + LoopbackSipSupport.xmlTag("Firmware", activeConfig.path("identity").path("firmware").asText("2.0.0"))
                                 + LoopbackSipSupport.xmlTag("Channel", activeConfig.path("channels").size()));
                 case "DeviceStatus" -> {
-                    ObjectNode view = bridge == null ? null : bridge.deviceView(deviceId);
+                    ObjectNode view = bridge.deviceView(deviceId);
                     String deviceTime = view == null ? Instant.now().toString()
                             : view.path("status").path("deviceTime").asText(Instant.now().toString());
                     boolean online = view == null || "ON".equals(view.path("status").path("power").asText("ON"));
@@ -1165,14 +1206,12 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                                     + LoopbackSipSupport.xmlTag("DeviceTime", deviceTime));
                 }
                 case "PresetQuery" -> {
-                    String chId = findChannelIdByGbId(targetId);
-                    String targetCh = chId == null ? firstChannelId() : chId;
-                    ObjectNode view = bridge == null ? null : bridge.deviceView(deviceId);
+                    ObjectNode view = bridge.deviceView(deviceId);
                     StringBuilder items = new StringBuilder();
                     int count = 0;
                     if (view != null) {
                         for (JsonNode ch : view.path("status").path("channels")) {
-                            if (!targetCh.equals(ch.path("channelId").asText())) continue;
+                            if (!channelId.equals(ch.path("channelId").asText())) continue;
                             for (JsonNode p : ch.path("ptz").path("presets")) {
                                 count++;
                                 items.append("<Item>")
@@ -1188,7 +1227,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                                     + "<PresetList Num=\"" + count + "\">" + items + "</PresetList>");
                 }
                 case "MobilePosition" -> {
-                    ObjectNode view = bridge == null ? null : bridge.deviceView(deviceId);
+                    ObjectNode view = bridge.deviceView(deviceId);
                     JsonNode pos = view == null ? null : view.path("status").path("position");
                     if (pos == null || pos.isMissingNode() || !pos.has("longitude") || !pos.has("latitude")) {
                         yield LoopbackSipSupport.manscdp("Response", "MobilePosition", sn, targetId,
@@ -1204,9 +1243,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 case "RecordInfo" -> {
                     String start = xml.fields().getOrDefault("StartTime", Instant.now().minusSeconds(3600).toString());
                     String end = xml.fields().getOrDefault("EndTime", Instant.now().toString());
-                    String chId = findChannelIdByGbId(targetId);
-                    List<ObjectNode> segs = bridge == null ? List.of()
-                            : bridge.archiveSegments(deviceId, chId == null ? firstChannelId() : chId, start, end);
+                    List<ObjectNode> segs = bridge.archiveSegments(deviceId, channelId, start, end);
                     StringBuilder items = new StringBuilder();
                     for (ObjectNode s : segs) {
                         items.append("<Item>")
@@ -1350,17 +1387,6 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         private String firstChannelId() {
             JsonNode chs = activeConfig.path("channels");
             return chs.size() > 0 ? chs.get(0).path("channelId").asText("C1") : "C1";
-        }
-
-        private List<ObjectNode> defaultChannelsFromConfig() {
-            List<ObjectNode> out = new ArrayList<>();
-            for (JsonNode ch : activeConfig.path("channels")) {
-                out.add(StrictJson.obj()
-                        .put("channelId", ch.path("channelId").asText("C1"))
-                        .put("gbId", ch.path("gbId").asText(gbId))
-                        .put("online", ch.path("enabled").asBoolean(true)));
-            }
-            return out;
         }
 
         @Override

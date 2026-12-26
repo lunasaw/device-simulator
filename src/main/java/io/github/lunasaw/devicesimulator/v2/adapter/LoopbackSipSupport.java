@@ -266,8 +266,9 @@ final class LoopbackSipSupport {
 
     /** Encodes a DS2PtzCommand ObjectNode into a GB/T 28181 A.3 16-char hex instruction via Sip-Proxy PTZInstructionFormat. */
     static String encodeGbPtzHex(ObjectNode cmd) {
-        String action = cmd.path("action").asText("STOP");
-        byte code = 0, d1 = 0, d2 = 0, d3 = 0;
+        if (!PeerProtocolGateway.supportsGbPtz(cmd)) throw new IllegalArgumentException("Unsupported GB PTZ command");
+        String action = cmd.path("action").asText();
+        byte code, d1 = 0, d2 = 0, d3 = 0;
         switch (action) {
             case "STOP" -> code = 0;
             case "MOVE" -> {
@@ -285,25 +286,17 @@ final class LoopbackSipSupport {
             }
             case "SAVE_PRESET" -> {
                 code = (byte) 0x81;
-                d2 = (byte) parsePresetByte(cmd.path("presetId").asText("1"));
+                d2 = (byte) PeerProtocolGateway.gbPresetSlot(cmd);
             }
             case "CALL_PRESET" -> {
                 code = (byte) 0x82;
-                d2 = (byte) parsePresetByte(cmd.path("presetId").asText("1"));
+                d2 = (byte) PeerProtocolGateway.gbPresetSlot(cmd);
             }
             case "DELETE_PRESET" -> {
                 code = (byte) 0x83;
-                d2 = (byte) parsePresetByte(cmd.path("presetId").asText("1"));
+                d2 = (byte) PeerProtocolGateway.gbPresetSlot(cmd);
             }
-            case "CRUISE" -> {
-                code = (byte) 0x88;
-                d1 = 1;
-            }
-            case "SCAN" -> {
-                code = (byte) 0x89;
-                d1 = 1;
-            }
-            default -> code = 0;
+            default -> throw new IllegalArgumentException("Unsupported GB PTZ command");
         }
         PTZInstructionFormat fmt = new PTZInstructionFormat(1, code, d1, d2, d3);
         fmt.recalculateChecksum();
@@ -316,33 +309,30 @@ final class LoopbackSipSupport {
             throw new IllegalArgumentException("Invalid GB PTZCmd hex");
         }
         PTZInstructionFormat ptz = PTZInstructionFormat.fromHexString(hex);
-        if (!ptz.isValid()) throw new IllegalArgumentException("Invalid GB PTZCmd checksum");
+        if (!ptz.isValid() || ptz.getCombinationCode1() != 15 || ptz.getFullAddress() != 1) {
+            throw new IllegalArgumentException("Invalid GB PTZCmd header, address or checksum");
+        }
         int code = Byte.toUnsignedInt(ptz.getInstructionCode());
         int x = Byte.toUnsignedInt(ptz.getData1());
         int y = Byte.toUnsignedInt(ptz.getData2());
         int z = ptz.getData3() & 0x0F;
         if (code == 0) return StrictJson.obj().put("action", "STOP");
         if (code < 64) {
+            if ((code & 0x03) == 0x03 || (code & 0x0C) == 0x0C || (code & 0x30) == 0x30) {
+                throw new IllegalArgumentException("Conflicting GB PTZ directions");
+            }
             double pan = ((code & 0x01) != 0 ? (x / 255.0) : (code & 0x02) != 0 ? -(x / 255.0) : 0.0);
             double tilt = ((code & 0x08) != 0 ? (y / 255.0) : (code & 0x04) != 0 ? -(y / 255.0) : 0.0);
             double zoom = ((code & 0x10) != 0 ? (z / 15.0) : (code & 0x20) != 0 ? -(z / 15.0) : 0.0);
             return StrictJson.obj().put("action", "MOVE").put("pan", pan).put("tilt", tilt).put("zoom", zoom);
         }
+        if (code >= 0x81 && code <= 0x83 && y == 0) throw new IllegalArgumentException("Invalid GB preset number");
         return switch (code) {
             case 0x81 -> StrictJson.obj().put("action", "SAVE_PRESET").put("presetId", "P" + y).put("name", "Preset " + y);
             case 0x82 -> StrictJson.obj().put("action", "CALL_PRESET").put("presetId", "P" + y);
             case 0x83 -> StrictJson.obj().put("action", "DELETE_PRESET").put("presetId", "P" + y);
-            case 0x88 -> StrictJson.obj().put("action", "CRUISE").put("speed", 0.5);
-            case 0x89 -> StrictJson.obj().put("action", "SCAN").put("speed", 0.5);
-            default -> StrictJson.obj().put("action", "STOP");
+            default -> throw new IllegalArgumentException("Unsupported GB PTZ instruction");
         };
-    }
-
-    private static int parsePresetByte(String presetId) {
-        if (presetId == null) return 1;
-        String digits = presetId.replaceAll("[^0-9]", "");
-        if (digits.isEmpty()) return 1;
-        return Math.max(1, Math.min(255, Integer.parseInt(digits)));
     }
 
     /** Lightweight real SDP parser for loopback INVITE/200 OK exchanges. */

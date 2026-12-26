@@ -253,6 +253,12 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     @Override
     public QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
                                           String protocol, String queryType, ObjectNode queryBody) {
+        return queryPeerDetailed(sceneId, peerId, deviceId, channelId, null, protocol, queryType, queryBody);
+    }
+
+    @Override
+    public QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
+                                          String sharedCode, String protocol, String queryType, ObjectNode queryBody) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
             if (up == null || !up.inScene(sceneId)) {
@@ -264,7 +270,14 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         "目标国标设备未启动或无国标编码，无法执行 " + queryType + " 查询",
                         true, "先启动设备并确认设备已向当前本地上级注册");
             }
-            return up.executeQueryDetailed(sceneId, deviceId, client, channelId, queryType, queryBody);
+            String targetGbId = client.deviceGbId();
+            if (("RECORDINGS".equals(queryType) || "PRESETS".equals(queryType))
+                    && (sharedCode != null || registry.gbDevice(deviceId) != null)) {
+                var grant = currentGrant(deviceId, peerId, client, channelId, sharedCode);
+                if (grant == null) return channelDenied();
+                targetGbId = grant.sharedCode();
+            }
+            return up.executeQueryDetailed(sceneId, deviceId, client, channelId, targetGbId, queryType, queryBody);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
@@ -274,26 +287,34 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         return null;
     }
 
+    private ChannelGrant currentGrant(String deviceId, String peerId, RegisteredClient client,
+                                      String channelId, String sharedCode) {
+        var device = registry.gbDevice(deviceId);
+        var bridge = registry.stateBridge();
+        if (channelId == null || channelId.isBlank() || bridge == null || device == null
+                || !device.gbIdFor(peerId).equals(client.deviceGbId()) || device.sipPort() != client.port()
+                || !device.bindIp().equals(client.host())) return null;
+        var grant = ChannelGrant.resolve(bridge.grantedChannels(deviceId, peerId),
+                device.gbIdFor(peerId), channelId, sharedCode);
+        // Reading grants may call back into the service and replace the device or its bridge.
+        return device.equals(registry.gbDevice(deviceId)) && bridge == registry.stateBridge() ? grant : null;
+    }
+
+    private static QueryOutcome channelDenied() {
+        return QueryOutcome.failed("NOT_SHARED", "当前绑定没有唯一的通道授权编码", false, "核对上级绑定与通道授权");
+    }
+
     @Override
     public boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
                                  String protocol, ObjectNode command) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
             if (up == null || !up.inScene(sceneId) || channelId == null || channelId.isBlank()) return false;
-            var device = deviceId == null ? null : registry.gbDevice(deviceId);
-            var bridge = registry.stateBridge();
-            if (device == null || bridge == null) return false;
-            RegisteredClient client = up.registeredAt(device.gbIdFor(peerId), device.bindIp(), device.sipPort());
+            if (!PeerProtocolGateway.supportsGbPtz(command)) return false;
+            RegisteredClient client = up.registeredClient(deviceId);
             if (client == null) return false;
-            String shared = null;
-            for (ObjectNode channel : bridge.grantedChannels(deviceId, peerId)) {
-                if (!channelId.equals(channel.path("channelId").asText())) continue;
-                if (shared != null) return false;
-                shared = channel.path("gbId").asText("");
-            }
-            // Revalidate after the service callback, and keep the original lease through the actual send.
-            return shared != null && shared.matches("[0-9]{20}") && device.equals(registry.gbDevice(deviceId))
-                    && bridge == registry.stateBridge() && up.sendPtz(client, shared, command);
+            var grant = currentGrant(deviceId, peerId, client, channelId, null);
+            return grant != null && up.sendPtz(client, grant.sharedCode(), command);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
@@ -545,8 +566,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         QueryOutcome executeQueryDetailed(String sceneId, String deviceId, RegisteredClient rc, String channelId,
-                                          String queryType, ObjectNode queryBody) {
-            String targetGbId = rc.deviceGbId();
+                                          String targetGbId, String queryType, ObjectNode queryBody) {
             String cmdType = switch (queryType) {
                 case "CATALOG" -> "Catalog";
                 case "DEVICE_INFO" -> "DeviceInfo";
@@ -596,6 +616,17 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     return QueryOutcome.failed("PEER_REJECTED",
                             "设备返回 " + cmdType + " 查询错误结果",
                             false, "检查设备状态及查询参数后重试");
+                }
+                if (!targetGbId.equals(rc.deviceGbId())) {
+                    // Never relabel a reply after a grant changed, or an item naming another channel.
+                    var grant = currentGrant(deviceId, peerId, rc, channelId, targetGbId);
+                    if (grant == null || !registrations.current(rc)) return channelDenied();
+                    // Preset items inherit the top-level ID. RecordInfo identifies each segment separately.
+                    String inherited = "PresetQuery".equals(cmdType) ? targetGbId : null;
+                    if (parsed.items().stream().anyMatch(item -> !targetGbId.equals(item.getOrDefault("DeviceID", inherited)))) {
+                        return QueryOutcome.failed("PEER_REJECTED", "无法确认查询结果的通道归属", false, "核对业务响应中的通道编码");
+                    }
+                    channelId = grant.channelId();
                 }
                 List<ObjectNode> entries = new ArrayList<>();
                 if ("Catalog".equals(cmdType)) {
