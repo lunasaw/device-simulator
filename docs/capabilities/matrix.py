@@ -9,6 +9,8 @@ from xml.etree import ElementTree
 
 import yaml
 
+import peer_lab
+
 DOC = Path(__file__).resolve().parents[1]
 CAP = DOC / "capabilities"
 SECTIONS = {"GB": "gb28181", "ONVIF": "onvif", "MEDIA": "media", "CORE": "core"}
@@ -68,6 +70,7 @@ def check_archive(groups, sdk):
 
 
 def check(data):
+    methods = peer_lab.validate(data.get("peer_lab"), DOC.parent)
     pom = ElementTree.parse(DOC.parent / "pom.xml")
     for sdk in ("sip", "onvif"):
         version = pom.findtext(f"./{{*}}properties/{{*}}{sdk}.version")
@@ -128,6 +131,7 @@ def check(data):
             if key.startswith("T-") or key[-1].isdigit():
                 require(key in tasks or key in ids, str(path) + " " + key)
     print(f"{len(ids)} capabilities, {len(cases)} cases, {len(tasks)} task groups")
+    return methods
 
 
 def criterion(c):
@@ -194,19 +198,29 @@ def render(groups, sdk):
     yield DOC/"roadmap/development-backlog.md", blocks
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--write", action="store_true", help="仅重建生成的 Markdown")
-    opts = ap.parse_args()
+    ap.add_argument("--surefire-dir", type=Path, help="OfflineSurefire 产生的 XML 报告目录（须配合 --xml-suffix）")
+    ap.add_argument("--xml-suffix", help="OfflineSurefire 指定的报告后缀（匹配 TEST-*-<suffix>.xml）")
+    opts = ap.parse_args(argv)
+    if opts.surefire_dir is not None and not opts.xml_suffix:
+        ap.error("--surefire-dir 必须配合 --xml-suffix 使用")
     data = yaml.load((CAP/"capabilities.yaml").read_text(encoding="utf8"), Loader=Unique)
-    check(data)
+    methods = check(data)
     check_archive(data["groups"], data["sdk"])
-    for path, blocks in render(data["groups"], data["sdk"]):
+    views = [*render(data["groups"], data["sdk"]), *peer_lab.render(data["peer_lab"], DOC)]
+    for path, blocks in views:
         value = "\n\n".join(blocks)+"\n"
         if opts.write:
             path.write_text(value, encoding="utf8")
         else:
             require(path.is_file() and path.read_text(encoding="utf8") == value, f"请重新生成 {path.name}")
+    print(f"Peer/Lab: {len(data['peer_lab'])} capabilities, {len(methods)} unique JUnit methods, {sum(methods.values())} invocations")
+    if opts.xml_suffix:
+        reports_dir = opts.surefire_dir if opts.surefire_dir is not None else DOC.parent / "target" / "surefire-reports"
+        summary = peer_lab.audit_xml(methods, reports_dir, opts.xml_suffix)
+        print(f"Peer/Lab XML ({opts.xml_suffix}): {summary['methods']} methods, {summary['passed']}/{summary['invocations']} invocations passed across {summary['files']} reports")
 
 
 if __name__ == "__main__":

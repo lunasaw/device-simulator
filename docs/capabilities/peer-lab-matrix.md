@@ -1,0 +1,48 @@
+# 模拟端角色与协议实验室能力矩阵（Peer / Lab）
+
+由 [capabilities.yaml](../capabilities/capabilities.yaml) 顶层 `peer_lab` 生成，修改源后请重新生成。本视图与原 204 条设备 Mock 归档、27 组设备矩阵相互独立，不代表协议联调或独立 QA 签收。
+
+当前共登记 **18** 项分阶段能力，关联 **356** 个去重 JUnit 测试方法（共 **654** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+
+| 当前状态 | 条数 |
+| --- | --- |
+| 已实现，待独立 QA | 18 |
+
+| 阶段 | 条数 |
+| --- | --- |
+| Phase 1 | 18 |
+
+| 路径 | 覆盖能力数 |
+| --- | --- |
+| C1 | 18 |
+| C2 | 13 |
+| C3 | 16 |
+| C4 | 18 |
+| C5 | 12 |
+| C6 | 16 |
+| C7a | 12 |
+| C7b | 12 |
+| C8 | 10 |
+
+## Phase 1 · 18 项
+
+| 编号与能力 | 模块 | 路径 | rc.4 操作 | 主要实现位置 | 状态 | 验收用例 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `PL-001` 配对方向与非法组合拦截 | PAIR | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `openLab`、`quickPair`、`labView`、`closeLab`、`queryResult`、`subscribe` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabPairPolicy.java` | 已实现，待独立 QA | [TC-PL-001](../acceptance/peer-lab-cases.md#tc-pl-001)（11 方法 / 31 次） |
+| `PL-002` 通道前置条件、外部主控禁代发与撤权隔离 | PAIR | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `remotePtz`、`play`、`query`、`remoteDevice`、`subscribe`、`noteManualStep`、`extract`、`openPreview`、`previewLease`、`playbackControl`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabService.java` | 已实现，待独立 QA | [TC-PL-002](../acceptance/peer-lab-cases.md#tc-pl-002)（11 方法 / 48 次） |
+| `PL-003` 关系方向投影、多维过滤与显式配对冲突 | PAIR | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `relations`、`labs`、`sessions`、`subscriptions`、`quickPair` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/RelationIndex.java` | 已实现，待独立 QA | [TC-PL-003](../acceptance/peer-lab-cases.md#tc-pl-003)（6 方法 / 14 次） |
+| `PL-004` 去除协议无应答与无路由伪造成功 | HONESTY | C1、C2、C3、C4、C5、C6、C7a、C7b | `query`、`queryResult`、`remotePtz`、`remoteDevice`、`play`、`stopSession`、`timeline`、`extract` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-004](../acceptance/peer-lab-cases.md#tc-pl-004)（12 方法 / 20 次） |
+| `PL-005` 去除媒体与回放伪造计数并保留真实观测边界 | HONESTY | C1、C2、C3、C4、C6、C7a、C7b、C8 | `play`、`session`、`playbackControl`、`stopSession`、`localPlayback`、`exportHistory` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackMediaSessionGateway.java` | 已实现，待独立 QA | [TC-PL-005](../acceptance/peer-lab-cases.md#tc-pl-005)（42 方法 / 66 次） |
+| `PL-006` 本地国标通道授权路由与指令严格校验 | HONESTY | C1、C4 | `query`、`queryResult`、`remotePtz`、`remoteDevice`、`configureDevice` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackDeviceProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-006](../acceptance/peer-lab-cases.md#tc-pl-006)（19 方法 / 68 次） |
+| `PL-007` 目标能力预检、版本/Profile 约束与无探测隔离 | CAP | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `capabilities`、`openLab`、`quickPair`、`play`、`query`、`peerPower`、`discover` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/TargetCapabilities.java` | 已实现，待独立 QA | [TC-PL-007](../acceptance/peer-lab-cases.md#tc-pl-007)（20 方法 / 36 次） |
+| `PL-008` 本地 GB_UPPER 配置、监听端口分配与失败回滚 | UPPER | C1、C3、C4、C6 | `createPeer`、`configurePeer`、`applyPeer`、`deletePeer`、`peerPower`、`peer`、`peers`、`configureSettings`、`applySettings`、`runScene` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerService.java` | 已实现，待独立 QA | [TC-PL-008](../acceptance/peer-lab-cases.md#tc-pl-008)（36 方法 / 41 次） |
+| `PL-009` 本地 GB_UPPER 鉴权模式、准入清单与应答策略 | UPPER | C1、C3、C4、C6 | `createPeer`、`configurePeer`、`applyPeer`、`peerPower`、`credentials` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerConfiguration.java` | 已实现，待独立 QA | [TC-PL-009](../acceptance/peer-lab-cases.md#tc-pl-009)（18 方法 / 28 次） |
+| `PL-010` 本地 GB_UPPER 注册租约生命周期、重传去重与过期安全 | UPPER | C1、C3、C4、C6 | `registrations`、`peer`、`peerPower`、`timeline`、`query` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/UpperRegistrationTable.java` | 已实现，待独立 QA | [TC-PL-010](../acceptance/peer-lab-cases.md#tc-pl-010)（16 方法 / 25 次） |
+| `PL-011` 本地 GB_UPPER 注册投影与入站 Case 隔离取证 | UPPER | C1、C3、C4、C6 | `registrations`、`timeline`、`evidence`、`peer`、`peers` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/RegistrationIndex.java` | 已实现，待独立 QA | [TC-PL-011](../acceptance/peer-lab-cases.md#tc-pl-011)（31 方法 / 57 次） |
+| `PL-012` 下级入站准入、指定 SIP 端口与设备传输约束 | UPPER | C1、C2、C4、C5 | `createPeer`、`configurePeer`、`lowerRegistration`、`registration`、`configureDevice`、`applyDevice` | `src/main/java/io/github/lunasaw/devicesimulator/v2/domain/DeviceService.java` | 已实现，待独立 QA | [TC-PL-012](../acceptance/peer-lab-cases.md#tc-pl-012)（11 方法 / 19 次） |
+| `PL-013` 凭据只写生命周期、私钥文件与外部别名边界 | CRED | C1、C2、C3、C4、C5、C6、C7a、C7b | `createPeer`、`configurePeer`、`applyPeer`、`deletePeer`、`peer`、`peers`、`credentials`、`backup`、`restore` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerSecrets.java` | 已实现，待独立 QA | [TC-PL-013](../acceptance/peer-lab-cases.md#tc-pl-013)（27 方法 / 34 次） |
+| `PL-014` 全链路输出脱敏与便携导入导出隔离 | CRED | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `configurePeer`、`timeline`、`capture`、`evidence`、`exportHistory`、`exportInventory`、`exportReport`、`importReport`、`backup`、`restore`、`configureSettings`、`stageFile` | `src/main/java/io/github/lunasaw/devicesimulator/v2/http/Redaction.java` | 已实现，待独立 QA | [TC-PL-014](../acceptance/peer-lab-cases.md#tc-pl-014)（27 方法 / 65 次） |
+| `PL-015` CLI 凭据安全输入、输出脱敏与实验室契约恢复 | CLI | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `createPeer`、`configurePeer`、`peer`、`peers`、`openLab`、`quickPair`、`labView`、`capabilities`、`byRequest`、`operation`、`query`、`queryResult`、`timeline`、`evidence`、`previewContent`、`lowerRegistration` | `src/main/java/io/github/lunasaw/devicesimulator/v2/cli/V2Cli.java` | 已实现，待独立 QA | [TC-PL-015](../acceptance/peer-lab-cases.md#tc-pl-015)（42 方法 / 62 次） |
+| `PL-016` rc.4 契约消费校验与外部 ONVIF 直连 address.ip 统一 | ONVIF | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `createPeer`、`configurePeer`、`applyPeer`、`peer`、`openLab`、`capabilities`、`play`、`sessions` | `src/main/java/io/github/lunasaw/devicesimulator/v2/http/OpenApiSchemaValidator.java` | 已实现，待独立 QA | [TC-PL-016](../acceptance/peer-lab-cases.md#tc-pl-016)（26 方法 / 38 次） |
+| `PL-017` Web1 测试端角色管理、上级配置抽屉与详情页签 | WEB1 | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `createPeer`、`configurePeer`、`applyPeer`、`deletePeer`、`peer`、`peers`、`peerPower`、`registrations`、`timeline`、`configureDevice`、`configureSettings` | `web/src/views/peers/PeersView.vue` | 已实现，待独立 QA | [TC-PL-017](../acceptance/peer-lab-cases.md#tc-pl-017)（5 方法 / 12 次） |
+| `PL-018` Web1 实验室显式配对入口与注册/控制权限边界 | WEB1 | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `openLab`、`quickPair`、`labView`、`capabilities`、`relations`、`registration`、`previewLease`、`noteManualStep` | `web/src/views/lab/ProtocolLabView.vue` | 已实现，待独立 QA | [TC-PL-018](../acceptance/peer-lab-cases.md#tc-pl-018)（4 方法 / 9 次） |

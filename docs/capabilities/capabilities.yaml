@@ -3520,3 +3520,1004 @@ groups:
     mock_contract: "六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收"
     acceptance: 选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收
     case: TC-CORE-LOAD-003
+peer_lab:
+- id: PL-001
+  module: PAIR
+  phase: Phase 1
+  name: 配对方向与非法组合拦截
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabPairPolicy.java
+  actions:
+  - openLab
+  - quickPair
+  - labView
+  - closeLab
+  - queryResult
+  - subscribe
+  status: 已实现，待独立 QA
+  positive: 九条合法配对按统一 managedSide/controllerSide 方向打开观测视图、同视图复用并独立关闭，不自动启动媒体；openLab 与 quickPair 使用同一协议与角色预检
+  negative: 设备配下级、反向配对、双外部、混协议、双 DEVICE、未启用协议均返回 422 ROLE_MISMATCH 且无会话/测试端副作用；跨场景对象返回 403 TARGET_DENIED；无绑定上级与无关实验室无法借现有通道执行或读取查询结果
+  limit: 仅覆盖进程内服务层配对、绑定与视图隔离，不含 Phase 2A 动态外部注册实体与真实跨机信令
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#invalidPairIsRejectedBeforeOpening: 5
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#invalidQuickPairNeverCreatesACounterpart: 5
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#bothEntrypointsCheckTheEnabledProtocol: 2
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#pairCannotClaimAnEndpointFromAnotherScene: 2
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#legalObservationCanBeReusedAndClosedWithoutStartingMedia: 9
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#channelExistenceDoesNotGrantAnUnboundGbUpperAccess: 3
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#unboundUpperCannotEnumerateOrUseAChannel: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#queryResultCannotBeReadFromAnUnrelatedLab: 1
+    io.github.lunasaw.devicesimulator.v2.lab.ProtocolPermissionTest#quickDeviceObservationDoesNotSelectTheFirstChannel: 1
+    io.github.lunasaw.devicesimulator.v2.lab.ProtocolPermissionTest#localObservationDoesNotBypassAnUnregisteredBinding: 1
+    io.github.lunasaw.devicesimulator.v2.lab.ProtocolPermissionTest#rejectedAndClosedViewsCannotCreateMoreSubscriptions: 1
+- id: PL-002
+  module: PAIR
+  phase: Phase 1
+  name: 通道前置条件、外部主控禁代发与撤权隔离
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabService.java
+  actions:
+  - remotePtz
+  - play
+  - query
+  - remoteDevice
+  - subscribe
+  - noteManualStep
+  - extract
+  - openPreview
+  - previewLease
+  - playbackControl
+  - stopSession
+  status: 已实现，待独立 QA
+  positive: 显式选择已获准通道或 Profile 时可执行点播并按被管通道提取步骤；外部主控路径仅允许手工标注且保留外部主体与 UNCONFIRMED；撤权与停机仅释放受影响绑定与对应视图预览租约
+  negative: 未选通道直接云台或点播在建会话前返回 422 PRECONDITION（外部主控返回 ROLE_MISMATCH），不默认回退 C1；外部主控 C2/C5/C8 发起 query/remotePtz/play/remoteDevice/subscribe 均返回 422 ROLE_MISMATCH 且无出站动作；撤权后旧回放控制与跨视图预览租约均被拒绝
+  limit: 仅覆盖隔离替身与内存会话/预览租约控制，真实外部入站 INVITE/ACK 会话归于 Phase 2A
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#ptzCannotDefaultToAChannel: 9
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#playCannotDefaultToAChannel: 9
+    ? io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#externalControllerCannotBeImpersonatedEvenWithAnExplicitChannel
+    : 15
+    ? io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#manualPlayNoteKeepsTheExternalControllerAndCannotConfirmPlayback
+    : 3
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#liveSessionAndExtractIdentifyTheManagedChannel: 6
+    io.github.lunasaw.devicesimulator.v2.lab.AccessRevocationTest#grantWithdrawalOnlyReleasesTheAffectedBinding: 1
+    io.github.lunasaw.devicesimulator.v2.lab.AccessRevocationTest#reRegistrationCannotResurrectOldReplayControl: 1
+    io.github.lunasaw.devicesimulator.v2.lab.AccessRevocationTest#receiverLeaseBelongsToTheExactViewAndLab: 1
+    io.github.lunasaw.devicesimulator.v2.lab.AccessRevocationTest#releasedSessionCannotOpenANewReceiverLease: 1
+    io.github.lunasaw.devicesimulator.v2.lab.AccessRevocationTest#unrelatedRegistrationRejectedBeforeMutationOrLabRecording: 1
+    io.github.lunasaw.devicesimulator.v2.lab.AccessRevocationTest#stoppingTheUpperRetiresOnlyItsDialogsAndRelations: 1
+- id: PL-003
+  module: PAIR
+  phase: Phase 1
+  name: 关系方向投影、多维过滤与显式配对冲突
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/peer/RelationIndex.java
+  actions:
+  - relations
+  - labs
+  - sessions
+  - subscriptions
+  - quickPair
+  status: 已实现，待独立 QA
+  positive: 九条合法形态均生成唯一方向关系且不暗填 channelId；relations、labs、sessions、subscriptions 先做参与者/授权/时间窗交集再分页
+  negative: 无绑定且存在多个候选对端时 quickPair 按契约冲突码要求显式选择，不默认挑第一条；不凭空伪造候选关系或把通道标识混同为参与端
+  limit: 基于当前注册快照与内存索引验证，动态临时租约的保存与多上级级联拓扑在 Phase 2A/3 扩展
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#allValidShapesHaveOneDirectionalRelationWithoutImplicitChannel: 9
+    io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#grantsAndBothEndsFilterRelationsWithoutInventingCandidates: 1
+    io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#labFiltersIntersectBothParticipantsTimeRangeAndRelation: 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#sessionFiltersDistinguishParticipantsFromChannelsAndRejectFalseActivity
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#unboundQuickPairRequiresExplicitChoiceAndUsesTheContractConflictCode
+    : 1
+    io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#subscriptionFiltersApplyBeforePaging: 1
+- id: PL-004
+  module: HONESTY
+  phase: Phase 1
+  name: 去除协议无应答与无路由伪造成功
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java
+  actions:
+  - query
+  - queryResult
+  - remotePtz
+  - remoteDevice
+  - play
+  - stopSession
+  - timeline
+  - extract
+  status: 已实现，待独立 QA
+  positive: C3/C4/C6 查询时间线与提取均归属真实上级并指向被管对端；重启等线缆命令核对实际回包发送方；网关发送成功后再发布 SIP 发送事件
+  negative: 缺少业务应答或网关静默时记 FAILED/TIMEOUT 与 complete=false，禁止回读本地设备冒充空目录或修改物理姿态；无路由、缺失上级、邀请/停播发送失败、借用本地地址或非本端租约以及 ACK 期间租约退役均显式失败且不复活对话
+  limit: 使用隔离 SIP 替身与内存网关验证，不覆盖真实网络超时与多批 Catalog 汇聚
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#absentBusinessReplyIsNotACompleteEmptyDirectory: 5
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#gbQueryIsOwnedByTheUpperAndAddressedToTheManagedPeer: 3
+    io.github.lunasaw.devicesimulator.v2.lab.ProtocolPermissionTest#silentGatewayCannotConfirmQueriesOrMutateTheLocalDevice: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#noRouteOrUnsupportedOperationCannotProduceSuccess: 3
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#inviteCannotUseLocalRegistryAddressInsteadOfAnActiveLease
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#restartUsesTheWireCommandAndChecksTheActualSenderOfTheReply
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#inviteTimeoutCannotInventAnInboundSipMessage: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#missingUpperReturnsAnExplicitFailure: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#localInviteCannotBorrowAnInboundLeaseFromADifferentEndpoint
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#failedInviteSendDoesNotReportSentOrLeakTheException: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#failedByeSendDoesNotReportSent: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperCommandRoutingTest#leaseRetiredDuringAckObservationCannotResurrectTheDialog
+    : 1
+- id: PL-005
+  module: HONESTY
+  phase: Phase 1
+  name: 去除媒体与回放伪造计数并保留真实观测边界
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackMediaSessionGateway.java
+  actions:
+  - play
+  - session
+  - playbackControl
+  - stopSession
+  - localPlayback
+  - exportHistory
+  status: 已实现，待独立 QA
+  positive: C3/C6/C7b 本地接收端即使对端为外部发送端仍按实际观测标为 OBSERVED；区分 SEND、FIRST_PACKET、DEMUX、DECODE 与 SIGNAL_ONLY；本地回放按真实模拟采样导出，未释放完的会话与场景清理可幂等重试
+  negative: 删除外部不可观测的固定 16 包假计数；无测量样本、无路由、未知 Profile、早退读流、仅收包未解码均不得编造成功或收包超时；不支持的传输/方向/媒体引擎/回放倍速或控制指令拒绝于派发前且不静默降级；已释放会话不可恢复
+  limit: 隔离媒体桩与合成采样验证，不含真实 RTP/RTSP 实收与 Phase 2B 可选 ZLM 引擎
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#localReceiverIsObservableEvenWithAnExternalSender: 3
+    io.github.lunasaw.devicesimulator.v2.lab.ProtocolPermissionTest#requestedMediaTransportIsNeverSilentlyReplaced: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#defaultAdapterCannotReportAnExchangeWithoutMeasurements
+    : 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#defaultAdapterSkipsMediaButDoesNotConfirmUnobservedSignalling
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#unobservableReceiverIsNotEvidenceOfASend: 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#missingRouteFailsSignallingWithoutMarkingTheReceiverObserved
+    : 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#unsupportedCombinationsNeverFallBackToAnotherTransportOrDirection
+    : 8
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#stoppingAnUnknownSessionDoesNotConfirmRemoteReleaseOrDeleteForeignState
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#unobservedControlCannotSucceed: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#failedOrUnsupportedPlaybackControlCannotFallThroughAsSuccess
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#nonBuiltinEngineIsNeverSilentlyDowngraded: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#explicitSenderOnlySampleDoesNotInventTimestampsOrStageDurations
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#completeEmptyWindowTimesOutOnlyOnTheReceiver: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#suppliedDecoderMeasurementsAreIndependentOfAnUnobservableSender
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#signalOnlyInvitesTheGrantedChannelWithNoMediaLease: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#expiredRegistrationCannotBeBypassedViaTheLocalDeviceRegistry
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#missingChannelMappingNeverUsesTheDeviceCode: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#failedInviteKeepsItsReasonAndNeverEchoesPeerText: 5
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#onvifReceivedPacketsAreNotSenderOrDecoderMeasurements
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#earlyEndOfRtspReadIsNotAnObservedZeroPacketWindow: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#unknownProfileCannotSelectTheFirstStreamInstead: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#suppliedRatesUseTheActualSampleDurationOnEachSide: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#onlyAnEncodedUnitCanAddADemuxCheckpoint: 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#interruptedRtspReadIsNotAnActiveSessionOrAConfirmedSend
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#failedGbReaderReleasesItsResourcesWithoutClaimingATimeout
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#replayControlReportsOnlyImplementedAndAcknowledgedActions
+    : 4
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#invitationExceptionNeverLeaksOrLeavesAMediaLease: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#closingAReaderMustNotRemoveAReplacementBuffer: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.RtspObservationTest#interleavedReaderChecksNegotiatedTrackAndCountsReceiptOnly
+    : 2
+    io.github.lunasaw.devicesimulator.v2.adapter.RtspObservationTest#udpReaderOnlyCountsTheNegotiatedSourcePort: 2
+    io.github.lunasaw.devicesimulator.v2.adapter.RtspObservationTest#nvrProbeDistinguishesUnobservedDecoderAndEarlyReaderExit: 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.RtspObservationTest#defaultDeviceProbeCannotMarkTheNvrOnlineWithoutMeasurements
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.RtspObservationTest#nvrDoesNotReuseEarlierFramesOrReplaceProbeErrorsWithSetupFailure
+    : 1
+    io.github.lunasaw.devicesimulator.v2.lab.SessionIntegrityTest#releaseIsRetryableUntilAllLocalResourcesAreFreed: 1
+    io.github.lunasaw.devicesimulator.v2.lab.SessionIntegrityTest#sceneCleanupCanBeRetriedAndDoesNotFabricateAnEndTime: 1
+    io.github.lunasaw.devicesimulator.v2.lab.SessionIntegrityTest#localStateDoesNotAdvanceWhenPlaybackControlFails: 1
+    io.github.lunasaw.devicesimulator.v2.lab.SessionIntegrityTest#withdrawalPreventsFurtherReplayControlButAllowsRelease: 1
+    io.github.lunasaw.devicesimulator.v2.lab.SessionIntegrityTest#unsupportedReplayCommandsAreRejectedBeforeDispatch: 2
+    io.github.lunasaw.devicesimulator.v2.lab.SessionIntegrityTest#aReleasedSessionCannotBeResumed: 1
+    io.github.lunasaw.devicesimulator.v2.lab.SessionIntegrityTest#controlOperationCarriesTheActualInitiatorAndEngine: 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.LocalArchiveEvidenceTest#downloadUsesTheActionAndExportsActualSimulatedSamplesWithoutFakeDecodeEvidence
+    : 1
+    io.github.lunasaw.devicesimulator.v2.lab.LocalArchiveEvidenceTest#replayOnlyChangesTheLocalClockAndCannotSeekAcrossAGap: 1
+- id: PL-006
+  module: HONESTY
+  phase: Phase 1
+  name: 本地国标通道授权路由与指令严格校验
+  paths:
+  - C1
+  - C4
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackDeviceProtocolGateway.java
+  actions:
+  - query
+  - queryResult
+  - remotePtz
+  - remoteDevice
+  - configureDevice
+  status: 已实现，待独立 QA
+  positive: 设备级查询在无通道时按绑定设备编码寻址；通道级录像/预置位查询、云台控制与重启仅通过当前有效绑定的共享别名触达对应物理通道，数字预置位指令保留动作与槽位
+  negative: 缺映射、重复编码、重复通道、未授权/已撤权、未注册绑定、变更别名、错误来源上级以及无法单指令编码的 GOTO/CRUISE/非法预置位均在派发前拒绝且不误发 STOP 或改写设备状态
+  limit: 仅验证隔离回环网关下的国标通道与指令校验，多上级级联媒体转发在 Phase 3 交付
+  tests:
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#onlyTheGrantedChannelCanSupplyQueryResults: 2
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#deviceQueriesStillWorkWithoutAChannel: 3
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#noQueryIsSentWithoutAUniqueCurrentChannel: 5
+    ? io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#deviceRefusesAnUnmappedOrAmbiguousQueryBeforeReadingState
+    : 7
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#invalidControlNeverReachesPhysicalState: 14
+    ? io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#validPtzUsesTheBindingAliasEvenWhenAnotherUpperUsesItForC1
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#validRebootIsAddressedToTheBoundDevice: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#aChangedAliasCannotRedirectTheAuthorizedQuery: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#queryCannotRelabelAnUnconfirmedChannelItem: 3
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#unregisteredBindingCannotRebootTheDevice: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#rejectedPtzInstructionMustNotBecomeAStop: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#gotoCannotTurnIntoASuccessfulStopOnTheWire: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#codecRejectsCommandsThatCannotBeCarriedByOneInstruction
+    : 6
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#presetCannotBeSilentlyRedirectedToAnotherId: 6
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#numericPresetCommandsKeepTheirActionAndSlot: 3
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#invalidOrUnsupportedInstructionsAreNotStopOrMove: 5
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbLabWireTest#saveAndQueryByAliasOnlyTouchTheSecondPhysicalChannel: 1
+    io.github.lunasaw.devicesimulator.v2.lab.LocalGbPtzPermissionTest#duplicateMappingIsRejectedEvenByTheIsolatedGateway: 2
+    io.github.lunasaw.devicesimulator.v2.lab.LocalGbPtzPermissionTest#unrepresentableCommandsAreRejectedBeforeDispatch: 5
+- id: PL-007
+  module: CAP
+  phase: Phase 1
+  name: 目标能力预检、版本/Profile 约束与无探测隔离
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/lab/TargetCapabilities.java
+  actions:
+  - capabilities
+  - openLab
+  - quickPair
+  - play
+  - query
+  - peerPower
+  - discover
+  status: 已实现，待独立 QA
+  positive: 无目标时保留 138 项能力目录；带 sceneId/deviceId/peerId/channelId/labId/protocol/role/profile/transport 时实时结合本侧控制权、绑定代次、共享授权与最近观测返回 available 与 reason；查询本身无探测或创建副作用
+  negative: 外部主控、未选通道、冲突过滤参数、无关控制端、未声明 Profile G/未验证 Profile M、不支持的音频或传输、非本地启停与非客户端发现均返回 available=false 并给出原因；不触发无关 NVR 探测或改写既有实验室
+  limit: 仅覆盖 Phase 1 能力目录与执行前一致预检，未实装协议特性按契约显式标为不可用或未验证
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#capabilitiesExplainWhyAnActionIsUnavailableForThisTarget: 5
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#capabilitiesRequireAnExplicitChannelAndAllowABoundLocalPair: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#capabilitiesCheckTheSelectedDeviceAndPeerWithoutAnOpenLab: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#onvifProfileMIsUnverifiedEvenForALocalClient: 1
+    io.github.lunasaw.devicesimulator.v2.lab.TargetCapabilityTest#conflictingSelectionsCannotRedirectAnExistingLab: 8
+    io.github.lunasaw.devicesimulator.v2.lab.TargetCapabilityTest#unsupportedTransportIsUnavailableWithAnExplanation: 3
+    io.github.lunasaw.devicesimulator.v2.lab.TargetCapabilityTest#localDeviceCannotBeControlledFromAnUnrelatedController: 1
+    io.github.lunasaw.devicesimulator.v2.lab.TargetCapabilityTest#closingOneViewDoesNotDisableAnUnrelatedSession: 1
+    io.github.lunasaw.devicesimulator.v2.lab.TargetCapabilityTest#peerPowerIsLocalAndDiscoveryIsOnlyAClientAction: 1
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityPreflightTest#quickChannelTargetMustKeepGeneration: 2
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityPreflightTest#currentChannelGenerationRemainsOnTheManagedTarget: 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.CapabilityPreflightTest#quickCapabilityChecksAmbiguityEvenWithAnExplicitPeerFilter
+    : 1
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityPreflightTest#bareQuickPairDoesNotRequireAnExplicitController: 2
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityPreflightTest#unsupportedAudioRejectedBeforeCreatingSession: 2
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityPreflightTest#declaredSOnlyDeviceCannotClaimProfileG: 1
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityPreflightTest#requestedProfileMustAlsoBeEnabledOnTheClient: 1
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityIsolationTest#quickPairCanPrepareAMissingControllerButTheLookupCannot: 1
+    io.github.lunasaw.devicesimulator.v2.lab.CapabilityIsolationTest#unrelatedNvrMustNotBeProbedByCapabilityLookup: 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.CapabilityIsolationTest#linkingAnIpcDoesNotCountAsAnObservationAndStoppedSourcesStayOffline
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.CapabilityIsolationTest#hybridChannelPreflightUsesTheLastObservationWithoutRefreshingIt
+    : 1
+- id: PL-008
+  module: UPPER
+  phase: Phase 1
+  name: 本地 GB_UPPER 配置、监听端口分配与失败回滚
+  paths:
+  - C1
+  - C3
+  - C4
+  - C6
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerService.java
+  actions:
+  - createPeer
+  - configurePeer
+  - applyPeer
+  - deletePeer
+  - peerPower
+  - peer
+  - peers
+  - configureSettings
+  - applySettings
+  - runScene
+  status: 已实现，待独立 QA
+  positive: 列表与详情仅在运行态暴露有效监听；自动端口预留并在繁忙时安全重选，凭据轮换复用原监听；停机优先保留上次端口，系统设置重绑或回滚恢复对应监听；场景启停与删除区分已绑定设备和本地下级引用
+  negative: 手工固定端口冲突或重启失败保留原有效监听并脱敏错误；停机应用、重启或版本变动使旧配置/删除计划失效；被保存或生效下级引用的上级禁止删除；场景启动冲突或单端失败回滚本次新占资源而不破坏已有运行实例
+  limit: 使用隔离资源台账与内存网关验证，未执行真实跨机网卡绑定与长稳重启
+  tests:
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#listContainsStatesAndDetailsExposeEffectiveListenerOnlyWhileRunning
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#autoPortIsReservedBeforeLaunchAndReusedOnCredentialRotation: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#manualConflictDuringPreviewAndAfterPreviewLeavesTheOriginalListener
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#launchFailureDuringRebindProtectsRollbackReservationAndSanitizesTheFailure
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#priorGenerationPlanCannotBeAppliedAfterRestart: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#savedAndActiveLowerReferencesBothPreventDeletingAnUpper: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#boundDevicesAndLocalLowersAppearAsDistinctAssociations: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#stoppedLowerDoesNotRetainRegisteredStateOrMakeProtocolCalls: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerListenerRecoveryTest#busyAutomaticSocketIsReassignedOnceAndOnlyTheSuccessfulListenerIsPublished
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerListenerRecoveryTest#fixedSocketIsNeverSilentlyMovedAndAnUnrelatedBindFailureIsNotRetried
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerListenerRecoveryTest#missingSecretDuringAutoStartLeavesOtherPeersAndControlPlaneUsable
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerListenerRecoveryTest#legacyAliasWorksOnlyForExistingLoopbackSemanticsAndNeverForNewPolicies
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerListenerRecoveryTest#lowerCannotUseLegacyCredentialsAfterClearingOrCopyingAnExplicitPassword
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerListenerRecoveryTest#stoppedListenerPrefersItsLastPortAndSettingsRebindUsesTheNewRange
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerListenerRecoveryTest#deploymentOverrideOfBuiltinCannotMasqueradeAsAnAvailableLegacyAlias
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerPlanIntegrityTest#applyingWhileStoppedStillInvalidatesConfigurationAndDeletionPlansAtTheSameSavedRevision
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerPlanIntegrityTest#failedStartupIsVisibleAndRetryClearsOnlyTheFailedGeneration
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerPlanIntegrityTest#aSharedListenerCannotSilentlyBecomeAnUnsharedSocket: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerPlanIntegrityTest#changingAnUnrelatedSettingDoesNotRebindOrReauthenticateAnExplicitListener
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerActivationRegressionTest#keepingProjectedLegacyDigestOnRenameSurvivesRestart: 4
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerActivationRegressionTest#replacingAnUnavailableAliasWithAnExplicitPasswordCanRestart
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerActivationRegressionTest#failedApplyRestoresTheSecretFromLaunchEvenAfterAliasRotation
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerActivationRegressionTest#settingsRollbackRestoresEarlierPeersFromTheirLaunchesAndExactPorts
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerActivationRegressionTest#failedActivationAndFailedRecoveryExposeTheUnrestoredListenerAndAllowRetry
+    : 3
+    io.github.lunasaw.devicesimulator.v2.peer.PeerRecoveryTest#importAcceptsOnlyPortableAliasRecordsAndNoCredentialMutations: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerRecoveryTest#externalAliasResolutionPrefersLocalValueAndDoesNotRequireAService
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerRecoveryTest#aliasNeverWidensNetworkPermission: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerRecoveryTest#onlyExplicitLocalAutoStartIsAppliedOnRestartAndRestoreDoesNotReviveAnOldGeneration
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerRecoveryTest#sceneStartConflictUndoesOnlyThisAttempt: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerRecoveryTest#upperDefaultsAreReadableAndPolicyChangesRestartOnlyTheSelectedRuntime
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerRecoveryTest#staleDeploymentAliasBlocksActivationButCanBeDiscarded: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.SceneActivationRegressionTest#planRejectsPortCollisionsBetweenPeersAndDevicesWithoutActivation
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.SceneActivationRegressionTest#portClaimedAfterPreviewIsRejectedBeforeAnyListenerStarts
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.SceneActivationRegressionTest#failureDuringDeviceStartupReleasesNewListenersAndKeepsExistingOnes
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.SceneActivationRegressionTest#failedSceneStartReturnsNewlyClaimedIdentitiesToPreserveImports
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.SceneActivationRegressionTest#rollbackPreservesIndependentlyPoweredProtocolWhileRevertingDevicePower
+    : 1
+- id: PL-009
+  module: UPPER
+  phase: Phase 1
+  name: 本地 GB_UPPER 鉴权模式、准入清单与应答策略
+  paths:
+  - C1
+  - C3
+  - C4
+  - C6
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerConfiguration.java
+  actions:
+  - createPeer
+  - configurePeer
+  - applyPeer
+  - peerPower
+  - credentials
+  status: 已实现，待独立 QA
+  positive: 旧回环配置保持默认 Digest 与 OPEN 兼容，默认 realm 取 serverId 前 10 位；获部署授权的 NONE 建立未认证租约且不伪造心跳或角色；ALLOWLIST 与应答策略随选定别名下发到启动参数
+  negative: 新建 Digest 缺失有效口令或别名拒绝激活，禁止静默降级；显式 NONE 须独立部署授权且与口令/别名互斥；非回环 OPEN 需独立许可，显式禁止 OPEN 对回环同样生效；缺失或空 ALLOWLIST 不得回退 OPEN；REJECT_AUTH 返回 403、REJECT_BUSY 返回 486 且不建租约
+  limit: 仅覆盖隔离 SIP 协议机与部署策略校验，未连真实外部国标平台
+  tests:
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#legacyLoopbackUsesDigestAndOpenWithoutACallerSuppliedSecret: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#newDigestRequiresASecretAndExplicitlyInvalidAliasNeverFallsBack
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#noneIsADistinctDeploymentPermission: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#explicitlyAuthorizedNoneForbidsAPasswordAndAnAlias: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#nonLoopbackNeedsSeparateOpenPermissionEvenWithPrivateNetworkAccess
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#explicitOpenDenialAlsoAppliesOnLoopback: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#missingOrInvalidAllowlistNeverBecomesOpen: 5
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#allowlistAndResponsePolicyReachLaunchWithTheSelectedAlias: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#sourceAndRoleAreCheckedForBothCreationPaths: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#unsupportedTransportsVersionsAndUnimplementedRoutesCannotBecomeActive
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#legacyDigestUsesTheEffectiveRealmAndTheLaunchSecret
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#defaultRealmFollowsTheServerId: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#noneCreatesAnUnauthenticatedLeaseWithoutInventingHeartbeatOrRole
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#responsePoliciesRejectBeforeLeasing: 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#allowlistIsCheckedBeforeDigestAndDoesNotDisableAuthentication
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#sourceAndRecipientMustBeAllowedEvenUnderOpen: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#unsafeConfigurationCannotSilentlyDowngrade: 6
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationPolicyTest#legacyEntryCannotBypassPolicyChecks: 1
+- id: PL-010
+  module: UPPER
+  phase: Phase 1
+  name: 本地 GB_UPPER 注册租约生命周期、重传去重与过期安全
+  paths:
+  - C1
+  - C3
+  - C4
+  - C6
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/UpperRegistrationTable.java
+  actions:
+  - registrations
+  - peer
+  - peerPower
+  - timeline
+  - query
+  status: 已实现，待独立 QA
+  positive: 隔离时钟下 REGISTER、心跳与注销归属同一租约，续期复用引用，重传返回原质询/成功且不重复记事件；租约到期无需页面轮询即精确记账一次；不同上级下同设备号与同 Call-ID 相互独立
+  negative: 心跳不延长租约；过期质询、过期后旧续期 Digest、跨端/跨事务盗用或注销活跃租约、不兼容 SIP 头、上级重启后旧代请求均拒绝；过期租约不能完成或发起新命令，发包失败不得误标成功或破坏原代监听
+  limit: 基于隔离时钟与内存 UDP 报文验证，动态外部引用持久化保存归于 Phase 2A
+  tests:
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#frozenUdpRegisterHeartbeatAndLogoutMatchOneLease: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#retransmissionsReturnTheOriginalChallengeAndSuccessWithoutReplayingEvents
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#challengeIsScopedToTheOriginalIdentityAndTransaction: 7
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#activeLeaseCannotBeStolenOrCancelledFromAnotherEndpointOrRegistration
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#renewalPreservesReferencesAndNewRegistrationCannotReviveTheOldTarget
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#incompatibleSipHeadersCannotEstablishALease: 4
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#oldRequestsDoNotBecomeValidAfterAnUpperRestart: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperLeaseLifecycleTest#equalDeviceIdAndCallIdAreIndependentUnderDifferentUppers
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#heartbeatNeverExtendsLeaseAndExpiryIsRecordedExactlyOnce
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#scheduledExpiryNeedsNoUiPolling: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#anExpiredChallengeCannotStartARegistration: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#staleDigestForARenewalCannotCreateANewLeaseAfterExpiry
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#expiredLeaseCannotCompletePendingCommandOrIssueAnother
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#failedReplyCannotUpdateLeaseOrLeaveARetransmissionThatClaimsSuccess
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#failedCandidateClosesOnlyItsOwnSocketAndKeepsTheActiveGeneration
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperExpiryAndSafetyTest#deploymentRestrictionsCannotBeRelaxedByConfiguration: 1
+- id: PL-011
+  module: UPPER
+  phase: Phase 1
+  name: 本地 GB_UPPER 注册投影与入站 Case 隔离取证
+  paths:
+  - C1
+  - C3
+  - C4
+  - C6
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/peer/RegistrationIndex.java
+  actions:
+  - registrations
+  - timeline
+  - evidence
+  - peer
+  - peers
+  status: 已实现，待独立 QA
+  positive: 合并本地绑定与外部租约快照，按真实线缆来源、每上级身份与唯一外部档案匹配并先过滤后分页；无打开实验室时按实际观测时间、阶段与状态记录注册/质询/拒绝/心跳/报警/过期入站 Case，并关联质询与响应而不泄 Call-ID 或阻塞握手
+  negative: 忽略错误 runId/generation 与无关本地绑定；未注册或伪造报警、畸形/嵌套 Notify、畸形报文长度、不支持方法与迟到查询回复均不增计数或不回假 200；伪造传输或身份不可确认出站命令；停机仅保留脱敏终态且重启失效
+  limit: 仅覆盖 Phase 1 内存快照、入站 Case 过滤与隔离 SIP 报文验证，不含多视图入站媒体流归属
+  tests:
+    ? io.github.lunasaw.devicesimulator.v2.lab.RegistrationProjectionTest#mergeTwoLocalBindingsAndTwoReportedExternalLeasesAndFilterBeforePagination
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.RegistrationProjectionTest#inboundCasesPreserveObservedTimePhaseAndStatusWithoutAnyOpenView
+    : 8
+    ? io.github.lunasaw.devicesimulator.v2.lab.RegistrationProjectionTest#ignoreWrongRunOrGenerationAndCombinePeerBindingCorrelationAndHeartbeatFilters
+    : 1
+    io.github.lunasaw.devicesimulator.v2.lab.RegistrationProjectionTest#registrationFilterNeverReturnsAnUnrelatedLocalBinding: 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.RegistrationProjectionTest#profileIdentifiersSurviveRecordingWhileNoWireSendIsInferred
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.RegistrationIdentityTest#deviceRejectsBusyUpperWithValidIssueAndNoLease: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.RegistrationIdentityTest#localBindingMergesByWireSourceAndIdentityUsedForThisUpper
+    : 4
+    ? io.github.lunasaw.devicesimulator.v2.adapter.RegistrationIdentityTest#knownExternalRequiresExactUniqueAddressAndProtocolIdentity
+    : 5
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperCaseMockTest#noneAcceptsWithoutClaimingAuthenticationAndCountsHeartbeatAlarmAndUnregister
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperCaseMockTest#challengeAndRejectionStayInTheTimelineWithoutCreatingARegistration
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperInboundMessageTest#unregisteredOrForgedAlarmNeverIncrementsTheUpperCounter
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperInboundMessageTest#alarmWithSharedChannelIsAttributedToTheSenderLeaseAndDeduplicated
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperInboundMessageTest#keepaliveRequiresRegisteredSourceAndMatchingXmlIdentity
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperInboundMessageTest#malformedNotifyMustNotGetAnOk: 5
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperInboundMessageTest#unsupportedMethodDoesNotReceiveAFalseSuccess: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperInboundMessageTest#lateQueryResponseDoesNotReceiveAFalseSuccess: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#ambiguousOrNestedNotifyIdentityCannotAdvanceAnActiveHeartbeat
+    : 4
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#versionOnReceivedRegistrationIsPreservedThroughDigest: 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#noVersionDoesNotInventAHeaderAndTheLegacyFixtureStillNeedsDigest
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#protectedTranscriptsOmitWholeAuthHeadersAndCredentialBearingUrls
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#missingOrReassignedLocalDeviceMustNotSendToAnUnrelatedLease
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#ptzMustUseTheCurrentGrantedCodeAndCannotFallBackToTheDeviceId
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#forgedResponseTransportCannotAcknowledgeAnOutboundCommand
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#gbXmlUsesTheDeclaredWireCharset: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#malformedDatagramLengthNeverCreatesALease: 4
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#registrationCorrelationJoinsTheChallengeAndResponseWithoutPublishingCallId
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#spoofedResponseIdentityCannotAcknowledgeAnOutboundCommand
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#stoppingRetainsOnlySanitizedTerminalRowsAndStartingAgainInvalidatesThem
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#blockedCaseConsumerCannotStarveTheDigestHandshake: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#ptzCannotFollowAReplacementWhileResolvingChannelGrants: 2
+    ? io.github.lunasaw.devicesimulator.v2.adapter.UpperSipIntegrityTest#loopbackNameInAnExplicitLaunchDoesNotGrantOtherScenesAccess
+    : 1
+- id: PL-012
+  module: UPPER
+  phase: Phase 1
+  name: 下级入站准入、指定 SIP 端口与设备传输约束
+  paths:
+  - C1
+  - C2
+  - C4
+  - C5
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/domain/DeviceService.java
+  actions:
+  - createPeer
+  - configurePeer
+  - lowerRegistration
+  - registration
+  - configureDevice
+  - applyDevice
+  status: 已实现，待独立 QA
+  positive: 本地下级遵循目标上级准入策略并按指定或临时回环 UDP 端口绑定、按匹配代次释放，停机主动撤回活跃绑定；设备侧保持已有 UDP 绑定注册与应用流程
+  negative: 本地下级不得借用上级自身口令，绑定失败关闭未发布套接字；设备或下级请求尚未实现的 GB SIP TCP 时拒绝激活、替换或手工复用旧 UDP 绑定，禁止静默降级为 UDP
+  limit: Phase 1 仅保证下级准入/端口边界与 SIP TCP 显式拒绝，完整多上级级联代理与 SIP TCP 在 Phase 3 交付
+  tests:
+    io.github.lunasaw.devicesimulator.v2.adapter.LowerAdmissionTest#lowerFollowsUpperAdmissionAndDoesNotBorrowItsSecret: 7
+    io.github.lunasaw.devicesimulator.v2.adapter.LowerSipPortTest#lowerUsesAssignedPortAndReleasesOnlyTheMatchingGeneration: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LowerSipPortTest#noPortMeansEphemeralLoopbackAndReportsTheActualAllocation: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LowerSipPortTest#bindFailureClosesTheUnpublishedSocket: 1
+    ? io.github.lunasaw.devicesimulator.v2.domain.DeviceSipTransportTest#gbTcpRequestedOnDeviceBindingCannotCreateARegisteredUdpDevice
+    : 1
+    io.github.lunasaw.devicesimulator.v2.domain.DeviceSipTransportTest#deviceSipListenerCannotSilentlyDowngradeTcpToUdp: 1
+    io.github.lunasaw.devicesimulator.v2.domain.DeviceSipTransportTest#cannotReplaceUdpBindingWithUnsupportedTcp: 2
+    ? io.github.lunasaw.devicesimulator.v2.domain.DeviceSipTransportTest#previouslySavedTcpBindingCannotBeAppliedButCanBeDiscarded
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.domain.DeviceSipTransportTest#staleRegisteredStateDoesNotMakeAnUnsupportedBindingPlayable
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.domain.DeviceSipTransportTest#manualRegistrationCannotReuseAUdpBindingAfterATransportChange
+    : 2
+    io.github.lunasaw.devicesimulator.v2.domain.DeviceSipTransportTest#existingTcpConfigurationCannotStartAUdpListener: 1
+- id: PL-013
+  module: CRED
+  phase: Phase 1
+  name: 凭据只写生命周期、私钥文件与外部别名边界
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerSecrets.java
+  actions:
+  - createPeer
+  - configurePeer
+  - applyPeer
+  - deletePeer
+  - peer
+  - peers
+  - credentials
+  - backup
+  - restore
+  status: 已实现，待独立 QA
+  positive: password 仅写入受保护本机侧车文件，读回仅暴露 passwordConfigured 与 credentialReady；编辑区分省略保留、替换与 clearPassword 显式清除，LATER 暂存不提前改运行态，应用失败回滚恢复旧密钥；单行 UTF-8 密钥保留显著空格，完整部署别名精确匹配
+  negative: 清除 Digest 无替代或 NONE 未先清密时拒绝；计划绑定含密码更新且旧差异不含密钥；私钥目录符号链接、缺失/不安全文件、点分别名短前缀、跨场景外部上级、过期凭据与不兼容外部别名均拒绝且不回退旧默认；删除/复制/备份/恢复不复活本地密码
+  limit: 本地文件系统权限与隔离部署属性验证，不覆盖外部密钥管理系统
+  tests:
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#secretIsPrivateAndDurableAndExcludedFromBackupsAndAllProjections
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#replacingOmittingAndClearingCannotChangeRuntimeUntilApplied: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#discardedPendingVersionAndDeleteReleaseOnlyTheirOwnFiles: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#clearingDigestNeedsAnAlternativeAndNoneRequiresDeliberateRemoval
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#passwordUpdateIsBoundToThePlanAndStaleDiffHasNoCredential: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#failedActivationAfterRotationRestoresThePriorSecretAndRuntime: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#privateDirectorySymlinkAndFailedConfigWriteLeaveNoCredentialsOrPeer
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#missingOrUnsafeProtectedFileNeverRevivesADefaultOrAlias: 1
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#copyingAndRestoringAfterDeletionCannotResurrectTheLocalPassword
+    : 1
+    io.github.lunasaw.devicesimulator.v2.runtime.PeerCredentialFileTest#readsExactlyOneUtf8LineWithoutTrimmingPasswordSpaces: 1
+    ? io.github.lunasaw.devicesimulator.v2.runtime.PeerCredentialFileTest#anExplicitCredentialForTheImplicitAliasMatchesReadinessAndResolution
+    : 1
+    io.github.lunasaw.devicesimulator.v2.runtime.PeerCredentialFileTest#aDottedDeploymentIdCannotAuthorizeItsShortPrefix: 1
+    ? io.github.lunasaw.devicesimulator.v2.runtime.PeerCredentialFileTest#incompatibleCredentialIsNotReportedAsReadyForAnExternalGbTarget
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#writeOnlyPasswordReachesDigestInsteadOfBindingPeerOrEndpointAliases
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#missingOrInvalidCredentialNeverSendsRegister: 6
+    io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#externalUpperInAnotherSceneCannotBeContacted: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#endpointAliasUsesDeploymentPolicyWithoutTrimmingSignificantSpaces
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#localUpperCannotBypassSceneOrBindingCredentialChecks: 3
+    ? io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#renewalDoesNotAcquirePeerMonitorWhileHoldingDeviceMonitor
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#unregisterCannotReuseAnExpiredCredential: 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#explicitBindingAliasOverridesPeerAliasOnlyWhenNoWriteOnlySecretExists
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#stagedReplacementKeepsActiveCredentialUntilAppliedAndClearFallsBackToAlias
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#externalServerIdentityComesFromPeerInsteadOfDeviceBinding
+    : 1
+    io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#localUpperStillAuthenticatesWhenBindingHasNoOverride: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.ExternalGbCredentialTest#foreignRoleCannotReceiveAnUpperRegistration: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.PeerLaunchTest#secretCannotLeakViaLoggingOrJacksonAndAdmissionSetIsFrozen: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.PeerLaunchTest#runtimeEndpointsDoNotExposePrivateMaterial: 1
+- id: PL-014
+  module: CRED
+  phase: Phase 1
+  name: 全链路输出脱敏与便携导入导出隔离
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/http/Redaction.java
+  actions:
+  - configurePeer
+  - timeline
+  - capture
+  - evidence
+  - exportHistory
+  - exportInventory
+  - exportReport
+  - importReport
+  - backup
+  - restore
+  - configureSettings
+  - stageFile
+  status: 已实现，待独立 QA
+  positive: HTTP 响应、差异预览、错误信封、时间线、录制、原始证据、日志环、JSON/HTML/XLSX/PDF 报告、CSV/XLSX 清单与备份元数据均完整脱敏且保留非敏感业务字段（如 profile/sessionId/指针）
+  negative: 日志截断前与编码前即剥离 Authorization/Cookie/WSSE/带密 URL/ZLM 密钥；便携场景导入拒绝直连地址、密码、动态租约、私钥侧车与错用暂存文件且无副作用；不安全诊断链接不进入目录或实验室
+  limit: 仅覆盖进程内序列化、脱敏器与便携归档路径，不包含外部反向代理访问日志
+  tests:
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#httpResponseNeverMutatesInputOrRemovesBusinessTokens: 1
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#approvedMockResponsesSurviveTheActualJsonWriter: 1
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#replacementsAndWholeAddedArraysAreSafeBeforeDiffTruncation: 1
+    ? io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#errorAndIssueHidePrivateDiffAndDiagnosticTextWhileKeepingPointers
+    : 1
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#previewAndAllocationsAreSafeButPasswordStillBindsBothDigests: 1
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#noLeakBetweenAcceptanceAndCompletionOrOnReload: 1
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#unstructuredExceptionDoesNotExposeTheRejectedValue: 1
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#protocolTextIsSafeBeforeLogTruncation: 9
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#freeTextHandlesAlternateCredentialEncodings: 8
+    ? io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#protectsHeaderAndQueryValuesButPreservesProfileAndSessionIdentity
+    : 1
+    io.github.lunasaw.devicesimulator.v2.http.PrivateOutputTest#timelineAndCaptureDoNotTrustRawOrKeyValueFields: 1
+    ? io.github.lunasaw.devicesimulator.v2.http.RawEvidencePrivacyTest#rawCredentialsAndOpaqueUriSuffixAreRemovedBeforeRepeatedOutputFiltering
+    : 4
+    io.github.lunasaw.devicesimulator.v2.runtime.PeerDeploymentPolicyTest#unsafeDiagnosticLinksDoNotReachCatalogOrLab: 4
+    io.github.lunasaw.devicesimulator.v2.runtime.PeerDeploymentPolicyTest#credentialAvailabilityTracksTheFileAndExplicitDenial: 1
+    ? io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#scenePreviewAndExecuteRejectUnsafePortableObjectsWithoutSideEffects
+    : 13
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#rechecksAliasPolicyBeforeAcceptingAnOtherwiseCurrentPlan: 1
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#portableAliasReachesCreationHookAsAStoppedReference: 1
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#jsonHistoryExportIsScrubbedBeforeHashingAndDownload: 1
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#importedReportUsesASafeHistoricalSnapshotInMemoryAndOnDisk: 1
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#everyReportFormatScrubsBeforeEncoding: 4
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#inventoryDoesNotReExportCredentialsInDisplayNames: 2
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#settingsRollbackDoesNotRepublishAnUnlabelledRuntimeSecret: 2
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#stagingForAnotherPurposeCannotBeUsedAsInventory: 1
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#inventoryTaskStorageDoesNotRetainSensitiveFieldsFromRows: 1
+    ? io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#restoreFailurePreservesRollbackEvidenceWithoutTheOriginalExceptionBody
+    : 1
+    io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#privatePeerSidecarsAreNotPortableState: 1
+    ? io.github.lunasaw.devicesimulator.v2.store.PortablePrivacyTest#backupMetadataAndArchiveOmitCredentialsAndLiveRegistrationButKeepLocalConfig
+    : 1
+- id: PL-015
+  module: CLI
+  phase: Phase 1
+  name: CLI 凭据安全输入、输出脱敏与实验室契约恢复
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/cli/V2Cli.java
+  actions:
+  - createPeer
+  - configurePeer
+  - peer
+  - peers
+  - openLab
+  - quickPair
+  - labView
+  - capabilities
+  - byRequest
+  - operation
+  - query
+  - queryResult
+  - timeline
+  - evidence
+  - previewContent
+  - lowerRegistration
+  status: 已实现，待独立 QA
+  positive: 仅通过受保护常规文件或标准输入递送密码且无回显；按 byRequest 恢复原配对实验室且不重开视图；精确传递目标能力查询、双 PEER 方向、动态租约引用与 Case 游标，保留服务端原始状态与观测结论
+  negative: 拒绝命令行内联密码与含密笔记/URL；本地诊断与错误输出不回显未知参数、非法头、原始畸形正文或诊断 URL 凭据；不以不同动作/状态回执冒充写入成功，不因网关静默或权限撤销伪造目录，不将 JSON 错误当作媒体流写入
+  limit: 通过隔离内存 HTTP 传输验证 CLI 参数、脱敏与回执恢复，不含真实终端 TTY 交互测试
+  tests:
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#requestAndPlanIdsUseReadPathsWithoutWriteHeaders: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#inlinePasswordEvenWithEscapedKeyNeverReachesTheEndpoint: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#onlyPrivateRegularFilesAndStdinDeliverPasswordWithoutEcho: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#previewAndExecuteKeepWireBodyAndHeadersButRedactDiffAndEcho: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#readbackOmitsWriteOnlySecretsButKeepsAliasesAndReadiness: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#evidenceProtectsCredentialsAndRetainsNonSensitiveDirection: 10
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#localDiagnosticsNeverEchoUnknownArgumentsOrInvalidHeaderValues
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#malformedDescriptorAndInvalidResponseFailClosed: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#passwordDoesNotBreakUnrelatedOperationIdsOrReceiptFields: 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#evidenceAndRecordedParametersKeepProfileIdentityButProtectStructuredHeaders
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#credentialBearingInputIsRejectedBeforeItCanReachNotesOrUrlHistory
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#replayedTerminalReceiptDoesNotClaimStillPendingOrRepeatAWrittenAction
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#writesCannotSucceedFromADifferentActionRequestOrStatus: 4
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#mismatchedReceiptsAndWaitTargetsNeverLeadToAFalseSuccessOrPollingAnUnrelatedOperation
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#dynamicPeerSelectionPreservesLeaseAndGenerationWithoutGuessingRoleOrChannel
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#twoPeerDirectionsAreNeverReorderedOrReplacedByDemoDevice: 3
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#exactCapabilityFiltersReachServerWithoutLocalAvailabilityInference
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#partialCatalogIsDistinctFromConfirmedEmptyAndExternalControlRejection
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#rejectedCommandsPreserveServerIssueAndDoNotRetry: 4
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#invalidReceiptCannotTurnIntoAnOperationUrl: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#jsonFromPreviewContentIsNeverWrittenAsMedia: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#caseFiltersAndCursorReachTimelineAndEvidenceByExactId: 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#timeoutAndUnconfirmedWaitPreserveObservationRatherThanClaimingSuccess
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#passwordEqualToASchemaKeyCannotEraseReceiptState: 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliTransportTest#encodedUrlAndCaseInsensitiveHeaderValuesAreNotPrintedInReadErrors
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliWorkflowTest#unsupportedPreviewNeverCreatesAPeerOrConsumesARequestKey: 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliWorkflowTest#registerThenQueryWithOppositeDirectionReadEvidenceAndResumeFromCursor
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliWorkflowTest#silentGatewayFailsEvenWhenTheLocalDeviceIsRegistered: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliWorkflowTest#unboundDeviceRejectsCatalogBeforeAcceptance: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerCliWorkflowTest#anOpenViewLosesCatalogAccessWhenEitherSideLeaves: 2
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliWorkflowTest#revocationHidesPreviouslyVisibleChannelsAndRejectsTheOldSelection
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerCliWorkflowTest#lowerBindingLifecycleUsesPeerIdAndRejectsUpperAsLowerBeforeAcceptance
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#unverifiedStandardsAreUnavailable: 2
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#playbackAvailabilityIsScopedToTheRegisteredUpperAndChannel: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#manualUnregistrationInvalidatesAnAvailablePlaybackTarget: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#externalUpperCannotBeAdvertisedAsALocalPlaybackController: 1
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#externalUpperCannotIssueQueriesFromTheCliEvenWhenTheDeviceIsBound
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#deviceToLowerPairFailsBeforeCreatingAViewOrPeer: 2
+    ? io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#byRequestRecoversTheOriginalLowerToUpperLabWithoutOpeningAnotherView
+    : 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#endpointListingDoesNotExposeDiagnosticUrlCredentials: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#labReadbackDoesNotExposeDiagnosticUrlCredentials: 1
+    io.github.lunasaw.devicesimulator.v2.cli.PeerLabCliContractTest#malformedInlineBodyIsNotCopiedIntoCliDiagnostics: 1
+- id: PL-016
+  module: ONVIF
+  phase: Phase 1
+  name: rc.4 契约消费校验与外部 ONVIF 直连 address.ip 统一
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/http/OpenApiSchemaValidator.java
+  actions:
+  - createPeer
+  - configurePeer
+  - applyPeer
+  - peer
+  - openLab
+  - capabilities
+  - play
+  - sessions
+  status: 已实现，待独立 QA
+  positive: 运行时打包 OpenAPI 与核准 rc.4 字节一致，兼容全部 rc.3 路由与 404 条 Mock 规则；外部 ONVIF_DEVICE 创建、编辑与回读统一使用 address.ip 并支持从别名切换至获准直连地址；读写分离与定向 TCP 兼容模型通过 Schema 校验
+  negative: 非法 IPv4 字面量错误精确定位 /address/ip 且不解析域名；未获部署许可的 ONVIF IP 在创建前返回 403 TARGET_DENIED；枚举校验错误不回显不受信任输入；直连地址、别名与被动引用互斥分支违规均拒绝
+  limit: Phase 1 仅统一 ONVIF address.ip 契约与 rc.4 消费校验；完整 C7b/C8 SOAP/RTSP 协议互通归于 ONVIF 专项
+  tests:
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ContractConsumerTest#classpathAndResourceMatchTheReviewedBytesAndVersion: 1
+    ? io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ContractConsumerTest#all404MockResponsesResolveByActionAndStatusAndCoverEveryOperation
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ContractConsumerTest#archivedRoutesParametersAndRequestsStillWorkInTheRunningCatalog
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ContractConsumerTest#everyRc4RequestAndParameterExampleWorksInTheRunningCatalog
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ContractConsumerTest#capabilityFiltersAreOptionalAndKeepSipSeparateFromMediaTransport
+    : 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#creationAndEditingSeparateKeepReplaceAndExplicitClear: 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#readModelsAllowStatusButRejectBothWriteInstructions: 4
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#sceneImportsAllowAliasesButNeverDirectAddressesOrSecrets: 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#allowlistRequiresItsOwnReferenceAndOpenForbidsIt: 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#directAndAliasedGbTargetsAreExclusive: 3
+    ? io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#onlyPassiveManagedRolesMaySaveACompleteRegistrationReference
+    : 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#lowerChannelCodesAreTwentyDigitsAndAnEmptyGrantListIsValid: 1
+    ? io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#openLabOnlyAcceptsManagedGbRolesOrProfileTokensInTheirDeclaredTypes
+    : 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#directionalTcpRequestsKeepLegacyTcpOnReadback: 2
+    ? io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4PeerSchemaTest#inboundSessionsMayOmitLabButRequireAnOperationAndKeepDemuxOutsidePhase
+    : 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ValidatorTest#directAddressMustBeAnIpv4LiteralWithoutResolvingNames: 2
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ValidatorTest#errorEnvelopeMustNotEchoASecretPastedIntoAnEnumField: 1
+    io.github.lunasaw.devicesimulator.v2.http.Ds2Rc4ValidatorTest#passwordMaxLengthCountsUnicodeCodePoints: 1
+    ? io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidatorTest#invalidIpv4PointsToTheAddressInsideTheMatchingPeerBranch
+    : 6
+    io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidatorTest#ipv4FormatChecksOctetsWithoutApplyingDeploymentPolicy: 1
+    ? io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidatorTest#invalidEnumIdentifiesTheFieldWithoutRepeatingUntrustedText
+    : 1
+    io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidatorTest#peerNameLimitCountsSupplementaryCharactersOnce: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#onvifDirectAddressUsesTheSchemaIpAndRoundTrips: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#onvifEditCanReplaceAnAliasWithAnApprovedAddress: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#onvifIpOutsideDeploymentPolicyIsDeniedBeforeCreation: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#invalidOnvifIpPointsAtTheSchemaProperty: 1
+- id: PL-017
+  module: WEB1
+  phase: Phase 1
+  name: Web1 测试端角色管理、上级配置抽屉与详情页签
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: web/src/views/peers/PeersView.vue
+  actions:
+  - createPeer
+  - configurePeer
+  - applyPeer
+  - deletePeer
+  - peer
+  - peers
+  - peerPower
+  - registrations
+  - timeline
+  - configureDevice
+  - configureSettings
+  status: 已实现，待独立 QA
+  positive: 测试端页按本地 3 角色/外部 5 角色筛选创建，编辑抽屉支持只写口令保留/替换/清除、LATER 待生效预览确认、删除影响二次确认与 advertisedIp 统一编辑；上级详情提供注册客户端与入站 Case 双页签回读
+  negative: 禁止更换已建对象来源与角色、禁止提交掩码密码或通配通告地址、无效别名或引用冲突阻止保存与删除；失败保留编辑草稿并禁止重用旧计划
+  limit: OfflineSurefire XML 仅核对关联后端契约与投影 JUnit；前端 Vitest 与双视口离线回放须在 web/ 单独验收且独立 QA 尚未签收
+  web_tests:
+  - web/tests/unit/web1-peers.spec.ts
+  - web/tests/unit/web1-device.spec.ts
+  - web/tests/unit/mock-peer-phase1.spec.ts
+  tests:
+    ? io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#listContainsStatesAndDetailsExposeEffectiveListenerOnlyWhileRunning
+    : 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerCredentialTest#replacingOmittingAndClearingCannotChangeRuntimeUntilApplied: 1
+    io.github.lunasaw.devicesimulator.v2.peer.PeerAdmissionTest#sourceAndRoleAreCheckedForBothCreationPaths: 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.RegistrationProjectionTest#mergeTwoLocalBindingsAndTwoReportedExternalLeasesAndFilterBeforePagination
+    : 1
+    ? io.github.lunasaw.devicesimulator.v2.lab.RegistrationProjectionTest#inboundCasesPreserveObservedTimePhaseAndStatusWithoutAnyOpenView
+    : 8
+- id: PL-018
+  module: WEB1
+  phase: Phase 1
+  name: Web1 实验室显式配对入口与注册/控制权限边界
+  paths:
+  - C1
+  - C2
+  - C3
+  - C4
+  - C5
+  - C6
+  - C7a
+  - C7b
+  - C8
+  source: web/src/views/lab/ProtocolLabView.vue
+  actions:
+  - openLab
+  - quickPair
+  - labView
+  - capabilities
+  - relations
+  - registration
+  - previewLease
+  - noteManualStep
+  status: 已实现，待独立 QA
+  positive: 从设备、下级、上级或客户端进入实验室时按实际角色预填双栏，唯一合法关联直接打开，多候选或无候选时显式弹窗选择；本地设备注册动作以本地设备为执行主体并区分外部只读观察
+  negative: 显式链接不存在、多本地控制端并存或缺少通道时不回退演示球机、不擅自选首台设备或 C1；仅存在于 pending 配置的协议、外部控制端主动动作或离开授权实验室后的故障计划均被拦截
+  limit: OfflineSurefire XML 仅核对后端注册主体与配对预检 JUnit；前端 Vitest 与浏览器离线回放须单独验收且独立 QA 尚未签收
+  web_tests:
+  - web/tests/unit/lab-pairing-permissions.spec.ts
+  - web/tests/unit/peer-lab-regression.spec.ts
+  - web/tests/unit/peer-lab-offline.spec.ts
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.RegistrationActorTest#webRegistrationUsesTheLocalDeviceAsActorAndTheUpperAsPeer: 2
+    ? io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#unboundQuickPairRequiresExplicitChoiceAndUsesTheContractConflictCode
+    : 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#capabilitiesRequireAnExplicitChannelAndAllowABoundLocalPair: 1
+    io.github.lunasaw.devicesimulator.v2.lab.PeerLabRegressionTest#invalidQuickPairNeverCreatesACounterpart: 5
