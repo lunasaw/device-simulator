@@ -286,6 +286,9 @@ public final class DeviceService {
         String access = src.path("access").asText("DIRECT");
         DeviceRecord ipc = byScene.getOrDefault(rec.sceneId, Map.of()).get(ipcId);
         chState.set("sourceTarget", StrictJson.obj().put("kind", "DEVICE").put("id", ipcId).put("sceneId", rec.sceneId));
+        if ("ONVIF_RTSP".equals(access)) {
+            chState.remove(List.of("lastFrameAt", "sourceStages", "issue"));
+        }
         if (ipc == null || !"ON".equals(ipc.power) || !"ON".equals(rec.power)) {
             chState.put("online", false);
             return;
@@ -297,16 +300,30 @@ public final class DeviceService {
         } else if ("ONVIF_RTSP".equals(access)) {
             List<ObjectNode> stages = gateway.probeOnvifRtspSource(rec.deviceId, chState.path("channelId").asText(), ipcId, rec.generation);
             ArrayNode arr = chState.putArray("sourceStages");
-            boolean ok = true;
-            for (ObjectNode st : stages) {
-                arr.add(st.deepCopy());
-                if (!"SUCCEEDED".equals(st.path("state").asText())) ok = false;
+            Set<String> confirmed = new HashSet<>();
+            ObjectNode firstProblem = null;
+            if (stages != null) {
+                for (ObjectNode stage : stages) {
+                    arr.add(stage.deepCopy());
+                    if ("SUCCEEDED".equals(stage.path("state").asText())) {
+                        confirmed.add(stage.path("phase").asText());
+                    } else if (firstProblem == null) {
+                        firstProblem = stage;
+                    }
+                }
             }
-            chState.put("online", ok);
-            chState.put("generation", rec.generation);
-            if (ok) chState.put("lastFrameAt", StrictJson.nowUtc());
-            else chState.set("issue", V2Exception.of(200, "UNREACHABLE", "NVR 通道 ONVIF/RTSP 拉流失败（不回退直连或内置素材）",
-                    "SETUP", true, "检查源 IPC ONVIF 服务与 RTSP 地址").toIssueNode());
+            String missing = List.of("SETUP", "FIRST_PACKET", "DECODE").stream()
+                    .filter(phase -> !confirmed.contains(phase)).findFirst().orElse(null);
+            chState.put("generation", rec.generation).put("online", firstProblem == null && missing == null);
+            if (firstProblem != null && firstProblem.hasNonNull("issue")) {
+                chState.set("issue", firstProblem.path("issue").deepCopy());
+            } else if (firstProblem != null || missing != null) {
+                String phase = firstProblem == null ? missing : firstProblem.path("phase").asText();
+                boolean failed = firstProblem != null && "FAILED".equals(firstProblem.path("state").asText());
+                chState.set("issue", V2Exception.of(200, failed ? "UNREACHABLE" : "OBSERVATION_MISSING",
+                        failed ? "NVR 通道拉流失败" : "缺少 NVR 通道拉流观测", phase,
+                        true, "检查源 IPC ONVIF 服务、RTSP 链路及观测能力").toIssueNode());
+            }
         }
     }
 

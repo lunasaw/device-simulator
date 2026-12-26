@@ -380,7 +380,7 @@ final class LoopbackSipSupport {
         return new SimpleSdp(host, port, pt, ssrc, mediaType, sessionName, transport, bandwidthKbps);
     }
 
-    /** Live RTSP/1.0 client connection supporting TCP interleaved or UDP RTP receive & H.264 decode. */
+    /** Live RTSP/1.0 client connection supporting TCP interleaved or UDP RTP receive and H.264 depacketization. */
     static final class RtspClientHandle implements AutoCloseable {
         private final Socket socket;
         private final DataInputStream in;
@@ -388,6 +388,7 @@ final class LoopbackSipSupport {
         private final URI uri;
         private final boolean udp;
         private DatagramSocket udpRx;
+        private int serverRtpPort;
         private String sessionId;
         private int cseq;
         private volatile boolean closed;
@@ -415,8 +416,12 @@ final class LoopbackSipSupport {
         void setupAndPlay() throws IOException {
             request("OPTIONS", uri, "");
             String sdp = request("DESCRIBE", uri, "Accept: application/sdp\r\n");
-            if (!sdp.contains("H264") && !sdp.contains("H265")) {
-                throw new IOException("Unsupported RTSP SDP video codec");
+            // Only the built-in H.264 track is supported by this reader.
+            int pt = SyntheticMediaCodec.H264_PAYLOAD_TYPE;
+            if (sdp.lines().noneMatch(("m=video 0 RTP/AVP " + pt)::equals)
+                    || sdp.lines().noneMatch(("a=rtpmap:" + pt + " H264/90000")::equalsIgnoreCase)
+                    || sdp.lines().noneMatch("a=control:trackID=0"::equals)) {
+                throw new UnsupportedOperationException("Unsupported RTSP video track");
             }
             URI track = URI.create(uri.toASCIIString().replaceFirst("/$", "") + "/trackID=0");
             if (udp) {
@@ -437,69 +442,72 @@ final class LoopbackSipSupport {
             if (!closed && sessionId != null) request("PLAY", uri, "");
         }
 
+        /** Returns whether an encoded access unit is available, independent of decoder or sender status. */
         boolean receiveInto(LoopbackProtocolRegistry.SessionMediaBuffer buf, int windowMs) {
-            long deadline = System.nanoTime() + Math.max(200L, windowMs) * 1_000_000L;
+            if (windowMs <= 0 || sessionId == null) return false;
+            long deadline = System.nanoTime() + windowMs * 1_000_000L;
             var depkt = new SyntheticMediaCodec.H264RtpDepacketizer();
+            int accessUnits = 0;
+            Integer ssrc = null;
+            byte[] udpData = udp ? new byte[2048] : null;
             try {
-                if (udp && udpRx != null) {
-                    udpRx.setSoTimeout(150);
-                    byte[] raw = new byte[2048];
-                    while (!closed && System.nanoTime() < deadline) {
-                        DatagramPacket dp = new DatagramPacket(raw, raw.length);
+                while (!closed && !Thread.currentThread().isInterrupted()) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) {
+                        buf.finishReceiveWindow();
+                        break;
+                    }
+                    int timeout = (int) Math.min(150, (remaining + 999_999) / 1_000_000);
+                    byte[] raw;
+                    int length;
+                    if (udp) {
+                        udpRx.setSoTimeout(timeout);
+                        DatagramPacket packet = new DatagramPacket(udpData, udpData.length);
                         try {
-                            udpRx.receive(dp);
-                        } catch (java.net.SocketTimeoutException ste) {
+                            udpRx.receive(packet);
+                        } catch (java.net.SocketTimeoutException timeoutException) {
                             continue;
                         }
-                        var hdr = SyntheticMediaCodec.parseRtpHeader(raw, dp.getLength());
-                        if (hdr == null) continue;
-                        buf.recvPackets.incrementAndGet();
-                        buf.recvBytes.addAndGet(dp.getLength());
-                        buf.sentPackets.incrementAndGet();
-                        buf.sentBytes.addAndGet(dp.getLength());
-                        var frame = depkt.feed(hdr, raw, dp.getLength());
-                        if (frame != null) {
-                            buf.recordDecodedVideo(frame);
-                            if (buf.decodedFrames.get() >= 2) return true;
-                        }
-                    }
-                } else {
-                    socket.setSoTimeout(150);
-                    while (!closed && System.nanoTime() < deadline) {
+                        if (packet.getPort() != serverRtpPort || !socket.getInetAddress().equals(packet.getAddress())) continue;
+                        raw = udpData;
+                        length = packet.getLength();
+                    } else {
+                        socket.setSoTimeout(timeout);
                         int lead;
                         try {
                             lead = in.read();
-                        } catch (java.net.SocketTimeoutException ste) {
+                        } catch (java.net.SocketTimeoutException timeoutException) {
                             continue;
                         }
-                        if (lead < 0) break;
+                        if (lead < 0) {
+                            buf.markReaderInterrupted();
+                            break;
+                        }
                         if (lead != '$') {
-                            // Consume any unsolicited RTSP response header
                             readRtspHeader(in, lead);
                             continue;
                         }
-                        int ch = in.readUnsignedByte();
-                        int len = in.readUnsignedShort();
-                        byte[] pkt = new byte[len];
-                        in.readFully(pkt);
-                        if (ch != 0) continue;
-                        var hdr = SyntheticMediaCodec.parseRtpHeader(pkt, pkt.length);
-                        if (hdr == null) continue;
-                        buf.recvPackets.incrementAndGet();
-                        buf.recvBytes.addAndGet(pkt.length);
-                        buf.sentPackets.incrementAndGet();
-                        buf.sentBytes.addAndGet(pkt.length);
-                        var frame = depkt.feed(hdr, pkt, pkt.length);
-                        if (frame != null) {
-                            buf.recordDecodedVideo(frame);
-                            if (buf.decodedFrames.get() >= 2) return true;
-                        }
+                        int channel = in.readUnsignedByte();
+                        length = in.readUnsignedShort();
+                        raw = new byte[length];
+                        in.readFully(raw);
+                        if (channel != 0) continue;
                     }
+                    long receivedNs = System.nanoTime();
+                    if (receivedNs > deadline) continue;
+                    var header = SyntheticMediaCodec.parseRtpHeader(raw, length);
+                    if (header == null || header.payloadType() != SyntheticMediaCodec.H264_PAYLOAD_TYPE
+                            || header.payloadOffset() >= length || (ssrc != null && header.ssrc() != ssrc)) continue;
+                    ssrc = header.ssrc();
+                    buf.recordReceivedPacket(length, receivedNs);
+                    if (buf.recordDemuxedVideo(depkt.feed(header, raw, length)) && ++accessUnits >= 2) break;
                 }
             } catch (IOException ignored) {
-                // Socket closed or timed out.
+                // A closed or truncated read is not evidence of an empty observation window.
+                buf.markReaderInterrupted();
             }
-            return buf.decodedFrames.get() > 0;
+            if (Thread.currentThread().isInterrupted()) buf.markReaderInterrupted();
+            return accessUnits > 0;
         }
 
         private String request(String method, URI target, String extra) throws IOException {
@@ -526,8 +534,28 @@ final class LoopbackSipSupport {
                 int idx = lines[i].indexOf(':');
                 if (idx > 0) headers.put(lines[i].substring(0, idx).toLowerCase(Locale.ROOT).trim(), lines[i].substring(idx + 1).trim());
             }
+            if (!Integer.toString(cseq).equals(headers.get("cseq"))) throw new IOException("Unexpected RTSP CSeq");
             if (headers.containsKey("session")) {
-                this.sessionId = headers.get("session").split(";", 2)[0].trim();
+                String current = headers.get("session").split(";", 2)[0].trim();
+                if (current.isBlank() || (sessionId != null && !sessionId.equals(current))) {
+                    throw new IOException("Unexpected RTSP Session");
+                }
+                this.sessionId = current;
+            }
+            if ("SETUP".equals(method)) {
+                if (sessionId == null) throw new IOException("Missing RTSP Session");
+                String transport = headers.getOrDefault("transport", "").replace(" ", "").toLowerCase(Locale.ROOT);
+                if (udp) {
+                    if (!transport.startsWith("rtp/avp/udp;")) throw new IOException("Unexpected RTP transport");
+                    for (String parameter : transport.split(";")) {
+                        if (parameter.startsWith("server_port=")) {
+                            serverRtpPort = Integer.parseInt(parameter.substring("server_port=".length()).split("-", 2)[0]);
+                        }
+                    }
+                    if (serverRtpPort <= 0 || serverRtpPort > 65535) throw new IOException("Missing RTP source port");
+                } else if (!transport.startsWith("rtp/avp/tcp;") || !List.of(transport.split(";")).contains("interleaved=0-1")) {
+                    throw new IOException("Unexpected RTP transport");
+                }
             }
             int contentLen = Integer.parseInt(headers.getOrDefault("content-length", "0"));
             byte[] body = new byte[contentLen];

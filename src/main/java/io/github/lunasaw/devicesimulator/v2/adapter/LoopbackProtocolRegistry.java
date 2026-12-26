@@ -66,7 +66,7 @@ public final class LoopbackProtocolRegistry {
         }
     }
 
-    /** Active sender/receiver counters and decoded frame store for a live media session. */
+    /** Per-session observations. Preview and export use encoded access units, independently of decoder output. */
     public static final class SessionMediaBuffer {
         public final String sessionId;
         public final String deviceId;
@@ -77,6 +77,9 @@ public final class LoopbackProtocolRegistry {
         public final AtomicLong recvPackets = new AtomicLong();
         public final AtomicLong recvBytes = new AtomicLong();
         public final AtomicLong decodedFrames = new AtomicLong();
+        private volatile boolean observedEmptyWindow;
+        private volatile boolean readerInterrupted;
+        private volatile long firstPacketNs;
         public final AtomicLong reverseSentPackets = new AtomicLong();
         public final AtomicLong reverseSentBytes = new AtomicLong();
         public final AtomicLong reverseRecvPackets = new AtomicLong();
@@ -95,15 +98,35 @@ public final class LoopbackProtocolRegistry {
             this.protocol = protocol;
         }
 
+        void recordReceivedPacket(int bytes, long receivedNs) {
+            if (recvPackets.get() == 0) firstPacketNs = receivedNs;
+            recvBytes.addAndGet(bytes);
+            recvPackets.incrementAndGet();
+        }
+
+        long firstPacketNs() { return firstPacketNs; }
+
+        void finishReceiveWindow() { observedEmptyWindow = recvPackets.get() == 0; }
+        boolean observedEmptyWindow() { return observedEmptyWindow; }
+        void markReaderInterrupted() { readerInterrupted = true; }
+        boolean readerInterrupted() { return readerInterrupted; }
+
+        /** Legacy name retained for preview callers. Parsed Annex B data is never decoder output. */
         public void recordDecodedVideo(SyntheticMediaCodec.DecodedFrame frame) {
-            if (frame != null && frame.validVideoFrame()) {
+            recordDemuxedVideo(frame);
+        }
+
+        boolean recordDemuxedVideo(SyntheticMediaCodec.DecodedFrame frame) {
+            if (frame != null && frame.validVideoFrame() && frame.hasSps() && frame.hasPps()
+                    && frame.nalCount() >= 3 && frame.annexB() != null && frame.annexB().length > 0) {
                 this.lastDecodedVideo = frame;
                 synchronized (recentVideoFrames) {
                     if (recentVideoFrames.size() >= MAX_RECENT_FRAMES) recentVideoFrames.removeFirst();
                     recentVideoFrames.addLast(frame.annexB().clone());
                 }
-                this.decodedFrames.incrementAndGet();
+                return true;
             }
+            return false;
         }
 
         public List<byte[]> recentDecodedVideoFrames() {
@@ -116,7 +139,6 @@ public final class LoopbackProtocolRegistry {
             if (pcma != null && pcma.length > 0) {
                 if (reverse) this.lastReverseAudioPcma = pcma.clone();
                 else this.lastDecodedAudioPcma = pcma.clone();
-                this.decodedFrames.incrementAndGet();
             }
         }
 
@@ -241,6 +263,11 @@ public final class LoopbackProtocolRegistry {
     public void removeSessionBuffer(String sessionId) {
         SessionMediaBuffer buf = sessionBuffers.remove(sessionId);
         if (buf != null) buf.markClosed();
+    }
+
+    void removeSessionBuffer(SessionMediaBuffer expected) {
+        sessionBuffers.remove(expected.sessionId, expected);
+        expected.markClosed();
     }
 
     // ---- Fault signals ----

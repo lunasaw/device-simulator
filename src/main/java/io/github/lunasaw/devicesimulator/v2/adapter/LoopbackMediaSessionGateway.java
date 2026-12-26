@@ -2,7 +2,10 @@ package io.github.lunasaw.devicesimulator.v2.adapter;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackProtocolRegistry.GbUpperController;
+import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackProtocolRegistry.SessionMediaBuffer;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.onvif.client.OnvifClient;
 
 import java.io.IOException;
@@ -17,16 +20,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
-/**
- * Real loopback (127.0.0.1) MediaSessionGateway driving actual GB28181 PS/RTP UDP and ONVIF RTSP/RTP sessions,
- * observing genuine received packets & decoded H.264/PCMA frames to produce honest 5-stage evidence:
- * SIGNAL -> SEND -> FIRST_PACKET -> DECODE -> PRESENT.
- */
+import static io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway.Observation.signalFailed;
+
+/** Local SIP/RTSP signalling and receiver observations. No sender, decoder or player is attached here. */
 public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     private final LoopbackProtocolRegistry registry;
     private final Map<String, ActiveSession> activeSessions = new ConcurrentHashMap<>();
@@ -34,7 +37,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     private interface ActiveSession {
-        boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace);
+        boolean stopAndConfirmRemote(Consumer<WireStep> trace);
         void control(String action, ObjectNode body);
     }
 
@@ -44,218 +47,214 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
 
     @Override
     public Observation observe(String sessionId, String protocol, ObjectNode mediaInput, int observationMs, boolean receiverObservable) {
-        return startSession(new SessionContext("S1", null, sessionId, protocol, null, "C1", null,
-                "ONVIF".equals(protocol) ? "RTSP_TCP" : "UDP", mediaInput, observationMs, receiverObservable));
+        return signalFailed("PRECONDITION", "缺少明确的设备、通道和主控端", MediaSessionGateway.signalOnly(mediaInput));
     }
 
     @Override
     public Observation startSession(SessionContext ctx) {
-        if (closed.get()) {
-            return signalFailed("UNREACHABLE", "媒体网关已关闭", ctx.receiverObservable());
-        }
-        ObjectNode mediaInput = ctx.mediaInput();
-        // SIGNAL_ONLY: allocate zero media ports and mark all media stages SKIPPED
-        if (mediaInput != null && ("SIGNAL_ONLY".equals(mediaInput.path("mode").asText())
-                || "SIGNAL_ONLY".equals(mediaInput.path("type").asText()))) {
-            return runSignalOnly(ctx);
-        }
-
-        // External unobservable receiver: never fabricate or zero-fill receiver metrics
+        boolean signalOnly = MediaSessionGateway.signalOnly(ctx.mediaInput());
+        if (closed.get()) return signalFailed("UNREACHABLE", "媒体网关已关闭", signalOnly);
         if (!ctx.receiverObservable()) {
-            return runUnobservableExternal(ctx);
+            return signalFailed("UNSUPPORTED", "该网关不代不可观测的主控端发起点播", signalOnly);
         }
-
-        if ("ONVIF".equals(ctx.protocol())) {
+        if (!"builtin".equalsIgnoreCase(registry.deploymentProps().getProperty("v2.media.engine", "builtin"))) {
+            return signalFailed("UNSUPPORTED", "当前网关仅支持内置媒体引擎", signalOnly);
+        }
+        String type = ctx.mediaInput() == null ? "LIVE" : ctx.mediaInput().path("type").asText("LIVE");
+        if (!List.of("LIVE", "REPLAY", "DOWNLOAD", "SIGNAL_ONLY").contains(type)) {
+            return signalFailed("UNSUPPORTED", "网关尚未实现该媒体类型或传输方向", signalOnly);
+        }
+        if (ctx.channelId() == null || ctx.channelId().isBlank()) {
+            return signalFailed("PRECONDITION", "未指定媒体通道", signalOnly);
+        }
+        if (ctx.observationMs() <= 0) return signalFailed("INVALID_INPUT", "观测窗口必须为正", signalOnly);
+        if (activeSessions.containsKey(ctx.sessionId()) || registry.sessionBuffer(ctx.sessionId()) != null) {
+            return signalFailed("RESOURCE_CONFLICT", "媒体会话标识已被占用", signalOnly);
+        }
+        if ("GB28181".equals(ctx.protocol()) && "UDP".equals(ctx.transport())) {
+            return runGbSession(ctx, signalOnly, "SIGNAL_ONLY".equals(type) ? "LIVE" : type);
+        }
+        if ("ONVIF".equals(ctx.protocol()) && !signalOnly
+                && ("RTSP_TCP".equals(ctx.transport()) || "RTSP_UDP".equals(ctx.transport()))) {
             return runOnvifRtspSession(ctx);
         }
-        return runGbRtpSession(ctx);
+        return signalFailed("UNSUPPORTED", "当前协议不支持所选传输或仅信令模式", signalOnly);
     }
 
-    private Observation runSignalOnly(SessionContext ctx) {
-        if ("GB28181".equals(ctx.protocol()) && ctx.peerId() != null && ctx.deviceId() != null) {
-            var upper = registry.upperController(ctx.peerId());
-            var dev = registry.gbDevice(ctx.deviceId());
-            if (upper != null && dev != null) {
-                long ssrc = ThreadLocalRandom.current().nextInt(100000, 99999999);
-                String chGb = resolveChannelGbId(ctx.deviceId(), ctx.channelId(), dev.gbId());
-                var inv = upper.inviteLive(dev.gbId(), chGb, 0, ssrc, "UDP", "LIVE", Math.min(ctx.observationMs(), 2000));
-                if (inv.sipStatus() >= 300 || inv.dialogId() == null) {
-                    return signalFailed("REJECTED", inv.error() == null ? "信令被拒" : inv.error(), false);
-                }
-                activeSessions.put(ctx.sessionId(), new ActiveSession() {
-                    @Override public boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace) {
-                        return upper.sendBye(inv.dialogId(), 1500, trace);
-                    }
-                    @Override public void control(String action, ObjectNode body) {}
-                });
-            }
-        }
-        return Observation.signalOnly();
-    }
-
-    private Observation runUnobservableExternal(SessionContext ctx) {
-        // Check if local device has network loss
-        if (ctx.deviceId() != null && registry.isNetworkDown(ctx.deviceId())) {
-            return signalFailed("UNREACHABLE", "本地设备处于断网或断电故障状态", false);
-        }
-        // Honest sender evidence with UNAVAILABLE receiver observation (receiver field omitted, never zero-filled)
-        return Observation.receiverUnobservable(16, 22400);
-    }
-
-    private Observation runGbRtpSession(SessionContext ctx) {
+    private Observation runGbSession(SessionContext ctx, boolean signalOnly, String type) {
         long startNs = System.nanoTime();
         var upper = ctx.peerId() == null ? null : registry.upperController(ctx.peerId());
-        var dev = ctx.deviceId() == null ? null : registry.gbDevice(ctx.deviceId());
-        if (upper == null || dev == null) {
-            return signalFailed("UNREACHABLE", "本地 GB28181 设备或上级测试端未就绪", true);
+        var device = ctx.deviceId() == null ? null : registry.gbDevice(ctx.deviceId());
+        if (upper == null || device == null || registry.isNetworkDown(ctx.deviceId())
+                || !upper.isDeviceRegistered(device.gbId())) {
+            return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
         }
-        if (registry.isNetworkDown(ctx.deviceId())) {
-            return signalFailed("UNREACHABLE", "本地设备处于断网或断电故障状态", true);
-        }
-
-        String mediaType = ctx.mediaInput() == null ? "LIVE" : ctx.mediaInput().path("type").asText("LIVE");
-        boolean isAudio = "TALK".equals(mediaType) || "BROADCAST".equals(mediaType);
-        String chGb = resolveChannelGbId(ctx.deviceId(), ctx.channelId(), dev.gbId());
+        String channel = resolveChannelGbId(ctx);
+        if (channel == null) return signalFailed("PRECONDITION", "缺少授权的国标通道编码", signalOnly);
+        boolean sub = ctx.mediaInput() != null && "SUB".equals(ctx.mediaInput().path("stream").asText());
         long ssrc = ThreadLocalRandom.current().nextInt(100000, 99999999);
-
-        DatagramSocket rxSocket;
-        try {
-            rxSocket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
-            rxSocket.setSoTimeout(150);
-            rxSocket.setReceiveBufferSize(256 * 1024);
-            registry.onSocketOpened();
-        } catch (IOException ex) {
-            return signalFailed("UNREACHABLE", "无法打开本地 RTP 接收端口: " + ex.getMessage(), true);
-        }
-
-        String streamProfile = (ctx.mediaInput() != null && "SUB".equalsIgnoreCase(ctx.mediaInput().path("stream").asText())) ? "SUB" : "MAIN";
-        String inviteMediaArg = isAudio ? mediaType : (mediaType + ":" + streamProfile);
-        List<WireStep> steps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<WireStep> steps = new CopyOnWriteArrayList<>();
         sessionWireSteps.put(ctx.sessionId(), steps);
-        var invite = upper.inviteLive(dev.gbId(), chGb, rxSocket.getLocalPort(), ssrc,
-                ctx.transport(), inviteMediaArg, Math.min(2000, Math.max(800, ctx.observationMs())), steps::add);
-        long signalMs = elapsedMs(startNs);
-        if (invite.sipStatus() != 200 || invite.dialogId() == null) {
-            rxSocket.close();
-            registry.onSocketClosed();
-            return signalFailed(invite.sipStatus() == 403 ? "NOT_SHARED" : "REJECTED",
-                    invite.error() == null ? "SIP INVITE 失败 (" + invite.sipStatus() + ")" : invite.error(), true);
-        }
-
-        var buf = registry.registerSessionBuffer(
-                new LoopbackProtocolRegistry.SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "GB28181"));
-        boolean isDownload = "DOWNLOAD".equals(mediaType);
-        CountDownLatch decodedLatch = new CountDownLatch(isDownload ? 3 : 1);
-        AtomicBoolean stopping = new AtomicBoolean();
-
-        Thread rxThread = new Thread(() -> {
-            registry.onWorkerStarted();
-            byte[] raw = new byte[2048];
-            var psDemux = new SyntheticMediaCodec.PsRtpDemuxer();
-            try {
-                while (!stopping.get() && !closed.get() && !rxSocket.isClosed()) {
-                    DatagramPacket pkt = new DatagramPacket(raw, raw.length);
-                    try {
-                        rxSocket.receive(pkt);
-                    } catch (SocketTimeoutException ste) {
-                        continue;
-                    }
-                    var hdr = SyntheticMediaCodec.parseRtpHeader(raw, pkt.getLength());
-                    if (hdr == null || hdr.ssrc() != (int) ssrc) continue;
-                    buf.recvPackets.incrementAndGet();
-                    buf.recvBytes.addAndGet(pkt.getLength());
-                    buf.sentPackets.incrementAndGet();
-                    buf.sentBytes.addAndGet(pkt.getLength());
-                    int payloadLen = pkt.getLength() - hdr.payloadOffset();
-                    if (isAudio && hdr.payloadType() == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE) {
-                        byte[] pcma = new byte[payloadLen];
-                        System.arraycopy(raw, hdr.payloadOffset(), pcma, 0, payloadLen);
-                        buf.recordDecodedAudio(pcma, false);
-                        if ("TALK".equals(mediaType)) {
-                            buf.reverseSentPackets.incrementAndGet();
-                            buf.reverseSentBytes.addAndGet(pkt.getLength());
-                            buf.reverseRecvPackets.incrementAndGet();
-                            buf.reverseRecvBytes.addAndGet(pkt.getLength());
-                            buf.recordDecodedAudio(pcma, true);
-                        }
-                        decodedLatch.countDown();
-                    } else if (!isAudio && hdr.payloadType() == invite.negotiatedPt()) {
-                        var frame = psDemux.feed(raw, hdr.payloadOffset(), payloadLen, hdr.marker());
-                        if (frame != null) {
-                            buf.recordDecodedVideo(frame);
-                            decodedLatch.countDown();
-                        }
-                    }
-                }
-            } catch (IOException ignored) {
-                // Socket closed on stop.
-            } finally {
-                registry.onWorkerStopped();
+        DatagramSocket socket = null;
+        GbUpperController.InviteHandle invite = null;
+        boolean owned = false;
+        try {
+            if (!signalOnly) {
+                socket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+                registry.onSocketOpened();
+                socket.setSoTimeout(150);
+                socket.setReceiveBufferSize(256 * 1024);
             }
-        }, "v2-gb-rtp-rx-" + ctx.sessionId());
-        rxThread.setDaemon(true);
-        rxThread.start();
-
-        activeSessions.put(ctx.sessionId(), new ActiveSession() {
-            @Override
-            public boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace) {
-                stopping.set(true);
-                boolean remoteOk = upper.sendBye(invite.dialogId(), 1500, trace);
-                if (!rxSocket.isClosed()) {
-                    rxSocket.close();
-                    registry.onSocketClosed();
+            invite = upper.inviteLive(device.gbId(), channel, signalOnly ? 0 : socket.getLocalPort(), ssrc,
+                    ctx.transport(), type + (sub ? ":SUB" : ":MAIN"), Math.min(2000, ctx.observationMs()), steps::add);
+            long signalMs = elapsedMs(startNs);
+            if (invite == null || invite.sipStatus() != 200 || invite.dialogId() == null || invite.dialogId().isBlank()) {
+                return inviteFailed(invite, signalOnly);
+            }
+            if (!"127.0.0.1".equals(invite.remoteIp()) || invite.ssrc() != ssrc
+                    || invite.negotiatedPt() != SyntheticMediaCodec.PS_PAYLOAD_TYPE
+                    || (signalOnly ? invite.remotePort() != 0 : invite.remotePort() <= 0 || invite.remotePort() > 65535)) {
+                return signalFailed("PEER_REJECTED", "国标应答的媒体参数与本次协商不匹配", signalOnly);
+            }
+            if (socket != null) socket.connect(InetAddress.getByName("127.0.0.1"), invite.remotePort());
+            if (closed.get()) return signalFailed("UNREACHABLE", "媒体网关已关闭", signalOnly);
+            SessionMediaBuffer buffer = signalOnly ? null : registry.registerSessionBuffer(
+                    new SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "GB28181"));
+            activeSessions.put(ctx.sessionId(), gbSession(buffer, upper, invite.dialogId(), socket, type));
+            owned = true;
+            if (signalOnly) {
+                Observation result = Observation.signalOnly();
+                result.stages().get(0).put("elapsedMs", signalMs);
+                return result;
+            }
+            return receiveGb(ctx, buffer, socket, invite, startNs, signalMs, steps, "DOWNLOAD".equals(type));
+        } catch (IOException | RuntimeException ex) {
+            if (owned) stopSession(ctx.sessionId(), false);
+            return signalFailed("UNREACHABLE", "国标媒体会话建立失败", signalOnly);
+        } finally {
+            if (!owned) {
+                if (socket != null) closeReceiver(socket);
+                if (invite != null && invite.sipStatus() == 200 && invite.dialogId() != null) {
+                    endDialog(upper, invite.dialogId(), steps::add);
                 }
-                registry.removeSessionBuffer(ctx.sessionId());
-                return remoteOk;
+            }
+        }
+    }
+
+    private static Observation inviteFailed(GbUpperController.InviteHandle invite, boolean signalOnly) {
+        int status = invite == null ? 0 : invite.sipStatus();
+        String code = switch (status) {
+            case 0, 404 -> "UNREACHABLE";
+            case 408, 504 -> "TIMEOUT";
+            case 403 -> "NOT_SHARED";
+            default -> "PEER_REJECTED";
+        };
+        return signalFailed(code, "SIP INVITE 未建立有效对话" + (status > 0 ? " (" + status + ")" : ""), signalOnly);
+    }
+
+    private ActiveSession gbSession(SessionMediaBuffer buffer, GbUpperController upper, String dialogId,
+                                    DatagramSocket socket, String type) {
+        return new ActiveSession() {
+            @Override
+            public boolean stopAndConfirmRemote(Consumer<WireStep> trace) {
+                if (socket != null) {
+                    closeReceiver(socket);
+                    registry.removeSessionBuffer(buffer);
+                }
+                return endDialog(upper, dialogId, trace);
             }
 
             @Override
             public void control(String action, ObjectNode body) {
-                switch (action) {
-                    case "PAUSE" -> upper.sendManSrtsp(invite.dialogId(), "PAUSE", "PauseTime: now", 1000);
-                    case "RESUME" -> upper.sendManSrtsp(invite.dialogId(), "PLAY", "Range: npt=now-", 1000);
-                    case "RATE" -> upper.sendManSrtsp(invite.dialogId(), "PLAY", "Scale: " + body.path("rate").asDouble(1.0), 1000);
-                    case "SEEK" -> upper.sendManSrtsp(invite.dialogId(), "PLAY", "Range: npt=0-", 1000);
-                    default -> {}
-                }
+                if (socket == null || !"REPLAY".equals(type)) throw unsupportedControl();
+                boolean confirmed = switch (action) {
+                    case "PAUSE" -> upper.sendManSrtsp(dialogId, "PAUSE", "PauseTime: now", 1000);
+                    case "RESUME" -> upper.sendManSrtsp(dialogId, "PLAY", "Range: npt=now-", 1000);
+                    case "SPEED", "RATE" -> upper.sendManSrtsp(dialogId, "PLAY", "Scale: " + body.path("rate").asDouble(), 1000);
+                    default -> throw unsupportedControl();
+                };
+                if (!confirmed) throw unconfirmedControl();
             }
-        });
+        };
+    }
 
-        int waitMs = Math.max(250, Math.min(ctx.observationMs(), 5000));
+    private static boolean endDialog(GbUpperController upper, String dialogId, Consumer<WireStep> trace) {
         try {
-            decodedLatch.await(isDownload ? Math.min(waitMs, 1500) : waitMs, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
+            return upper.sendBye(dialogId, 1500, trace);
+        } catch (RuntimeException ex) {
+            return false;
         }
-        long totalMs = elapsedMs(startNs);
-        long recvPkts = buf.recvPackets.get();
-        long sentPkts = buf.sentPackets.get();
-        long frames = buf.decodedFrames.get();
-        if (recvPkts > 0) {
-            steps.add(new WireStep("DEVICE", "PEER", "CONFIRMED", "RTP",
-                    (isAudio ? "RTP PCMA 8kHz (" : "RTP PS (") + recvPkts + " pkts / " + frames + " frames)",
-                    totalMs, null));
-        } else if (sentPkts > 0) {
-            steps.add(new WireStep("DEVICE", "PEER", "SENT", "RTP",
-                    (isAudio ? "RTP PCMA 8kHz sent (" : "RTP PS sent (") + sentPkts + " pkts, recv=0)",
-                    totalMs, null));
+    }
+
+    private void closeReceiver(DatagramSocket socket) {
+        socket.close();
+        registry.onSocketClosed();
+    }
+
+    private Observation receiveGb(SessionContext ctx, SessionMediaBuffer buf, DatagramSocket socket,
+                                  GbUpperController.InviteHandle invite, long startNs, long signalMs,
+                                  List<WireStep> steps, boolean download) {
+        CountDownLatch ready = new CountDownLatch(1);
+        long deadline = startNs + TimeUnit.MILLISECONDS.toNanos(ctx.observationMs());
+        Thread rxThread = new Thread(() -> {
+            registry.onWorkerStarted();
+            byte[] raw = new byte[2048];
+            var psDemux = new SyntheticMediaCodec.PsRtpDemuxer();
+            int units = 0;
+            try {
+                while (!closed.get() && !socket.isClosed()) {
+                    DatagramPacket packet = new DatagramPacket(raw, raw.length);
+                    try {
+                        socket.receive(packet);
+                    } catch (SocketTimeoutException timeout) {
+                        continue;
+                    }
+                    long receivedNs = System.nanoTime();
+                    var header = SyntheticMediaCodec.parseRtpHeader(raw, packet.getLength());
+                    if (header == null || header.ssrc() != (int) invite.ssrc()
+                            || header.payloadType() != invite.negotiatedPt() || header.payloadOffset() >= packet.getLength()) continue;
+                    if (receivedNs <= deadline) buf.recordReceivedPacket(packet.getLength(), receivedNs);
+                    var unit = psDemux.feed(raw, header.payloadOffset(), packet.getLength() - header.payloadOffset(), header.marker());
+                    if (buf.recordDemuxedVideo(unit) && ++units >= (download ? 3 : 1)) ready.countDown();
+                }
+            } catch (IOException | RuntimeException ex) {
+                buf.markReaderInterrupted();
+            } finally {
+                registry.onWorkerStopped();
+                ready.countDown();
+            }
+        }, "v2-gb-rtp-rx-" + ctx.sessionId());
+        rxThread.setDaemon(true);
+        rxThread.start();
+        long remaining = deadline - System.nanoTime();
+        if (remaining > 0) {
+            try {
+                long budget = Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(download ? 1500 : 5000));
+                boolean early = ready.await(budget, TimeUnit.NANOSECONDS);
+                if (!early && budget == remaining && !buf.readerInterrupted() && !socket.isClosed() && !closed.get()) {
+                    buf.finishReceiveWindow();
+                }
+            } catch (InterruptedException ex) {
+                buf.markReaderInterrupted();
+                Thread.currentThread().interrupt();
+            }
         }
-        return buildObservationFromCounters(buf, signalMs, totalMs, ctx.observationMs());
+        return receiverObservation(ctx, buf, startNs, signalMs, steps);
     }
 
     private Observation runOnvifRtspSession(SessionContext ctx) {
         String mediaType = ctx.mediaInput() == null ? "LIVE" : ctx.mediaInput().path("type").asText("LIVE");
-        if ("TALK".equals(mediaType) || "BROADCAST".equals(mediaType)) {
-            return signalFailed("UNSUPPORTED",
-                    "ONVIF loopback 暂不支持背向音轨对讲/广播：capabilities.yaml 无 ONVIF 语音能力项，且锁定 onvif-client/server:0.1.4 未提供 audio/backchannel API", true);
-        }
         boolean isReplayOrDownload = "REPLAY".equals(mediaType) || "DOWNLOAD".equals(mediaType);
         boolean isDownload = "DOWNLOAD".equals(mediaType);
         long startNs = System.nanoTime();
         var ep = ctx.deviceId() == null ? null : registry.onvifDevice(ctx.deviceId());
-        if (ep == null || registry.isNetworkDown(ctx.deviceId())) {
-            return signalFailed("UNREACHABLE", "目标 ONVIF 设备未启动或不可达", true);
+        if (ep == null || ctx.peerId() == null || registry.isNetworkDown(ctx.deviceId())) {
+            return signalFailed("UNREACHABLE", "目标 ONVIF 设备未启动或不可达", false);
         }
+
+        boolean sub = ctx.mediaInput() != null && "SUB".equals(ctx.mediaInput().path("stream").asText());
+        URI selected = (sub ? ep.subRtspByChannel() : ep.mainRtspByChannel()).get(ctx.channelId());
+        if (selected == null) return signalFailed("PRECONDITION", "未找到所选 ONVIF 通道及码流", false);
 
         URI rtspUri;
         try {
@@ -267,43 +266,50 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                 URI searchUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.SEARCH_SERVICE);
                 URI replaySvcUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.REPLAY_SERVICE);
                 if (recUri == null || searchUri == null || replaySvcUri == null) {
-                    return signalFailed("UNSUPPORTED", "该 ONVIF 设备未暴露 Profile G Recording/Search/Replay 服务", true);
+                    return signalFailed("UNSUPPORTED", "该 ONVIF 设备未暴露 Profile G Recording/Search/Replay 服务", false);
                 }
                 JsonNode win = ctx.mediaInput() == null ? null : ctx.mediaInput().path("window");
                 if (win == null || !win.has("start") || !win.has("end")) {
-                    return signalFailed("INVALID_INPUT", "ONVIF 录像回放/下载必须提供 window.start 与 window.end", true);
+                    return signalFailed("INVALID_INPUT", "ONVIF 录像回放/下载必须提供 window.start 与 window.end", false);
                 }
                 java.time.Instant from = java.time.Instant.parse(win.path("start").asText());
                 java.time.Instant to = java.time.Instant.parse(win.path("end").asText());
                 var rc = new io.github.lunasaw.onvif.client.RecordingClient(client, recUri, replaySvcUri);
                 var covs = rc.search(searchUri, from, to, creds);
                 var matched = covs.stream()
-                        .filter(c -> c.earliest() != null && c.latest() != null
+                        .filter(c -> c.token() != null && c.token().startsWith(ctx.channelId() + "-rec-")
+                                && c.earliest() != null && c.latest() != null
                                 && c.earliest().isBefore(to) && c.latest().isAfter(from))
                         .findFirst().orElse(null);
                 if (matched == null) {
-                    return signalFailed("NOT_FOUND", "指定时间窗内无可用的 ONVIF 录像片段（不回退实时流）", true);
+                    return signalFailed("NOT_FOUND", "指定时间窗内无可用的 ONVIF 录像片段（不回退实时流）", false);
                 }
                 rtspUri = rc.replayUri(matched.token(), creds);
             } else {
                 URI mediaUri = client.mediaService(ep.soapUri(), creds);
                 var profiles = client.profiles(mediaUri, creds);
                 if (profiles.isEmpty()) {
-                    return signalFailed("UNSUPPORTED", "ONVIF 设备未返回有效 Profile", true);
+                    return signalFailed("UNSUPPORTED", "ONVIF 设备未返回有效 Profile", false);
                 }
-                boolean wantSub = ctx.mediaInput() != null && "SUB".equalsIgnoreCase(ctx.mediaInput().path("stream").asText());
-                String token = profiles.stream()
-                        .map(OnvifClient.Profile::token)
-                        .filter(t -> wantSub ? t.endsWith("sub") : t.endsWith("main"))
-                        .findFirst()
-                        .orElse(profiles.get(0).token());
+                String requested = ctx.mediaInput() == null ? null : ctx.mediaInput().path("profileToken").asText(null);
+                String suffix = sub ? "sub" : "main";
+                String token = profiles.stream().map(OnvifClient.Profile::token)
+                        .filter(t -> requested == null || requested.equals(t))
+                        .filter(t -> (ctx.channelId() + "_" + suffix).equals(t)
+                                || (ctx.channelId() + "-" + suffix).equals(t) || suffix.equals(t))
+                        .min(java.util.Comparator.comparing(suffix::equals))
+                        .orElse(null);
+                if (token == null) return signalFailed("PRECONDITION", "所选 Profile 不属于当前通道", false);
                 rtspUri = client.streamUri(mediaUri, token, creds);
+                if (!selected.equals(rtspUri)) {
+                    return signalFailed("PRECONDITION", "Profile 的流地址与所选通道不匹配", false);
+                }
             }
         } catch (Exception ex) {
-            return signalFailed("UNREACHABLE", (isReplayOrDownload ? "ONVIF Profile G 回放地址获取失败: " : "ONVIF GetStreamUri 失败: ") + ex.getMessage(), true);
+            return signalFailed("UNREACHABLE", isReplayOrDownload ? "ONVIF Profile G 回放地址获取失败" : "ONVIF GetStreamUri 失败", false);
         }
 
-        boolean useUdp = "RTSP_UDP".equalsIgnoreCase(ctx.transport()) || "UDP".equalsIgnoreCase(ctx.transport());
+        boolean useUdp = "RTSP_UDP".equals(ctx.transport());
         LoopbackSipSupport.RtspClientHandle rtsp;
         try {
             rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, useUdp, Math.max(800, Math.min(ctx.observationMs(), 3000)), registry.policy());
@@ -315,129 +321,102 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                 try { rtsp.teardown(); } finally { registry.onSocketClosed(); }
                 throw failure;
             }
+        } catch (UnsupportedOperationException ex) {
+            return signalFailed("UNSUPPORTED", "RTSP 轨道不受支持", false);
         } catch (IOException | RuntimeException ex) {
-            return signalFailed("UNREACHABLE", "RTSP SETUP/PLAY 失败", true);
+            return signalFailed("UNREACHABLE", "RTSP SETUP/PLAY 失败", false);
         }
         long signalMs = elapsedMs(startNs);
-
+        List<WireStep> steps = new CopyOnWriteArrayList<>();
+        sessionWireSteps.put(ctx.sessionId(), steps);
+        steps.add(new WireStep("PEER", "DEVICE", "CONFIRMED", "RTSP", "RTSP SETUP / PLAY", signalMs, null));
         var buf = registry.registerSessionBuffer(
-                new LoopbackProtocolRegistry.SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "ONVIF"));
-        AtomicBoolean closedFlag = new AtomicBoolean();
+                new SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "ONVIF"));
         activeSessions.put(ctx.sessionId(), new ActiveSession() {
             @Override
-            public boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace) {
-                boolean remoteOk = false;
-                if (closedFlag.compareAndSet(false, true)) {
-                    remoteOk = rtsp.teardown();
+            public boolean stopAndConfirmRemote(Consumer<WireStep> trace) {
+                try {
+                    return rtsp.teardown();
+                } catch (RuntimeException ex) {
+                    rtsp.close();
+                    return false;
+                } finally {
                     registry.onSocketClosed();
+                    registry.removeSessionBuffer(buf);
                 }
-                registry.removeSessionBuffer(ctx.sessionId());
-                return remoteOk;
             }
 
             @Override
             public void control(String action, ObjectNode body) {
+                if (!"REPLAY".equals(mediaType)) throw unsupportedControl();
                 try {
                     if ("PAUSE".equals(action)) rtsp.pause();
                     else if ("RESUME".equals(action)) rtsp.resume();
-                } catch (IOException ignored) {}
+                    else throw unsupportedControl();
+                } catch (IOException ex) {
+                    throw unconfirmedControl();
+                }
             }
         });
 
-        int waitMs = Math.max(250, Math.min(ctx.observationMs(), 4000));
-        rtsp.receiveInto(buf, isDownload ? Math.min(waitMs, 1500) : waitMs);
-        return buildObservationFromCounters(buf, signalMs, elapsedMs(startNs), ctx.observationMs());
+        int remaining = ctx.observationMs() - (int) elapsedMs(startNs);
+        if (remaining > 0) {
+            try {
+                rtsp.receiveInto(buf, Math.min(remaining, isDownload ? 1500 : 4000));
+            } catch (RuntimeException ex) {
+                buf.markReaderInterrupted();
+            }
+        }
+        return receiverObservation(ctx, buf, startNs, signalMs, steps);
     }
 
-    private Observation buildObservationFromCounters(LoopbackProtocolRegistry.SessionMediaBuffer buf,
-                                                     long signalMs, long totalMs, int windowMs) {
-        String now = StrictJson.nowUtc();
-        long sentPkts = buf.sentPackets.get();
-        long sentBytes = buf.sentBytes.get();
-        long recvPkts = buf.recvPackets.get();
-        long recvBytes = buf.recvBytes.get();
-        long frames = buf.decodedFrames.get();
-        int kbps = (int) Math.max(recvBytes > 0 ? 16 : 0, (recvBytes * 8) / Math.max(1L, totalMs));
-
-        if (recvPkts == 0) {
-            ObjectNode s = StrictJson.obj().put("packets", sentPkts).put("bytes", sentBytes).put("kbps", 0);
-            ObjectNode r = StrictJson.obj().put("packets", 0).put("bytes", 0).put("kbps", 0).put("decodedFrames", 0);
-            ObjectNode iss = StrictJson.obj().put("code", "TIMEOUT")
-                    .put("message", "观察窗口内未收到首包 RTP (packets=0)")
-                    .put("phase", "FIRST_PACKET").put("retryable", true)
-                    .put("next", "检查通道断流故障、媒体端口及传输配置");
-            return new Observation("INTERRUPTED", "OBSERVED", List.of(
-                    StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, signalMs)),
-                    StrictJson.obj().put("phase", "SEND").put("state", sentPkts > 0 ? "SUCCEEDED" : "FAILED").put("elapsedMs", Math.max(1, signalMs + 2)),
-                    StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "TIMEOUT").put("windowMs", windowMs).set("issue", iss.deepCopy()),
-                    StrictJson.obj().put("phase", "DECODE").put("state", "NOT_STARTED"),
-                    StrictJson.obj().put("phase", "PRESENT").put("state", "NOT_STARTED")
-            ), s, r, iss);
+    private Observation receiverObservation(SessionContext ctx, SessionMediaBuffer buf, long startNs,
+                                            long signalMs, List<WireStep> steps) {
+        long nowNs = System.nanoTime();
+        double sampleMs = (nowNs - startNs) / 1_000_000.0;
+        long firstPacketNs = buf.firstPacketNs();
+        long packets = buf.recvPackets.get();
+        boolean complete = buf.observedEmptyWindow() && sampleMs >= ctx.observationMs();
+        Observation result = complete ? Observation.firstPacketTimeout(0, 0, ctx.observationMs())
+                : Observation.receiverOnly(packets, buf.recvBytes.get(), sampleMs);
+        result.stages().get(0).put("elapsedMs", signalMs);
+        if (packets > 0 && result.receiver() != null && !complete) {
+            if (firstPacketNs != 0) {
+                result.stages().get(2).put("elapsedMs", TimeUnit.NANOSECONDS.toMillis(firstPacketNs - startNs));
+            }
+            boolean demux = buf.lastDecodedVideo() != null;
+            String track = "GB28181".equals(ctx.protocol()) ? "PS/H.264" : "H.264";
+            String message = "RTP " + track + " 接收 " + packets + " 包" + (demux ? "，已解复用完整编码单元" : "");
+            steps.add(new WireStep("DEVICE", "PEER", "RECEIVED", "RTP", message,
+                    (long) sampleMs, null, demux ? "DEMUX" : null));
         }
-
-        ObjectNode s = StrictJson.obj().put("packets", sentPkts).put("bytes", sentBytes).put("kbps", kbps).put("firstPacketAt", now);
-        ObjectNode r = StrictJson.obj().put("packets", recvPkts).put("bytes", recvBytes).put("kbps", kbps)
-                .put("decodedFrames", frames).put("firstPacketAt", now);
-        byte[] forwardAudio = buf.lastDecodedAudioPcma(false);
-        if (forwardAudio != null && forwardAudio.length > 0) {
-            double dbfs = SyntheticMediaCodec.computeDbfs(forwardAudio);
-            s.put("levelDbfs", dbfs);
-            r.put("levelDbfs", dbfs);
+        if (complete || buf.readerInterrupted()) {
+            if (registry.sessionBuffer(ctx.sessionId()) == buf) stopSession(ctx.sessionId(), false);
+            if (!complete) {
+                ObjectNode issue = StrictJson.obj().put("code", "INTERRUPTED").put("phase", "FIRST_PACKET")
+                        .put("message", "接收端读取已中断").put("retryable", true).put("next", "检查接收端及媒体连接");
+                return new Observation("INTERRUPTED", result.receiverObservation(), result.stages(),
+                        null, result.receiver(), issue);
+            }
         }
-
-        if (frames == 0) {
-            ObjectNode iss = StrictJson.obj().put("code", "DECODE_FAILED")
-                    .put("message", "已收到 RTP 包但未解出完整有效帧")
-                    .put("phase", "DECODE").put("retryable", true)
-                    .put("next", "检查码流封装与关键帧周期");
-            return new Observation("INTERRUPTED", "OBSERVED", List.of(
-                    StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, signalMs)),
-                    StrictJson.obj().put("phase", "SEND").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, signalMs + 2)),
-                    StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, totalMs)),
-                    StrictJson.obj().put("phase", "DECODE").put("state", "FAILED").set("issue", iss.deepCopy()),
-                    StrictJson.obj().put("phase", "PRESENT").put("state", "NOT_STARTED")
-            ), s, r, iss);
-        }
-
-        r.put("firstFrameAt", now);
-        return new Observation("ACTIVE", "OBSERVED", List.of(
-                StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, signalMs)),
-                StrictJson.obj().put("phase", "SEND").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, signalMs + 2)),
-                StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, Math.min(totalMs, signalMs + 20))),
-                StrictJson.obj().put("phase", "DECODE").put("state", "SUCCEEDED").put("elapsedMs", Math.max(1, totalMs)),
-                StrictJson.obj().put("phase", "PRESENT").put("state", "UNCONFIRMED")
-        ), s, r, null);
-    }
-
-    private static Observation signalFailed(String code, String message, boolean receiverObservable) {
-        ObjectNode iss = StrictJson.obj().put("code", code).put("message", message)
-                .put("phase", "SIGNAL").put("retryable", true).put("next", "核对设备在线状态、授权及协议端口");
-        return new Observation("FAILED", receiverObservable ? "OBSERVED" : "UNAVAILABLE", List.of(
-                StrictJson.obj().put("phase", "SIGNAL").put("state", "FAILED").set("issue", iss.deepCopy()),
-                StrictJson.obj().put("phase", "SEND").put("state", "NOT_STARTED"),
-                StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "NOT_STARTED"),
-                StrictJson.obj().put("phase", "DECODE").put("state", "NOT_STARTED"),
-                StrictJson.obj().put("phase", "PRESENT").put("state", "NOT_STARTED")
-        ), null, null, iss);
+        return result;
     }
 
     @Override
     public ObjectNode stopSession(String sessionId, boolean external) {
         ActiveSession s = activeSessions.remove(sessionId);
-        boolean remoteConfirmed = !external;
-        List<WireStep> stopSteps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        boolean remoteConfirmed = false;
+        List<WireStep> stopSteps = new CopyOnWriteArrayList<>();
         if (s != null) {
             boolean ok = s.stopAndConfirmRemote(stopSteps::add);
             remoteConfirmed = !external && ok;
-        } else {
-            registry.removeSessionBuffer(sessionId);
         }
         if (!stopSteps.isEmpty()) {
-            sessionWireSteps.computeIfAbsent(sessionId, k -> new java.util.concurrent.CopyOnWriteArrayList<>()).addAll(stopSteps);
+            sessionWireSteps.computeIfAbsent(sessionId, k -> new CopyOnWriteArrayList<>()).addAll(stopSteps);
         }
         ObjectNode cleanup = StrictJson.obj()
-                .put("local", "RELEASED")
-                .put("remote", external ? "UNCONFIRMED" : (remoteConfirmed ? "CONFIRMED" : "UNCONFIRMED"))
+                .put("local", s == null ? "NOT_NEEDED" : "RELEASED")
+                .put("remote", remoteConfirmed ? "CONFIRMED" : "UNCONFIRMED")
                 .put("restored", "NOT_NEEDED");
         cleanup.putArray("remaining");
         return cleanup;
@@ -447,30 +426,6 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     public List<WireStep> drainSessionWireSteps(String sessionId) {
         List<WireStep> drained = sessionWireSteps.remove(sessionId);
         return drained == null ? List.of() : List.copyOf(drained);
-    }
-
-    @Override
-    public ReverseCounters reverseCounters(String sessionId) {
-        var buf = registry.sessionBuffer(sessionId);
-        if (buf == null) return null;
-        long rSentPkts = buf.reverseSentPackets.get();
-        long rRecvPkts = buf.reverseRecvPackets.get();
-        if (rSentPkts == 0 && rRecvPkts == 0) return null;
-        byte[] revAudio = buf.lastDecodedAudioPcma(true);
-        ObjectNode rs = StrictJson.obj()
-                .put("packets", rSentPkts)
-                .put("bytes", buf.reverseSentBytes.get())
-                .put("kbps", (int) Math.max(8, (buf.reverseSentBytes.get() * 8) / 1000L));
-        ObjectNode rr = StrictJson.obj()
-                .put("packets", rRecvPkts)
-                .put("bytes", buf.reverseRecvBytes.get())
-                .put("kbps", (int) Math.max(8, (buf.reverseRecvBytes.get() * 8) / 1000L));
-        if (revAudio != null && revAudio.length > 0) {
-            double dbfs = SyntheticMediaCodec.computeDbfs(revAudio);
-            rs.put("levelDbfs", dbfs);
-            rr.put("levelDbfs", dbfs);
-        }
-        return new ReverseCounters(rs, rr);
     }
 
     @Override
@@ -485,7 +440,16 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     @Override
     public void controlSession(String sessionId, String action, ObjectNode body) {
         ActiveSession s = activeSessions.get(sessionId);
-        if (s != null) s.control(action, body);
+        if (s == null) throw V2Exception.unprocessable("PRECONDITION", "回放会话未建立或已结束", "核对当前会话");
+        s.control(action, body);
+    }
+
+    private static V2Exception unsupportedControl() {
+        return V2Exception.unprocessable("UNSUPPORTED", "该会话不支持所选回放控制", "核对媒体类型和协议能力");
+    }
+
+    private static V2Exception unconfirmedControl() {
+        return V2Exception.of(422, "OBSERVATION_MISSING", "未确认回放控制结果", "SIGNAL", true, "核对会话状态和协议应答");
     }
 
     @Override
@@ -502,19 +466,16 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
 
     public int activeSessionCount() { return activeSessions.size(); }
 
-    private String resolveChannelGbId(String deviceId, String channelId, String fallbackGbId) {
+    private String resolveChannelGbId(SessionContext ctx) {
         var bridge = registry.stateBridge();
-        if (bridge != null && deviceId != null) {
-            ObjectNode view = bridge.deviceView(deviceId);
-            if (view != null) {
-                for (JsonNode ch : view.path("active").path("channels")) {
-                    if (channelId.equals(ch.path("channelId").asText())) {
-                        return ch.path("gbId").asText(fallbackGbId);
-                    }
-                }
-            }
+        if (bridge == null) return null;
+        String code = null;
+        for (JsonNode channel : bridge.grantedChannels(ctx.deviceId(), ctx.peerId())) {
+            if (!ctx.channelId().equals(channel.path("channelId").asText())) continue;
+            if (code != null || !channel.path("gbId").asText().matches("[0-9]{20}")) return null;
+            code = channel.path("gbId").asText();
         }
-        return fallbackGbId;
+        return code;
     }
 
     private static long elapsedMs(long startNs) {

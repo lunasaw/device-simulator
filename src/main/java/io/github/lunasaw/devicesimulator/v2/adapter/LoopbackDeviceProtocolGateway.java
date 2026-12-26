@@ -236,7 +236,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             soapUri = found.get(0).deviceService();
             stages.add(StrictJson.obj().put("phase", "DISCOVERY").put("state", "SUCCEEDED"));
         } catch (Exception ex) {
-            return failFrom(stages, phases, 0, "UNREACHABLE", "WS-Discovery 失败: " + ex.getMessage());
+            return failFrom(stages, phases, 0, "UNREACHABLE", "WS-Discovery 失败");
         }
 
         // 2. AUTH (real SOAP GetDeviceInformation)
@@ -250,7 +250,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             stages.add(StrictJson.obj().put("phase", "AUTH").put("state", "SUCCEEDED"));
         } catch (Exception ex) {
-            return failFrom(stages, phases, 1, "AUTH_FAILED", "ONVIF 鉴权或设备信息读取失败: " + ex.getMessage());
+            return failFrom(stages, phases, 1, "AUTH_FAILED", "ONVIF 鉴权或设备信息读取失败");
         }
 
         // 3. PROFILE (real SOAP GetProfiles)
@@ -265,7 +265,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             profileToken = profiles.get(0).token();
             stages.add(StrictJson.obj().put("phase", "PROFILE").put("state", "SUCCEEDED"));
         } catch (Exception ex) {
-            return failFrom(stages, phases, 2, "UNREACHABLE", "ONVIF GetProfiles 失败: " + ex.getMessage());
+            return failFrom(stages, phases, 2, "UNREACHABLE", "ONVIF GetProfiles 失败");
         }
 
         // 4. STREAM_URI (real SOAP GetStreamUri)
@@ -277,27 +277,30 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             stages.add(StrictJson.obj().put("phase", "STREAM_URI").put("state", "SUCCEEDED"));
         } catch (Exception ex) {
-            return failFrom(stages, phases, 3, "UNREACHABLE", "ONVIF GetStreamUri 失败: " + ex.getMessage());
+            return failFrom(stages, phases, 3, "UNREACHABLE", "ONVIF GetStreamUri 失败");
         }
 
-        // 5. SETUP + 6. FIRST_PACKET + 7. DECODE (real RTSP/1.0 TCP interleaved receive & H.264 decode)
+        // This RTSP reader can observe RTP and demultiplex encoded access units, but has no decoder.
         var probeBuf = new LoopbackProtocolRegistry.SessionMediaBuffer("probe-" + nvrId + "-" + channelId, ipcId, channelId, "ONVIF");
         try (var rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, false, 1200, registry.policy())) {
             rtsp.setupAndPlay();
             stages.add(StrictJson.obj().put("phase", "SETUP").put("state", "SUCCEEDED"));
-            rtsp.receiveInto(probeBuf, 800);
-            rtsp.teardown();
+            try {
+                rtsp.receiveInto(probeBuf, 800);
+            } finally {
+                rtsp.teardown();
+            }
+        } catch (UnsupportedOperationException ex) {
+            return failFrom(stages, phases, 4, "UNSUPPORTED", "RTSP 轨道不受支持");
         } catch (Exception ex) {
-            return failFrom(stages, phases, 4, "UNREACHABLE", "RTSP SETUP/PLAY 失败: " + ex.getMessage());
+            if (stages.size() == 4) return failFrom(stages, phases, 4, "UNREACHABLE", "RTSP SETUP/PLAY 失败");
+            // Keep any packets already observed; an interrupted read cannot establish zero packets.
         }
-        if (probeBuf.recvPackets.get() <= 0) {
-            return failFrom(stages, phases, 5, "TIMEOUT", "RTSP 拉流未收到首包 RTP");
-        }
-        stages.add(StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SUCCEEDED"));
-        if (probeBuf.decodedFrames.get() <= 0) {
-            return failFrom(stages, phases, 6, "DECODE_FAILED", "收到 RTP 但未解出有效 H.264 关键帧");
-        }
-        stages.add(StrictJson.obj().put("phase", "DECODE").put("state", "SUCCEEDED"));
+        MediaSessionGateway.Observation result = probeBuf.observedEmptyWindow()
+                ? MediaSessionGateway.Observation.firstPacketTimeout(0, 0, 800)
+                : MediaSessionGateway.Observation.receiverOnly(probeBuf.recvPackets.get(), probeBuf.recvBytes.get(), 800);
+        stages.add(result.stages().get(2));
+        stages.add(result.stages().get(3));
         return stages;
     }
 
