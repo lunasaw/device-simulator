@@ -742,7 +742,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                        long ssrc, String transport, String mediaType, int timeoutMs,
                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             long startNs = System.nanoTime();
-            RegisteredClient rc = registrations.route(deviceGbId);
+            // The local media controller is addressed by a GB code only. It cannot target external leases.
+            var device = deviceGbId == null ? null : registry.findGbDeviceByGbId(deviceGbId);
+            RegisteredClient rc = device == null ? null : registeredAt(deviceGbId, device.bindIp(), device.sipPort());
             if (rc == null) {
                 return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "目标国标设备未在本地上级注册或不可达");
             }
@@ -775,13 +777,10 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         channelGbId + ":" + ssrc + "," + serverId + ":0", callId);
                 long seq = cseqSeq.incrementAndGet();
                 LoopbackSipSupport.assignSequenceAndBranch(invite, seq);
-                if (trace != null) {
-                    trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP",
-                            "INVITE (" + sName + (pt == SyntheticMediaCodec.PS_PAYLOAD_TYPE ? (isSubStream ? " SUB" : " MAIN") : "") + " SDP)",
-                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
-                            LoopbackSipSupport.redactSipMessage(invite)));
-                }
-                Response reply = sendAndAwait(invite, rc, Math.max(1000, timeoutMs));
+                String label = "INVITE (" + sName + (pt == SyntheticMediaCodec.PS_PAYLOAD_TYPE
+                        ? (isSubStream ? " SUB" : " MAIN") : "") + " SDP)";
+                Response reply = sendAndAwait(invite, rc, Math.max(1000, timeoutMs),
+                        () -> recordSent(trace, invite, label, startNs));
                 if (reply == null) {
                     return new InviteHandle(null, callId, rc.host(), 0, pt, ssrc, 408, "SIP INVITE 超时无应答");
                 }
@@ -812,19 +811,19 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 ((ViaHeader) ack.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
                 ack.removeContent();
                 sendOnly(ack, rc);
-                if (trace != null) {
-                    trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP",
-                            "ACK", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
-                            LoopbackSipSupport.redactSipMessage(ack)));
-                }
+                recordSent(trace, ack, "ACK", startNs);
 
                 String fromTag = ((FromHeader) invite.getHeader(FromHeader.NAME)).getTag();
                 String dialogId = "DLG-" + callId;
-                activeDialogs.put(dialogId, new DialogInfo(dialogId, callId, channelGbId, rc,
-                        fromTag, toTag, seq));
+                synchronized (registrations) {
+                    if (rtClosed.get() || !registrations.current(rc) || !device.equals(registry.gbDevice(device.deviceId()))) {
+                        return new InviteHandle(null, callId, null, 0, pt, ssrc, reply.getStatusCode(), "设备或上级注册租约已失效");
+                    }
+                    activeDialogs.put(dialogId, new DialogInfo(dialogId, callId, channelGbId, rc, fromTag, toTag, seq));
+                }
                 return new InviteHandle(dialogId, callId, ans.host(), ans.port(), ans.payloadType(), ssrc, 200, null);
             } catch (Exception ex) {
-                return new InviteHandle(null, null, null, 0, pt, ssrc, 500, "SIP INVITE 异常: " + ex.getMessage());
+                return new InviteHandle(null, null, null, 0, pt, ssrc, 500, "SIP INVITE 处理失败");
             }
         }
 
@@ -847,12 +846,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 if (dlg.fromTag() != null) ((FromHeader) bye.getHeader(FromHeader.NAME)).setTag(dlg.fromTag());
                 if (dlg.toTag() != null) ((ToHeader) bye.getHeader(ToHeader.NAME)).setTag(dlg.toTag());
                 LoopbackSipSupport.assignSequenceAndBranch(bye, cseqSeq.incrementAndGet());
-                if (trace != null) {
-                    trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP",
-                            "BYE", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
-                            LoopbackSipSupport.redactSipMessage(bye)));
-                }
-                Response resp = sendAndAwait(bye, dlg.client(), Math.max(500, timeoutMs));
+                Response resp = sendAndAwait(bye, dlg.client(), Math.max(500, timeoutMs),
+                        () -> recordSent(trace, bye, "BYE", startNs));
                 if (trace != null && resp != null) {
                     trace.accept(new MediaSessionGateway.WireStep("DEVICE", "PEER",
                             resp.getStatusCode() >= 200 && resp.getStatusCode() < 300 ? "CONFIRMED" : "RECEIVED", "SIP",
@@ -903,17 +898,29 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             }
         }
 
+        private void recordSent(Consumer<MediaSessionGateway.WireStep> trace, Request request, String label, long startNs) {
+            if (trace != null) {
+                trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP", label,
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs), LoopbackSipSupport.redactSipMessage(request)));
+            }
+        }
+
         private Response sendAndAwait(Request req, RegisteredClient client, int timeoutMs) throws Exception {
+            return sendAndAwait(req, client, timeoutMs, null);
+        }
+
+        private Response sendAndAwait(Request req, RegisteredClient client, int timeoutMs, Runnable onSent) throws Exception {
             LoopbackSipSupport.TxKey key = LoopbackSipSupport.TxKey.of(req);
             Transaction tx = new Transaction(client, LoopbackSipSupport.toUser(req), new CompletableFuture<>());
             pendingTx.put(key, tx);
             try {
                 sendOnly(req, client);
+                if (onSent != null) onSent.run();
                 return tx.result().get(timeoutMs, TimeUnit.MILLISECONDS);
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 return null;
-            } catch (Exception ex) {
+            } catch (java.util.concurrent.TimeoutException timeout) {
                 return null;
             } finally {
                 pendingTx.remove(key, tx);

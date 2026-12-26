@@ -86,4 +86,75 @@ class UpperCommandRoutingTest {
         assertThat(outcome.complete()).isFalse();
         assertThat(outcome.issue().path("code").asText()).isEqualTo("UNREACHABLE");
     }
+
+    @Test void localInviteCannotBorrowAnInboundLeaseFromADifferentEndpoint() throws Exception {
+        f.startNone();
+        assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
+        f.registry.registerGbDevice(new LoopbackProtocolRegistry.GbDeviceEndpoint("D1", DEVICE, "127.0.0.1", 5069, 2));
+        var invite = f.registry.upperController("U1").inviteLive(DEVICE, "34020000001310000001",
+                7000, 10001L, "UDP", "LIVE", 1000);
+        assertThat(invite.dialogId()).isNull();
+        assertThat(f.udp.outgoing).isEmpty();
+    }
+
+    @Test void failedInviteSendDoesNotReportSentOrLeakTheException() throws Exception {
+        f.startNone();
+        assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
+        f.udp.failNextSend(SECRET);
+        var trace = new ArrayList<MediaSessionGateway.WireStep>();
+        var invite = f.registry.upperController("U1").inviteLive(DEVICE, "34020000001310000001",
+                7000, 10001L, "UDP", "LIVE", 1000, trace::add);
+        assertThat(invite.dialogId()).isNull();
+        assertThat(invite.error()).doesNotContain(SECRET);
+        assertThat(trace).isEmpty();
+    }
+
+    @Test void failedByeSendDoesNotReportSent() throws Exception {
+        f.startNone();
+        assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
+        var controller = f.registry.upperController("U1");
+        var handle = CompletableFuture.supplyAsync(() -> controller.inviteLive(DEVICE, "34020000001310000001",
+                7000, 10001L, "UDP", "LIVE", 2000));
+        acceptInvite();
+        assertThat(((Request) f.udp.next(SOURCE)).getMethod()).isEqualTo("ACK");
+        var invite = handle.get(3, TimeUnit.SECONDS);
+        assertThat(invite.dialogId()).isNotBlank();
+        f.udp.failNextSend(SECRET);
+        var trace = new ArrayList<MediaSessionGateway.WireStep>();
+        assertThat(controller.sendBye(invite.dialogId(), 1000, trace::add)).isFalse();
+        assertThat(trace).isEmpty();
+    }
+
+    @Test void leaseRetiredDuringAckObservationCannotResurrectTheDialog() throws Exception {
+        f.startNone();
+        assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
+        var controller = f.registry.upperController("U1");
+        var handle = CompletableFuture.supplyAsync(() -> controller.inviteLive(DEVICE, "34020000001310000001",
+                7000, 10001L, "UDP", "LIVE", 2000, step -> {
+                    if ("ACK".equals(step.message())) {
+                        try {
+                            assertThat(((Request) f.udp.next(SOURCE)).getMethod()).isEqualTo("ACK");
+                            assertThat(f.udp.reply(register(2, 0)).getStatusCode()).isEqualTo(200);
+                        } catch (Exception failure) {
+                            throw new AssertionError(failure);
+                        }
+                    }
+                }));
+        acceptInvite();
+        var invite = handle.get(5, TimeUnit.SECONDS);
+        assertThat(f.gateway.upperRegisteredCount("U1")).isZero();
+        assertThat(invite.dialogId()).isNull();
+        assertThat(f.udp.outgoing).isEmpty();
+    }
+
+    private void acceptInvite() throws Exception {
+        Request invite = (Request) f.udp.next(SOURCE);
+        assertThat(invite.getMethod()).isEqualTo("INVITE");
+        var ok = SipRequestUtils.createResponse(200, invite);
+        ((javax.sip.header.ToHeader) ok.getHeader("To")).setTag("target");
+        String answer = "v=0\r\ns=Play\r\nc=IN IP4 127.0.0.1\r\nm=video 7002 RTP/AVP 96\r\ny=0000010001\r\n";
+        ok.setContent(answer.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                SipRequestUtils.createContentTypeHeader("application", "sdp"));
+        f.udp.receive(ok, SOURCE);
+    }
 }

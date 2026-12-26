@@ -9,9 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import javax.sip.message.Request;
-import java.io.IOException;
 import java.net.BindException;
-import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.time.Clock;
 import java.time.Instant;
@@ -112,10 +110,7 @@ class UpperExpiryAndSafetyTest {
 
     @Test void failedReplyCannotUpdateLeaseOrLeaveARetransmissionThatClaimsSuccess() throws Exception {
         f.startNone();
-        doThrow(new IOException("simulated send failure")).doAnswer(i -> {
-            f.udp.outgoing.add(i.getArgument(0));
-            return null;
-        }).when(f.udp.socket).send(any(DatagramPacket.class));
+        f.udp.failNextSend("simulated send failure");
         var first = register(1, 90);
         f.udp.receive(first, SOURCE);
         assertThat(f.udp.reply(heartbeat(DEVICE, 2)).getStatusCode()).isEqualTo(403);

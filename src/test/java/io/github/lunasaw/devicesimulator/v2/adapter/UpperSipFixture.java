@@ -16,6 +16,7 @@ import javax.sip.header.ViaHeader;
 import javax.sip.message.Message;
 import javax.sip.message.Request;
 import javax.sip.message.Response;
+import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -120,8 +122,11 @@ final class UpperSipFixture implements AutoCloseable {
     }
 
     @Override public void close() {
-        gateway.close();
-        channels.close();
+        try {
+            gateway.close();
+        } finally {
+            channels.close();
+        }
     }
 
     static final class Udp {
@@ -131,6 +136,10 @@ final class UpperSipFixture implements AutoCloseable {
         final BlockingQueue<DatagramPacket> outgoing = new LinkedBlockingQueue<>();
         private final DatagramPacket stop = new DatagramPacket(new byte[0], 0);
         private volatile boolean closed;
+        private final AtomicReference<IOException> sendFailure = new AtomicReference<>();
+
+        // Avoid re-stubbing a socket concurrently with receive() on the SIP worker.
+        void failNextSend(String detail) { sendFailure.set(new IOException(detail)); }
 
         Udp(int port) throws Exception {
             when(channel.socket()).thenReturn(socket);
@@ -150,6 +159,8 @@ final class UpperSipFixture implements AutoCloseable {
                 return null;
             }).when(socket).receive(any());
             doAnswer(i -> {
+                IOException error = sendFailure.getAndSet(null);
+                if (error != null) throw error;
                 outgoing.add(i.getArgument(0));
                 return null;
             }).when(socket).send(any());
