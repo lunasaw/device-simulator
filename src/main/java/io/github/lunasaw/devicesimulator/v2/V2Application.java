@@ -259,6 +259,8 @@ public final class V2Application implements AutoCloseable {
         });
         if (adapterBundle.registry() != null) {
             adapterBundle.registry().setPeerConfigLookup(peers::peerActiveConfigById);
+            adapterBundle.registry().setGbUpperResolver((deviceId, peerId, credentialRef) ->
+                    peers.resolveGbUpper(devices.findSceneIdForDevice(deviceId), peerId, credentialRef));
         }
     }
 

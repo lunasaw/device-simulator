@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
+import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackProtocolRegistry;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
 import io.github.lunasaw.devicesimulator.v2.domain.AuthorityChange;
@@ -81,7 +82,7 @@ public final class PeerService {
     private final DeploymentPolicy policy;
     private final PeerSecrets secrets;
     private final PeerConfiguration configuration;
-    private ObjectNode defaults;
+    private volatile ObjectNode defaults;
     private final SceneService scenes;
     private final DeviceService devices;
     private volatile java.util.function.Consumer<AuthorityChange> authorityObserver = change -> {};
@@ -91,7 +92,14 @@ public final class PeerService {
     }
     private final ResourceRegistry ports;
     private final PeerProtocolGateway gateway;
-    private final Map<String, Map<String, PeerRecord>> byScene = new LinkedHashMap<>();
+    // Registration runs under DeviceService. Publish upper revisions by map replacement so the
+    // adapter can read a single active config/secret pair without taking the PeerService monitor.
+    private final Map<String, Map<String, PeerRecord>> byScene = orderedIndex();
+
+    private static <T> Map<String, T> orderedIndex() {
+        return Collections.synchronizedMap(new LinkedHashMap<>());
+    }
+
     // Survives reloadFromDisk for the lifetime of this run. Old callbacks may outlive a restore.
     private final Map<String, Long> lastGenerations = new HashMap<>();
     private final AtomicLong peerSeq = new AtomicLong();
@@ -121,7 +129,7 @@ public final class PeerService {
         for (ObjectNode sc : scenes.listScenes(null, null, null)) {
             String sid = sc.path("sceneId").asText();
             Path pDir = store.resolve("scenes", sid, "peers");
-            Map<String, PeerRecord> map = new LinkedHashMap<>();
+            Map<String, PeerRecord> map = orderedIndex();
             if (Files.isDirectory(pDir)) {
                 try (var files = Files.list(pDir)) {
                     for (Path f : files.filter(p -> p.getFileName().toString().endsWith(".json")).toList()) {
@@ -209,17 +217,41 @@ public final class PeerService {
         }
     }
 
+    /** Called from the device adapter. Only read immutable upper config fields from this revision. */
+    public LoopbackProtocolRegistry.GbUpper resolveGbUpper(String sceneId, String peerId, String bindingRef) {
+        PeerRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(peerId);
+        if (rec == null) throw V2Exception.targetDenied("设备所在场景没有此上级");
+        if (!"GB_UPPER".equals(rec.active.path("role").asText())) {
+            throw V2Exception.unprocessable("ROLE_MISMATCH", "注册目标不是国标上级", "选择同场景国标上级");
+        }
+        if ("LOCAL".equals(rec.active.path("source").asText())) {
+            return new LoopbackProtocolRegistry.GbUpper(false, null, null, null);
+        }
+        String targetRef = rec.active.path("targetRef").asText(null);
+        if (targetRef == null) return null;
+        String secret = resolveExternalGbSecret(rec, bindingRef);
+        if (secret == null || secret.isBlank()) {
+            throw V2Exception.unprocessable("MISSING_REFERENCE", "缺少外部上级凭据", "设置口令或有效的国标凭据别名");
+        }
+        return new LoopbackProtocolRegistry.GbUpper(true, targetRef, rec.active.path("gbId").asText(null), secret);
+    }
+
     /** Only for the protocol adapter. Never include this value in a JSON projection. */
     public synchronized String resolveExternalGbSecret(String peerId) {
         for (var map : byScene.values()) {
             PeerRecord rec = map.get(peerId);
-            if (rec == null) continue;
-            if (!"EXTERNAL".equals(rec.state) || !rec.active.path("role").asText().startsWith("GB_")) {
-                throw V2Exception.targetDenied("目标不是外部国标测试端");
-            }
-            return prepared(rec, rec.active, rec.activeSecret, defaults).launch().secret();
+            if (rec != null) return resolveExternalGbSecret(rec, null);
         }
         throw V2Exception.notFound("未找到目标测试端");
+    }
+
+    private String resolveExternalGbSecret(PeerRecord rec, String bindingRef) {
+        if (!"EXTERNAL".equals(rec.active.path("source").asText()) || !rec.active.path("role").asText().startsWith("GB_")) {
+            throw V2Exception.targetDenied("目标不是外部国标测试端");
+        }
+        String binding = bindingRef == null ? null : policy.requireCredential(bindingRef, "GB28181", "EXTERNAL");
+        String secret = prepared(rec, rec.active, rec.activeSecret, defaults).launch().secret();
+        return rec.activeSecret == null && binding != null ? binding : secret;
     }
 
     public synchronized String createPeerDirectly(String sceneId, ObjectNode cfg, boolean startNow) {
@@ -246,7 +278,7 @@ public final class PeerService {
             throw failure;
         }
         peerSeq.incrementAndGet();
-        byScene.computeIfAbsent(sceneId, key -> new LinkedHashMap<>()).put(id, rec);
+        byScene.computeIfAbsent(sceneId, key -> orderedIndex()).put(id, rec);
         return id;
     }
 
@@ -738,7 +770,7 @@ public final class PeerService {
             if ("LOCAL".equals(cfg.path("source").asText())) cfg.put("autoStart", false);
             PeerRecord copy = new PeerRecord(dstSceneId, newId, cfg);
             syncLowerBindingsLocked(copy);
-            byScene.computeIfAbsent(dstSceneId, k -> new LinkedHashMap<>()).put(newId, copy);
+            byScene.computeIfAbsent(dstSceneId, k -> orderedIndex()).put(newId, copy);
             persistPeerLocked(copy);
         }
         return peerMap;

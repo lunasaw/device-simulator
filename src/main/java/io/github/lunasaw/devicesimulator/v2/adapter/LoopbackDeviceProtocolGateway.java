@@ -587,22 +587,25 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             final String remoteHost;
             final int remotePort;
             final String serverId;
-            final String password;
             final String registeredId;
+            final String targetRef;
+            final String credentialRef;
             final String regCallId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
             volatile boolean registered;
             volatile boolean manualOff;
             volatile boolean heartbeatPaused;
             volatile ScheduledFuture<?> keepaliveTask;
 
-            BindingSession(String bindingId, String peerId, String remoteHost, int remotePort, String serverId, String password) {
+            BindingSession(String bindingId, String peerId, String remoteHost, int remotePort, String serverId,
+                           String targetRef, String credentialRef) {
                 this.bindingId = bindingId;
                 this.peerId = peerId;
                 this.registeredId = identityFor(peerId);
                 this.remoteHost = remoteHost;
                 this.remotePort = remotePort;
                 this.serverId = serverId;
-                this.password = password;
+                this.targetRef = targetRef;
+                this.credentialRef = credentialRef;
             }
 
             void cancelKeepalive() {
@@ -751,7 +754,19 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                         "LOCAL", null, null, null, null);
             }
             String peerId = upper == null ? "" : upper.path("peerId").asText("");
-            BindingSession resolved = resolveUpperSession(bindingId, peerId, upper);
+            String credentialRef = upper == null ? null : upper.path("credentialRef").asText(null);
+            BindingSession resolved;
+            String password;
+            try {
+                var target = registry.resolveGbUpper(deviceId, peerId, credentialRef);
+                resolved = resolveUpperSession(bindingId, peerId, target, credentialRef);
+                password = resolved == null ? null : credentialFor(resolved, target);
+            } catch (V2Exception denied) {
+                BindingSession previous = bindings.remove(bindingId);
+                if (previous != null) previous.cancelKeepalive();
+                return new RegistrationEvidence("REJECTED", "NONE", denied.toIssueNode(),
+                        "LOCAL", null, null, null, null);
+            }
             if (resolved == null) {
                 ObjectNode iss = StrictJson.obj().put("code", "UNREACHABLE")
                         .put("message", "目标上级未运行或无可用地址: " + peerId)
@@ -760,7 +775,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             resolved.manualOff = false;
             bindings.put(bindingId, resolved);
-            return performRegisterDetailed(resolved, 3600);
+            return performRegisterDetailed(resolved, 3600, password);
         }
 
         void unregisterBinding(String bindingId, long gen) {
@@ -776,11 +791,16 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             bs.cancelKeepalive();
             if (bs.registered && !rtClosed.get()) {
                 try {
-                    return performRegisterDetailed(bs, 0);
+                    var target = registry.resolveGbUpper(deviceId, bs.peerId, bs.credentialRef);
+                    return performRegisterDetailed(bs, 0, credentialFor(bs, target));
+                } catch (V2Exception denied) {
+                    bs.registered = false;
+                    return new RegistrationEvidence("MANUAL_OFF", "NONE", denied.toIssueNode(),
+                            "LOCAL", null, 0, null, null);
                 } catch (RuntimeException ex) {
                     bs.registered = false;
                     ObjectNode iss = StrictJson.obj().put("code", "UNREACHABLE")
-                            .put("message", "UNREGISTER 发送异常: " + ex.getMessage())
+                            .put("message", "UNREGISTER 发送异常")
                             .put("phase", "SIGNAL").put("retryable", true).put("next", "核对本地网络与上级状态");
                     return new RegistrationEvidence("MANUAL_OFF", "NONE", iss, "SENT", null, 0, null, null);
                 }
@@ -834,47 +854,43 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
         }
 
-        private BindingSession resolveUpperSession(String bindingId, String peerId, ObjectNode upper) {
-            LoopbackProtocolRegistry.PeerEndpoint localPeer = registry.peer(peerId);
-            String credRef = upper != null && upper.has("credentialRef") ? upper.path("credentialRef").asText("") : "";
-            if (credRef.isBlank()) credRef = null;
-            if (localPeer != null && localPeer.sipPort() > 0) {
-                String pwd = registry.resolveGbPassword(credRef, peerId);
-                BindingSession existing = bindings.get(bindingId);
-                if (existing != null && existing.registeredId.equals(identityFor(peerId)) && existing.remotePort == localPeer.sipPort()
-                        && existing.remoteHost.equals(localPeer.bindIp())
-                        && existing.serverId.equals(localPeer.serverId())
-                        && Objects.equals(existing.password, pwd)) {
-                    return existing;
-                }
-                if (existing != null) existing.cancelKeepalive();
-                return new BindingSession(bindingId, peerId, localPeer.bindIp(), localPeer.sipPort(), localPeer.serverId(), pwd);
+        private String credentialFor(BindingSession session, LoopbackProtocolRegistry.GbUpper target) {
+            if (target == null || !Objects.equals(target.targetRef(), session.targetRef)) {
+                throw V2Exception.targetDenied("原上级已不可用");
             }
-            // Check external approved endpoint via peer config
-            ObjectNode peerCfg = registry.lookupPeerConfig(peerId);
-            if (peerCfg != null && "EXTERNAL".equals(peerCfg.path("source").asText())) {
-                String ref = peerCfg.path("targetRef").asText(null);
-                ObjectNode ep = ref == null ? null : registry.policy().endpoint(ref);
-                if (ep != null && ep.has("address")) {
-                    String[] hp = ep.path("address").asText().split(":", 2);
-                    if (hp.length == 2 && registry.policy().isHostAllowed(hp[0])) {
-                        int port = Integer.parseInt(hp[1]);
-                        String serverId = firstNonBlank(
-                                upper == null ? null : upper.path("serverId").asText(null),
-                                upper == null ? null : upper.path("gbId").asText(null),
-                                peerCfg.path("gbId").asText(null),
-                                registry.deploymentProps().getProperty("gb." + ref + ".serverId"),
-                                "34020000002000000001");
-                        String effectiveCredRef = firstNonBlank(
-                                credRef,
-                                peerCfg.path("credentialRef").asText(null),
-                                ep.path("credentialRefs").size() > 0 ? ep.path("credentialRefs").get(0).asText(null) : null);
-                        String pwd = registry.resolveGbPassword(effectiveCredRef, null);
-                        return new BindingSession(bindingId, peerId, hp[0], port, serverId, pwd);
-                    }
-                }
+            return target.external() ? target.secret() : registry.resolveGbPassword(session.credentialRef, session.peerId);
+        }
+
+        private BindingSession resolveUpperSession(String bindingId, String peerId,
+                                                   LoopbackProtocolRegistry.GbUpper target, String credentialRef) {
+            if (target == null) return null;
+            if (!target.external()) {
+                var peer = registry.peer(peerId);
+                if (peer == null || !"GB_UPPER".equals(peer.role()) || peer.sipPort() <= 0) return null;
+                return sessionFor(bindingId, peerId, peer.bindIp(), peer.sipPort(), peer.serverId(), null, credentialRef);
             }
-            return null;
+            String ref = target.targetRef();
+            ObjectNode ep = registry.policy().endpoint(ref);
+            if (ep == null || !"GB_UPPER".equals(ep.path("role").asText())) return null;
+            String[] hp = ep.path("address").asText().split(":", 2);
+            if (hp.length != 2 || !registry.policy().isHostAllowed(hp[0])) return null;
+            // uppers[].gbId identifies the device on this binding, never the registrar.
+            String serverId = firstNonBlank(target.gbId(),
+                    registry.deploymentProps().getProperty("gb." + ref + ".serverId"), "34020000002000000001");
+            return sessionFor(bindingId, peerId, hp[0], Integer.parseInt(hp[1]), serverId, ref, credentialRef);
+        }
+
+        private BindingSession sessionFor(String bindingId, String peerId, String host, int port,
+                                          String serverId, String targetRef, String credentialRef) {
+            BindingSession existing = bindings.get(bindingId);
+            if (existing != null && existing.peerId.equals(peerId) && existing.remotePort == port
+                    && existing.registeredId.equals(identityFor(peerId))
+                    && existing.remoteHost.equals(host) && existing.serverId.equals(serverId)
+                    && Objects.equals(existing.targetRef, targetRef) && Objects.equals(existing.credentialRef, credentialRef)) {
+                return existing;
+            }
+            if (existing != null) existing.cancelKeepalive();
+            return new BindingSession(bindingId, peerId, host, port, serverId, targetRef, credentialRef);
         }
 
         private String firstNonBlank(String... values) {
@@ -884,7 +900,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             return null;
         }
 
-        private RegistrationEvidence performRegisterDetailed(BindingSession bs, int expires) {
+        private RegistrationEvidence performRegisterDetailed(BindingSession bs, int expires, String password) {
             StringBuilder transcript = new StringBuilder(1024);
             try {
                 Request req = buildRegisterRequest(bs, expires);
@@ -893,10 +909,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (reply != null) {
                     appendTranscript(transcript, "<<< " + bs.remoteHost + ":" + bs.remotePort, LoopbackSipSupport.redactSipMessage(reply));
                 }
-                if (reply != null && (reply.getStatusCode() == Response.UNAUTHORIZED
+                if (password != null && reply != null && (reply.getStatusCode() == Response.UNAUTHORIZED
                         || reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED)) {
                     Request authReq = buildRegisterRequest(bs, expires);
-                    Header authHdr = LoopbackSipSupport.buildDigestAuthorization(authReq, reply, bs.registeredId, bs.password);
+                    Header authHdr = LoopbackSipSupport.buildDigestAuthorization(authReq, reply, bs.registeredId, password);
                     if (authHdr != null) {
                         authReq.addHeader(authHdr);
                         appendTranscript(transcript, ">>> " + bs.remoteHost + ":" + bs.remotePort + " (Digest)",
@@ -940,7 +956,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                         "RECEIVED", code, expires, upperObserved, capTranscript(transcript));
             } catch (Exception ex) {
                 bs.registered = false;
-                ObjectNode iss = StrictJson.obj().put("code", "UNREACHABLE").put("message", "REGISTER 发送异常: " + ex.getMessage())
+                ObjectNode iss = StrictJson.obj().put("code", "UNREACHABLE").put("message", "REGISTER 发送异常")
                         .put("phase", "SIGNAL").put("retryable", true).put("next", "检查本地网络与目标端口");
                 return new RegistrationEvidence(expires == 0 ? "MANUAL_OFF" : "RECONNECTING", "NONE", iss,
                         "SENT", null, expires, null, capTranscript(transcript));

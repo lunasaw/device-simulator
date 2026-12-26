@@ -118,6 +118,7 @@ class BindAddressSettingsAndPeerTest {
         Properties upperProps = new Properties();
         upperProps.setProperty("v2.adapters", "loopback");
         upperProps.setProperty("v2.allowPrivate", "true");
+        upperProps.setProperty("v2.allowOpenRegistration", "true");
         upperProps.setProperty("v2.credential.lan-cred.alias", "Synth LAN Cred");
         upperProps.setProperty("v2.credential.lan-cred.protocol", "GB28181");
         upperProps.setProperty("v2.credential.lan-cred.scope", "LOCAL");

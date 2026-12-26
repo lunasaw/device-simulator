@@ -143,8 +143,10 @@ final class PeerConfiguration {
                 String aliasSecret = policy.requireCredential(ref, gb ? "GB28181" : "ONVIF", source);
                 if (secret == null && gb) secret = aliasSecret;
             }
-            if (!local && gb && secret == null && cfg.has("targetRef")) {
-                secret = policy.externalGbCredential(cfg.path("targetRef").asText());
+            if (!local && gb && cfg.has("targetRef") && (secret == null || "GB_UPPER".equals(role))) {
+                // A configured target credential must still be valid when a local password takes precedence.
+                String endpointSecret = policy.externalGbCredential(cfg.path("targetRef").asText());
+                if (secret == null) secret = endpointSecret;
             }
             if (local && gb && secret == null) {
                 if (!legacy) {

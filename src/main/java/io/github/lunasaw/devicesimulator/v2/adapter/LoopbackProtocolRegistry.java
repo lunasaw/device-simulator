@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.v2.adapter;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
 
@@ -196,6 +197,27 @@ public final class LoopbackProtocolRegistry {
     private final AtomicInteger openSocketCount = new AtomicInteger();
     private final AtomicInteger activeWorkerThreads = new AtomicInteger();
     private volatile Function<String, ObjectNode> peerConfigLookup;
+    private volatile GbUpperResolver gbUpperResolver;
+
+    /** A single active revision supplies both the destination and its private credential. */
+    public record GbUpper(boolean external, String targetRef, String gbId,
+                          @com.fasterxml.jackson.annotation.JsonIgnore String secret) {
+        @Override public String toString() { return "GbUpper[credentials redacted]"; }
+    }
+
+    @FunctionalInterface
+    public interface GbUpperResolver {
+        GbUpper resolve(String deviceId, String peerId, String bindingCredentialRef);
+    }
+
+    public void setGbUpperResolver(GbUpperResolver resolver) {
+        gbUpperResolver = resolver;
+    }
+
+    GbUpper resolveGbUpper(String deviceId, String peerId, String bindingCredentialRef) {
+        var resolver = gbUpperResolver;
+        return resolver == null ? null : resolver.resolve(deviceId, peerId, bindingCredentialRef);
+    }
 
     public LoopbackProtocolRegistry(DeploymentPolicy policy, Properties deploymentProps, LogRingBuffer logBuffer) {
         this.policy = policy;
@@ -322,18 +344,15 @@ public final class LoopbackProtocolRegistry {
 
     public String resolveGbPassword(String credentialRef, String targetPeerId) {
         PeerEndpoint localPeer = targetPeerId == null ? null : peers.get(targetPeerId);
-        if (localPeer != null && localPeer.password() != null) return localPeer.password();
-        if (credentialRef != null && !credentialRef.isBlank()) {
-            String fromProp = readPasswordFromProps("v2.credential." + credentialRef + ".passwordFile");
-            if (fromProp != null) return fromProp;
-            if (credentialRef.startsWith("gb-")) {
-                String alias = credentialRef.substring(3);
-                fromProp = readPasswordFromProps("gb." + alias + ".passwordFile");
-                if (fromProp != null) return fromProp;
-            }
-            if ("gb-local-default".equals(credentialRef)) return DEFAULT_LOCAL_GB_PASSWORD;
+        if (localPeer != null && credentialRef == null) return localPeer.password();
+        if (policy.isLegacyGbCredential(credentialRef)
+                && (targetPeerId == null || localPeer != null && DEFAULT_LOCAL_GB_PASSWORD.equals(localPeer.password()))) {
+            return DEFAULT_LOCAL_GB_PASSWORD;
         }
-        return DEFAULT_LOCAL_GB_PASSWORD;
+        if (credentialRef != null) {
+            return policy.requireCredential(credentialRef, "GB28181", localPeer == null ? "EXTERNAL" : "LOCAL");
+        }
+        throw V2Exception.unprocessable("MISSING_REFERENCE", "国标上级凭据不可用", "检查上级和绑定凭据");
     }
 
     public String[] resolveOnvifCredentials(String credentialRef) {
