@@ -221,4 +221,34 @@ class UpperSipIntegrityTest {
         assertThat(f.event().sipStatus()).isEqualTo(401);
         assertThat(f.event().sipStatus()).isEqualTo(200);
     }
+
+    @ParameterizedTest @ValueSource(strings = {"lease", "generation"})
+    void ptzCannotFollowAReplacementWhileResolvingChannelGrants(String replaced) throws Exception {
+        f.startNone();
+        f.registry.registerGbDevice(new LoopbackProtocolRegistry.GbDeviceEndpoint("D1", DEVICE, "127.0.0.1", 5062, 1));
+        assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
+        var bridge = mock(DeviceProtocolGateway.DeviceStateBridge.class);
+        f.registry.attachStateBridge(bridge);
+        when(bridge.grantedChannels("D1", "U1")).thenAnswer(invocation -> {
+            if ("lease".equals(replaced)) {
+                assertThat(f.udp.reply(register(2, 0)).getStatusCode()).isEqualTo(200);
+                assertThat(f.udp.reply(register(3, 90)).getStatusCode()).isEqualTo(200);
+            } else {
+                f.registry.registerGbDevice(new LoopbackProtocolRegistry.GbDeviceEndpoint("D1", DEVICE, "127.0.0.1", 5062, 2));
+            }
+            return List.of(StrictJson.obj().put("channelId", "C1").put("gbId", "34020000001310000101"));
+        });
+        assertThat(f.gateway.sendRemotePtz("S1", "U1", "D1", "C1", "GB28181",
+                StrictJson.obj().put("action", "STOP"))).isFalse();
+        assertThat(f.udp.outgoing).isEmpty();
+    }
+
+    @Test void loopbackNameInAnExplicitLaunchDoesNotGrantOtherScenesAccess() throws Exception {
+        f.start(config().put("authMode", "NONE"), new PeerProtocolGateway.Launch("loopback", "local", null, java.util.Set.of()));
+        f.registry.registerGbDevice(new LoopbackProtocolRegistry.GbDeviceEndpoint("D1", DEVICE, "127.0.0.1", 5062, 1));
+        assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
+        assertThat(f.gateway.sendRemoteDevice("S1", "U1", "D1", "GB28181",
+                StrictJson.obj().put("action", "RESTART"))).isFalse();
+        assertThat(f.udp.outgoing).isEmpty();
+    }
 }

@@ -258,13 +258,13 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             if (up == null || !up.inScene(sceneId)) {
                 return QueryOutcome.failed("UNREACHABLE", "本地上级未启动或不属于当前场景", true, "检查已生效的上级配置");
             }
-            String targetGbId = up.registeredId(deviceId);
-            if (targetGbId == null) {
+            RegisteredClient client = up.registeredClient(deviceId);
+            if (client == null) {
                 return QueryOutcome.failed("UNREACHABLE",
                         "目标国标设备未启动或无国标编码，无法执行 " + queryType + " 查询",
                         true, "先启动设备并确认设备已向当前本地上级注册");
             }
-            return up.executeQueryDetailed(sceneId, deviceId, targetGbId, channelId, queryType, queryBody);
+            return up.executeQueryDetailed(sceneId, deviceId, client, channelId, queryType, queryBody);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
@@ -280,15 +280,20 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
             if (up == null || !up.inScene(sceneId) || channelId == null || channelId.isBlank()) return false;
-            String devGbId = up.registeredId(deviceId);
-            if (devGbId == null || registry.stateBridge() == null) return false;
+            var device = deviceId == null ? null : registry.gbDevice(deviceId);
+            var bridge = registry.stateBridge();
+            if (device == null || bridge == null) return false;
+            RegisteredClient client = up.registeredAt(device.gbId(), device.bindIp(), device.sipPort());
+            if (client == null) return false;
             String shared = null;
-            for (ObjectNode channel : registry.stateBridge().grantedChannels(deviceId, peerId)) {
+            for (ObjectNode channel : bridge.grantedChannels(deviceId, peerId)) {
                 if (!channelId.equals(channel.path("channelId").asText())) continue;
                 if (shared != null) return false;
                 shared = channel.path("gbId").asText("");
             }
-            return shared != null && shared.matches("[0-9]{20}") && up.sendPtz(devGbId, shared, command);
+            // Revalidate after the service callback, and keep the original lease through the actual send.
+            return shared != null && shared.matches("[0-9]{20}") && device.equals(registry.gbDevice(deviceId))
+                    && bridge == registry.stateBridge() && up.sendPtz(client, shared, command);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
@@ -303,10 +308,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                     String protocol, ObjectNode body) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
-            if (up == null || !up.inScene(sceneId) || !"RESTART".equals(body.path("action").asText())
-                    || deviceId == null || registry.gbDevice(deviceId) == null) return false;
-            String registeredId = up.registeredId(deviceId);
-            return registeredId != null && up.sendReboot(registeredId);
+            if (up == null || !up.inScene(sceneId) || !"RESTART".equals(body.path("action").asText())) return false;
+            var device = deviceId == null ? null : registry.gbDevice(deviceId);
+            if (device == null) return false;
+            RegisteredClient client = up.registeredAt(device.gbId(), device.bindIp(), device.sipPort());
+            return client != null && up.sendReboot(client);
         }
         return false;
     }
@@ -426,7 +432,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         boolean inScene(String sceneId) {
-            return launch.sceneId().equals(sceneId) || "loopback".equals(launch.sceneId()) && "local".equals(launch.runId());
+            return launch.sceneId().equals(sceneId);
         }
 
         LoopbackProtocolRegistry.PeerEndpoint endpoint() {
@@ -442,20 +448,20 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         /** A local object cannot borrow a dynamic lease sharing only its GB ID. */
-        private String registeredId(String deviceId) {
+        private RegisteredClient registeredClient(String deviceId) {
             if (deviceId == null) return null;
             var device = registry.gbDevice(deviceId);
             if (device != null) {
-                return registeredAt(device.gbId(), device.bindIp(), device.sipPort()) ? device.gbId() : null;
+                return registeredAt(device.gbId(), device.bindIp(), device.sipPort());
             }
             var lower = registry.peer(deviceId);
             return lower != null && "GB_LOWER".equals(lower.role())
-                    && registeredAt(lower.serverId(), lower.bindIp(), lower.sipPort()) ? lower.serverId() : null;
+                    ? registeredAt(lower.serverId(), lower.bindIp(), lower.sipPort()) : null;
         }
 
-        private boolean registeredAt(String gbId, String ip, int port) {
+        private RegisteredClient registeredAt(String gbId, String ip, int port) {
             RegisteredClient route = registrations.route(gbId);
-            return route != null && route.host().equals(ip) && route.port() == port;
+            return route != null && route.host().equals(ip) && route.port() == port ? route : null;
         }
 
         private void retire(RegisteredClient client) {
@@ -538,14 +544,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     && q.target().equals(xml.deviceId()) && q.result().complete(xml);
         }
 
-        QueryOutcome executeQueryDetailed(String sceneId, String deviceId, String targetGbId, String channelId,
+        QueryOutcome executeQueryDetailed(String sceneId, String deviceId, RegisteredClient rc, String channelId,
                                           String queryType, ObjectNode queryBody) {
-            RegisteredClient rc = registrations.route(targetGbId);
-            if (rc == null) {
-                return QueryOutcome.failed("UNREACHABLE",
-                        "目标国标设备尚未向当前本地上级注册，无法查询 " + queryType,
-                        true, "先在设备配置中绑定该上级并完成注册，再重试查询");
-            }
+            String targetGbId = rc.deviceGbId();
             String cmdType = switch (queryType) {
                 case "CATALOG" -> "Catalog";
                 case "DEVICE_INFO" -> "DeviceInfo";
@@ -712,9 +713,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             }
         }
 
-        boolean sendPtz(String devGbId, String channelGbId, ObjectNode command) {
-            RegisteredClient rc = registrations.route(devGbId);
-            if (rc == null) return false;
+        boolean sendPtz(RegisteredClient rc, String channelGbId, ObjectNode command) {
             String hex = LoopbackSipSupport.encodeGbPtzHex(command);
             String xml = LoopbackSipSupport.manscdp("Control", "DeviceControl",
                     String.valueOf(snSeq.incrementAndGet()), channelGbId,
@@ -723,9 +722,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return resp != null && resp.getStatusCode() >= 200 && resp.getStatusCode() < 300;
         }
 
-        boolean sendReboot(String devGbId) {
-            RegisteredClient rc = registrations.route(devGbId);
-            if (rc == null) return false;
+        boolean sendReboot(RegisteredClient rc) {
+            String devGbId = rc.deviceGbId();
             String xml = LoopbackSipSupport.manscdp("Control", "DeviceControl",
                     String.valueOf(snSeq.incrementAndGet()), devGbId,
                     LoopbackSipSupport.xmlTag("TeleBoot", "Boot"));
