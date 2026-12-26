@@ -353,12 +353,13 @@ public final class LabService {
             var route = authorize(sceneId, labId, "query", body);
             String qType = body.path("type").asText();
             String protocol = route.pair().protocol();
+            ObjectNode query = route.profileToken() == null ? body : body.deepCopy().put("profileToken", route.profileToken());
             var gateway = peers.peerGateway();
             String controller = route.pair().controller().id();
             String managed = route.pair().managed().id();
             var response = localGbChannelQuery(route.pair(), qType)
                     ? gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(), route.sharedCode(), protocol, qType, body)
-                    : gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(), protocol, qType, body);
+                    : gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(), protocol, qType, query);
             if (response == null || response.entries() == null) {
                 response = PeerProtocolGateway.QueryOutcome.failed("UNREACHABLE", "未收到业务响应", true, "核对注册与协议连接");
             }
@@ -437,8 +438,9 @@ public final class LabService {
                 () -> authorize(sceneId, labId, "remotePtz", body), handle -> {
             var route = authorize(sceneId, labId, "remotePtz", body);
             ObjectNode cmd = body.get("command") instanceof ObjectNode nested ? nested : body;
+            ObjectNode command = route.profileToken() == null ? cmd : cmd.deepCopy().put("profileToken", route.profileToken());
             boolean applied = peers.peerGateway().sendRemotePtz(sceneId, route.pair().controller().id(),
-                    route.pair().managed().id(), route.channel(), route.pair().protocol(), cmd);
+                    route.pair().managed().id(), route.channel(), route.pair().protocol(), command);
             return controlOutcome(requireLab(sceneId, labId), target, route.channelTarget(), handle.operationId(),
                     "remotePtz", cmd, applied);
         });

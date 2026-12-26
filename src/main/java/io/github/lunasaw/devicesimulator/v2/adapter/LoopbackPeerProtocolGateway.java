@@ -85,6 +85,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return t;
         });
         this.scheduler.setRemoveOnCancelPolicy(true);
+        registry.attachOnvifClients(onvifClients);
     }
 
     @Override
@@ -143,6 +144,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 || existing != null && (existing.generation() >= generation || !existing.role().equals(role))) {
             throw V2Exception.expired("测试端启动代次或角色不匹配");
         }
+        if ("ONVIF_CLIENT".equals(role) && !"LOCAL".equals(activeConfig.path("source").asText("LOCAL"))) {
+            throw V2Exception.targetDenied("仅本地 ONVIF 客户端可启动");
+        }
         if (existing != null && !"GB_UPPER".equals(role)) stopPeer(peerId, role, existing.generation());
         switch (role) {
             case "GB_UPPER" -> {
@@ -181,10 +185,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 registry.registerPeer(lo.endpoint(), null);
             }
             case "ONVIF_CLIENT" -> {
-                LocalOnvifClientRuntime oc = new LocalOnvifClientRuntime(peerId, activeConfig, generation);
-                onvifClients.put(peerId, oc);
-                registry.registerPeer(new LoopbackProtocolRegistry.PeerEndpoint(
-                        peerId, "ONVIF_CLIENT", "127.0.0.1", 0, "", "", generation), null);
+                var client = new LoopbackProtocolRegistry.PeerEndpoint(
+                        peerId, "ONVIF_CLIENT", "127.0.0.1", 0, "", "", generation);
+                registry.registerPeer(client, null);
+                var profiles = new LocalOnvifProfiles(registry, client, launch == null ? null : launch.sceneId());
+                onvifClients.put(peerId, new LocalOnvifClientRuntime(profiles));
             }
             default -> {
                 // External or passive peer role
@@ -241,6 +246,14 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         LocalOnvifClientRuntime oc = onvifClients.get(peerId);
         if (oc == null) return List.of();
         return oc.discover(targetRef, timeoutMs);
+    }
+
+    @Override
+    public List<ObjectNode> onvifProfiles(String sceneId, String clientId, String managedId) {
+        var client = onvifClients.get(clientId);
+        if (client == null) return List.of();
+        var entries = client.profiles.confirmed(sceneId, registry.onvifDevice(managedId));
+        return client.profileRows(sceneId, managedId, entries);
     }
 
     @Override
@@ -319,7 +332,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
             if (oc == null) return false;
-            return oc.sendPtz(deviceId, channelId, command);
+            return oc.sendPtz(sceneId, deviceId, channelId, command);
         }
         return false;
     }
@@ -389,6 +402,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             stopPeer(l.peerId, "GB_LOWER", l.generation);
         }
         lowerRuntimes.clear();
+        onvifClients.keySet().forEach(registry::unregisterPeer);
         onvifClients.clear();
         scheduler.shutdownNow();
     }
@@ -1290,10 +1304,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
     // ==================== Local ONVIF_CLIENT Runtime (Onvif-Proxy 0.1.4) ====================
 
-    private final class LocalOnvifClientRuntime {
-        final String peerId;
-        final ObjectNode activeConfig;
-        final long generation;
+    private final class LocalOnvifClientRuntime implements LoopbackProtocolRegistry.OnvifClientRuntime {
+        private final LocalOnvifProfiles profiles;
+
+        @Override public LocalOnvifProfiles profiles() { return profiles; }
+
         private record ActiveEventSub(
                 io.github.lunasaw.onvif.client.EventClient client,
                 io.github.lunasaw.onvif.client.EventClient.Subscription subscription,
@@ -1301,10 +1316,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         ) {}
         private final Map<String, ActiveEventSub> activeEventSubs = new ConcurrentHashMap<>();
 
-        LocalOnvifClientRuntime(String peerId, ObjectNode activeConfig, long generation) {
-            this.peerId = peerId;
-            this.activeConfig = activeConfig.deepCopy();
-            this.generation = generation;
+        LocalOnvifClientRuntime(LocalOnvifProfiles profiles) {
+            this.profiles = profiles;
         }
 
         SubscriptionHandle subscribeEvents(String deviceId, int leaseSeconds) {
@@ -1417,12 +1430,40 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return results;
         }
 
+        List<ObjectNode> profileRows(String sceneId, String deviceId, List<LocalOnvifProfiles.Binding> bindings) {
+            List<ObjectNode> entries = new ArrayList<>();
+            for (var binding : bindings) {
+                var p = binding.profile();
+                var row = StrictJson.obj().put("name", p.name() == null || p.name().isBlank() ? p.token() : p.name())
+                        .put("online", true).put("profileToken", p.token());
+                row.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", binding.channel())
+                        .put("sceneId", sceneId).put("deviceId", deviceId));
+                var fields = row.putArray("fields");
+                addNonBlankField(fields, "profileToken", p.token());
+                addNonBlankField(fields, "codec", p.codec());
+                addNonBlankField(fields, "width", p.width());
+                addNonBlankField(fields, "height", p.height());
+                addNonBlankField(fields, "fps", p.fps());
+                entries.add(row);
+            }
+            return entries;
+        }
+
+        private static QueryOutcome missingProfile() {
+            return QueryOutcome.failed("PRECONDITION", "未能确认当前设备的通道与 Profile 映射",
+                    false, "请重新查询 Profile，选择当前通道与码流");
+        }
+
         QueryOutcome executeQueryDetailed(String sceneId, String deviceId, String channelId, String queryType, ObjectNode queryBody) {
             LoopbackProtocolRegistry.OnvifDeviceEndpoint ep = registry.onvifDevice(deviceId);
-            if (ep == null || registry.isNetworkDown(deviceId)) {
+            if (!profiles.current(sceneId, ep)) {
                 return QueryOutcome.failed("UNREACHABLE",
                         "目标 ONVIF 设备未启动或不可达",
                         true, "先启动目标 ONVIF 设备后再重试查询");
+            }
+            var selected = LocalOnvifProfiles.select(profiles.confirmed(sceneId, ep), channelId, queryBody);
+            if (Set.of("STREAM_URI", "PTZ_STATUS", "PRESETS", "RECORDINGS").contains(queryType) && selected == null) {
+                return missingProfile();
             }
             OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ep.digestAuth());
             OnvifClient.Credentials creds = new OnvifClient.Credentials(ep.username(), ep.password());
@@ -1430,22 +1471,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             try {
                 switch (queryType) {
                     case "PROFILES", "CATALOG" -> {
-                        URI mediaUri = client.mediaService(ep.soapUri(), creds);
-                        for (OnvifClient.Profile p : client.profiles(mediaUri, creds)) {
-                            ObjectNode e = StrictJson.obj()
-                                    .put("name", p.name())
-                                    .put("online", true)
-                                    .put("profileToken", p.token());
-                            e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
-                                    .put("sceneId", sceneId).put("deviceId", deviceId));
-                            var fArr = e.putArray("fields");
-                            addNonBlankField(fArr, "profileToken", p.token());
-                            addNonBlankField(fArr, "codec", p.codec());
-                            addNonBlankField(fArr, "width", p.width());
-                            addNonBlankField(fArr, "height", p.height());
-                            addNonBlankField(fArr, "fps", p.fps());
-                            entries.add(e);
-                        }
+                        var bindings = profiles.refresh(sceneId, ep, client, creds);
+                        if (bindings.isEmpty()) return missingProfile();
+                        return QueryOutcome.ok(profileRows(sceneId, deviceId, bindings));
                     }
                     case "DEVICE_INFO" -> {
                         OnvifClient.DeviceInfo info = client.deviceInformation(ep.soapUri(), creds);
@@ -1506,22 +1534,12 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     }
                     case "STREAM_URI" -> {
                         URI mediaUri = client.mediaService(ep.soapUri(), creds);
-                        List<OnvifClient.Profile> profiles = client.profiles(mediaUri, creds);
-                        if (profiles.isEmpty()) {
-                            return QueryOutcome.failed("UNSUPPORTED", "ONVIF 设备未返回媒体配置，无法获取取流地址", false,
-                                    "请先核对设备 Media Profiles");
-                        }
-                        String reqToken = queryBody != null && queryBody.has("profileToken") ? queryBody.path("profileToken").asText("") : "";
-                        boolean wantSub = queryBody != null && "SUB".equalsIgnoreCase(queryBody.path("stream").asText());
-                        String token = !reqToken.isBlank() ? reqToken : profiles.stream()
-                                .map(OnvifClient.Profile::token)
-                                .filter(t -> wantSub ? t.endsWith("sub") : t.endsWith("main"))
-                                .findFirst()
-                                .orElse(profiles.get(0).token());
+                        if (!LocalOnvifProfiles.sameDevice(ep, mediaUri, "media_service")
+                                || !profiles.confirms(sceneId, ep, selected)) return missingProfile();
+                        String token = selected.token();
                         URI rtspUri = client.streamUri(mediaUri, token, creds);
-                        if (rtspUri == null) {
-                            return QueryOutcome.failed("UNCONFIRMED", "GetStreamUri 未返回有效地址", true,
-                                    "核对设备媒体服务与 Profile Token");
+                        if (!selected.uri().equals(rtspUri) || !profiles.confirms(sceneId, ep, selected)) {
+                            return missingProfile();
                         }
                         ObjectNode e = StrictJson.obj()
                                 .put("name", token + " stream URI")
@@ -1532,7 +1550,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                 .put("sceneId", sceneId).put("deviceId", deviceId));
                         var fArr = e.putArray("fields");
                         addNonBlankField(fArr, "profileToken", token);
-                        addNonBlankField(fArr, "stream", token.endsWith("sub") ? "SUB" : "MAIN");
+                        addNonBlankField(fArr, "stream", selected.stream());
                         addNonBlankField(fArr, "scheme", rtspUri.getScheme());
                         entries.add(e);
                     }
@@ -1555,14 +1573,18 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             return QueryOutcome.failed("UNSUPPORTED", "该 ONVIF 设备未暴露 PTZ 服务", false,
                                     "请选用支持云台的通道或设备");
                         }
+                        if (!LocalOnvifProfiles.sameDevice(ep, ptzUri, "ptz_service")
+                                || !profiles.confirms(sceneId, ep, selected)) return missingProfile();
                         PtzClient ptzClient = new PtzClient(client, ptzUri);
-                        String token = profileTokenForChannel(ep, channelId);
+                        String token = selected.token();
                         PtzClient.Status st = ptzClient.status(token, creds);
+                        if (!profiles.confirms(sceneId, ep, selected)) return missingProfile();
                         double panDeg = Math.max(0.0, Math.min(360.0, (st.position().pan() + 1.0) * 180.0));
                         double tiltDeg = Math.max(-90.0, Math.min(90.0, st.position().tilt() * 90.0));
                         double zoom = Math.max(1.0, Math.min(40.0, 1.0 + st.position().zoom() * 39.0));
-                        ObjectNode e = StrictJson.obj().put("name", deviceId).put("online", true);
-                        e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                        ObjectNode e = StrictJson.obj().put("name", deviceId).put("online", true).put("profileToken", token);
+                        e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
+                                .put("sceneId", sceneId).put("deviceId", deviceId));
                         ObjectNode ptzNode = StrictJson.obj()
                                 .put("moving", !"IDLE".equalsIgnoreCase(st.panTiltState()))
                                 .put("direction", "STOP")
@@ -1596,8 +1618,10 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             return QueryOutcome.failed("UNSUPPORTED", "该 ONVIF 设备未暴露 PTZ 服务，无法查询预置位", false,
                                     "请选用支持云台的通道或设备");
                         }
+                        if (!LocalOnvifProfiles.sameDevice(ep, ptzUri, "ptz_service")
+                                || !profiles.confirms(sceneId, ep, selected)) return missingProfile();
                         PtzClient ptzClient = new PtzClient(client, ptzUri);
-                        String token = profileTokenForChannel(ep, channelId);
+                        String token = selected.token();
                         for (PtzClient.Preset pr : ptzClient.presets(token, creds)) {
                             double pp = Math.max(0.0, Math.min(360.0, (pr.position().pan() + 1.0) * 180.0));
                             double pt = Math.max(-90.0, Math.min(90.0, pr.position().tilt() * 90.0));
@@ -1644,6 +1668,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                     "该 ONVIF 设备未启用模拟录像或未暴露 Profile G Recording/Search/Replay 服务",
                                     false, "在设备配置中启用模拟存储（archive.enabled=true）后重试");
                         }
+                        if (!LocalOnvifProfiles.recordingServices(ep, recUri, searchUri, replayUriSvc)
+                                || !profiles.confirms(sceneId, ep, selected)) return missingProfile();
                         java.time.Instant from = queryBody != null && queryBody.has("window")
                                 ? java.time.Instant.parse(queryBody.path("window").path("start").asText())
                                 : java.time.Instant.now().minusSeconds(3600);
@@ -1653,11 +1679,14 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         var rc = new io.github.lunasaw.onvif.client.RecordingClient(client, recUri, replayUriSvc);
                         var coverages = rc.search(searchUri, from, to, creds);
                         for (var cov : coverages) {
+                            if (!LocalOnvifProfiles.ownsRecording(channelId, cov.token())) continue;
                             if (cov.earliest() == null || cov.latest() == null) continue;
                             java.time.Instant cs = cov.earliest().isAfter(from) ? cov.earliest() : from;
                             java.time.Instant ce = cov.latest().isBefore(to) ? cov.latest() : to;
                             if (!cs.isBefore(ce)) continue;
+                            if (!profiles.confirms(sceneId, ep, selected)) return missingProfile();
                             URI repUri = rc.replayUri(cov.token(), creds);
+                            if (!LocalOnvifProfiles.sameReplay(ep, channelId, cov.token(), repUri)) return missingProfile();
                             long secs = Math.max(1, java.time.Duration.between(cs, ce).getSeconds());
                             ObjectNode seg = StrictJson.obj()
                                     .put("segmentId", cov.token())
@@ -1669,6 +1698,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                     .put("end", StrictJson.formatUtc(ce)));
                             ObjectNode e = StrictJson.obj()
                                     .put("name", cov.token())
+                                    .put("profileToken", selected.token())
                                     .put("online", true)
                                     .put("uri", repUri.toASCIIString());
                             e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
@@ -1688,10 +1718,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                 false, "请改用 DEVICE_INFO、SERVICES、CAPABILITIES、PROFILES、STREAM_URI、TIME、PTZ_STATUS、PRESETS 或 EVENTS");
                     }
                 }
+                if (selected != null && !profiles.confirms(sceneId, ep, selected)) return missingProfile();
                 return QueryOutcome.ok(entries);
             } catch (Exception ex) {
                 return QueryOutcome.failed("UNREACHABLE",
-                        "ONVIF " + queryType + " 查询失败: " + ex.getMessage(),
+                        "ONVIF " + queryType + " 查询失败",
                         true, "检查 ONVIF 服务状态与认证凭据后重试");
             }
         }
@@ -1702,17 +1733,19 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             }
         }
 
-        boolean sendPtz(String deviceId, String channelId, ObjectNode command) {
+        boolean sendPtz(String sceneId, String deviceId, String channelId, ObjectNode command) {
             LoopbackProtocolRegistry.OnvifDeviceEndpoint ep = registry.onvifDevice(deviceId);
-            if (ep == null || registry.isNetworkDown(deviceId)) return false;
+            var selected = LocalOnvifProfiles.select(profiles.confirmed(sceneId, ep), channelId, command);
+            if (selected == null) return false;
             OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ep.digestAuth());
             OnvifClient.Credentials creds = new OnvifClient.Credentials(ep.username(), ep.password());
             try {
                 Map<String, URI> svcs = client.services(ep.soapUri(), creds);
                 URI ptzUri = svcs.get(PtzClient.SERVICE);
-                if (ptzUri == null) return false;
+                if (!LocalOnvifProfiles.sameDevice(ep, ptzUri, "ptz_service")
+                        || !profiles.confirms(sceneId, ep, selected)) return false;
                 PtzClient ptzClient = new PtzClient(client, ptzUri);
-                String token = profileTokenForChannel(ep, channelId);
+                String token = selected.token();
                 String action = command.path("action").asText("STOP");
                 switch (action) {
                     case "MOVE" -> ptzClient.continuousMove(token,
@@ -1734,16 +1767,10 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     case "DELETE_PRESET" -> ptzClient.removePreset(token, command.path("presetId").asText("P1"), creds);
                     default -> ptzClient.stop(token, true, true, creds);
                 }
-                return true;
+                return profiles.confirms(sceneId, ep, selected);
             } catch (Exception ex) {
                 return false;
             }
-        }
-
-        private String profileTokenForChannel(LoopbackProtocolRegistry.OnvifDeviceEndpoint ep, String channelId) {
-            if (ep.mainRtspByChannel().isEmpty()) return "main";
-            String first = ep.mainRtspByChannel().keySet().iterator().next();
-            return first.equals(channelId) ? "main" : channelId + "_main";
         }
     }
 }

@@ -1552,9 +1552,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     username,
                     password,
                     digestAuth,
-                    Map.copyOf(mainRtspByChannel),
-                    Map.copyOf(subRtspByChannel),
-                    generation);
+                    mainRtspByChannel,
+                    subRtspByChannel,
+                    generation,
+                    mainRtspByChannel.keySet().iterator().next());
             registry.registerOnvifDevice(published);
         }
 

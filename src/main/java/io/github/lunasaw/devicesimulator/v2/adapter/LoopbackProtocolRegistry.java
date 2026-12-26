@@ -59,8 +59,22 @@ public final class LoopbackProtocolRegistry {
             boolean digestAuth,
             Map<String, URI> mainRtspByChannel,
             Map<String, URI> subRtspByChannel,
-            long generation
+            long generation,
+            String primaryChannel
     ) {
+        public OnvifDeviceEndpoint {
+            mainRtspByChannel = Map.copyOf(mainRtspByChannel);
+            subRtspByChannel = Map.copyOf(subRtspByChannel);
+        }
+
+        /** An unordered set of routes can only identify the bare main/sub tokens for a single channel. */
+        public OnvifDeviceEndpoint(String deviceId, String model, String epr, URI soapUri,
+                                   InetSocketAddress discoveryAddress, String username, String password,
+                                   boolean digestAuth, Map<String, URI> main, Map<String, URI> sub, long generation) {
+            this(deviceId, model, epr, soapUri, discoveryAddress, username, password, digestAuth, main, sub, generation,
+                    main.size() == 1 ? main.keySet().iterator().next() : null);
+        }
+
         @Override public String toString() {
             return "OnvifDeviceEndpoint[" + deviceId + ", generation=" + generation + "]";
         }
@@ -190,6 +204,7 @@ public final class LoopbackProtocolRegistry {
 
     private final Map<String, GbDeviceEndpoint> gbDevices = new ConcurrentHashMap<>();
     private final Map<String, OnvifDeviceEndpoint> onvifDevices = new ConcurrentHashMap<>();
+    private volatile Map<String, ? extends OnvifClientRuntime> onvifClients;
     private final Map<String, PeerEndpoint> peers = new ConcurrentHashMap<>();
     private final Map<String, GbUpperController> upperControllers = new ConcurrentHashMap<>();
     private final Map<String, SessionMediaBuffer> sessionBuffers = new ConcurrentHashMap<>();
@@ -272,9 +287,25 @@ public final class LoopbackProtocolRegistry {
         return found;
     }
 
-    public void registerOnvifDevice(OnvifDeviceEndpoint ep) { onvifDevices.put(ep.deviceId(), ep); }
-    public void unregisterOnvifDevice(String deviceId) { onvifDevices.remove(deviceId); }
-    void unregisterOnvifDevice(OnvifDeviceEndpoint expected) { onvifDevices.remove(expected.deviceId(), expected); }
+    public void registerOnvifDevice(OnvifDeviceEndpoint ep) {
+        var previous = onvifDevices.put(ep.deviceId(), ep);
+        if (previous != ep) forgetProfiles(previous);
+    }
+
+    public void unregisterOnvifDevice(String deviceId) {
+        forgetProfiles(onvifDevices.remove(deviceId));
+    }
+
+    void unregisterOnvifDevice(OnvifDeviceEndpoint expected) {
+        onvifDevices.computeIfPresent(expected.deviceId(), (id, current) -> current == expected ? null : current);
+        forgetProfiles(expected);
+    }
+
+    private void forgetProfiles(OnvifDeviceEndpoint ep) {
+        var clients = onvifClients;
+        if (ep != null && clients != null) clients.values().forEach(client -> client.profiles().forget(ep));
+    }
+
     public OnvifDeviceEndpoint onvifDevice(String deviceId) { return onvifDevices.get(deviceId); }
     public List<OnvifDeviceEndpoint> allOnvifDevices() { return new ArrayList<>(onvifDevices.values()); }
 
@@ -283,6 +314,23 @@ public final class LoopbackProtocolRegistry {
     public void registerPeer(PeerEndpoint ep, GbUpperController upperController) {
         peers.put(ep.peerId(), ep);
         if (upperController != null) upperControllers.put(ep.peerId(), upperController);
+    }
+
+    interface OnvifClientRuntime {
+        LocalOnvifProfiles profiles();
+    }
+
+    // The media adapter can also run independently. Once attached, only the peer gateway owns client lifetime.
+    void attachOnvifClients(Map<String, ? extends OnvifClientRuntime> clients) {
+        onvifClients = java.util.Collections.unmodifiableMap(clients);
+    }
+
+    boolean hasOnvifGateway() { return onvifClients != null; }
+
+    LocalOnvifProfiles onvifProfiles(String clientId) {
+        var clients = onvifClients;
+        var client = clients == null ? null : clients.get(clientId);
+        return client == null ? null : client.profiles();
     }
 
     public void unregisterPeer(String peerId) {
