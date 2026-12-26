@@ -1,6 +1,7 @@
 import type { DS2Device } from '@/api/types';
 import {
   ONVIF_PROFILE_OPTIONS,
+  validAdvertisedIp,
   type DS2GbVersion,
   type DS2NetworkMode,
   type DS2NetworkOverride,
@@ -28,6 +29,7 @@ export interface DeviceConfigDraft {
   onvifProfiles: DS2OnvifProfile[];
   networkMode: DS2NetworkMode;
   bindIp: string;
+  advertisedIp: string;
   listenerId: string;
   sipPort?: number;
   soapPort?: number;
@@ -105,6 +107,7 @@ export function loadDeviceConfigDraft(dev: DS2Device): DeviceConfigDraft {
     onvifProfiles: profiles.length ? profiles : ['S'],
     networkMode:
       net.mode === 'DEDICATED_IP' || net.mode === 'SHARED_LISTENER' ? net.mode : 'SHARED_IP',
+    advertisedIp: typeof net.advertisedIp === 'string' ? net.advertisedIp : '',
     bindIp: typeof net.bindIp === 'string' ? net.bindIp : '',
     listenerId: typeof net.listenerId === 'string' ? net.listenerId : '',
     sipPort: typeof net.sipPort === 'number' ? net.sipPort : undefined,
@@ -201,6 +204,10 @@ export function buildConfigureDeviceRequest(
 
   const bindIp = draft.bindIp.trim();
   const listenerId = draft.listenerId.trim();
+  const advertisedIp = draft.advertisedIp.trim();
+  if (advertisedIp && !validAdvertisedIp(advertisedIp)) {
+    fieldErrors['/patch/network/advertisedIp'] = '请填写对端可达的 IPv4，不能通告 0.0.0.0';
+  }
   if (draft.networkMode === 'DEDICATED_IP' && !bindIp) {
     fieldErrors['/patch/network/bindIp'] = '独立 IP 模式必须填写本机绑定地址';
   } else if (bindIp && !IPV4_PATTERN.test(bindIp)) {
@@ -231,10 +238,21 @@ export function buildConfigureDeviceRequest(
   if (!sameJson(protocols, s.protocols || [])) patch.protocols = protocols;
 
   const uniquePeerIds = Array.from(new Set(draft.peerIds.map((x) => x.trim()).filter(Boolean)));
-  const nextUppers = draft.enableGb ? uniquePeerIds.map((peerId) => ({ peerId, version: draft.gbVersion })) : [];
-  const prevUppers = (s.uppers || []).map((u) => ({ peerId: u.peerId, version: u.version || '2016' }));
-  if (!sameJson(nextUppers, prevUppers)) {
-    patch.uppers = nextUppers;
+  const prevUppers = s.uppers || [];
+  const versionChanged = draft.gbVersion !== loadDeviceConfigDraft(device).gbVersion;
+  const nextIds = draft.enableGb ? uniquePeerIds : [];
+  if (!sameJson(nextIds, prevUppers.map(u => u.peerId)) || (versionChanged && nextIds.length)) {
+    // Upper is a full array replacement. Never derive grants from status.sharedChannels.
+    patch.uppers = nextIds.map(peerId => {
+      const upper = prevUppers.find(u => u.peerId === peerId);
+      if (!upper) return { peerId, version: draft.gbVersion };
+      const { gbId, grants, credentialRef, version, expiresSeconds, heartbeatSeconds, reconnect, transport, realm } = upper;
+      return {
+        peerId, gbId, credentialRef, version: versionChanged ? draft.gbVersion : version,
+        expiresSeconds, heartbeatSeconds, reconnect, transport, realm,
+        grants: grants?.map(({ channelId, gbId }) => ({ channelId, gbId })),
+      };
+    });
   }
 
   const prevProfiles = Array.isArray(s.profiles) ? s.profiles : [];
@@ -244,6 +262,7 @@ export function buildConfigureDeviceRequest(
 
   const net: DS2NetworkOverride = { mode: draft.networkMode };
   if (bindIp) net.bindIp = bindIp;
+  if (advertisedIp) net.advertisedIp = advertisedIp;
   if (draft.networkMode === 'SHARED_LISTENER' && listenerId) net.listenerId = listenerId;
   if (draft.sipPort !== undefined) net.sipPort = draft.sipPort;
   if (draft.soapPort !== undefined) net.soapPort = draft.soapPort;
@@ -251,6 +270,7 @@ export function buildConfigureDeviceRequest(
   const prevNetComparable: DS2NetworkOverride = {
     mode: (prevNet.mode === 'DEDICATED_IP' || prevNet.mode === 'SHARED_LISTENER' ? prevNet.mode : 'SHARED_IP'),
     ...(typeof prevNet.bindIp === 'string' && prevNet.bindIp ? { bindIp: prevNet.bindIp } : {}),
+    ...(typeof prevNet.advertisedIp === 'string' && prevNet.advertisedIp ? { advertisedIp: prevNet.advertisedIp } : {}),
     ...(prevNet.mode === 'SHARED_LISTENER' && typeof prevNet.listenerId === 'string' && prevNet.listenerId
       ? { listenerId: prevNet.listenerId }
       : {}),
@@ -258,7 +278,8 @@ export function buildConfigureDeviceRequest(
     ...(typeof prevNet.soapPort === 'number' ? { soapPort: prevNet.soapPort } : {}),
   };
   if (!sameJson(net, prevNetComparable)) {
-    patch.network = net;
+    const { rtspPort, discoveryPort, transport } = prevNet;
+    patch.network = { ...net, rtspPort, discoveryPort, transport };
   }
 
   const prevMedia = (s.media || {}) as Record<string, unknown>;

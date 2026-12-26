@@ -95,7 +95,7 @@ function devicePowerTag(d: DS2Device | null | undefined): { color: string; label
 }
 
 const selectedDevice = computed(
-  () => workspaceStore.devices.find((d) => deviceIdOf(d) === selectedDeviceId.value) || workspaceStore.devices[0] || null,
+  () => workspaceStore.devices.find((d) => deviceIdOf(d) === selectedDeviceId.value) || null,
 );
 const selectedDeviceKey = computed(() => deviceIdOf(selectedDevice.value));
 
@@ -105,10 +105,7 @@ const allChannels = computed<DS2ChannelState[]>(() => selectedDevice.value?.stat
 const nvrTotalPages = computed(() => Math.max(1, Math.ceil(allChannels.value.length / nvrSplit.value)));
 
 const visibleChannels = computed(() => {
-  if (!isNvr.value) {
-    const ch = allChannels.value.find((c) => c.channelId === selectedChannelId.value) || allChannels.value[0];
-    return ch ? [ch] : [];
-  }
+  if (!isNvr.value) return allChannels.value;
   if (zoomedChannelId.value) {
     const z = allChannels.value.find((c) => c.channelId === zoomedChannelId.value);
     if (z) return [z];
@@ -186,52 +183,89 @@ function readFaultScope(f: Record<string, unknown>): string {
   return String(target?.scope || f.scope || 'DEVICE');
 }
 
-async function refreshScene() {
-  if (!sceneId.value) return;
-  await workspaceStore.refresh(sceneId.value);
-  const peerRes = await ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: sceneId.value } }).catch(() => ({ items: [] }));
-  peers.value = peerRes.items || [];
+const entryHint = ref('');
+const queryText = (key: string) => typeof route.query[key] === 'string' ? route.query[key] : '';
+let loadedScene = '';
 
-  const qDev = String(route.query.deviceId || '');
-  if (qDev && workspaceStore.devices.some((d) => deviceIdOf(d) === qDev)) {
-    selectedDeviceId.value = qDev;
-  } else if (!selectedDeviceId.value || !workspaceStore.devices.some((d) => deviceIdOf(d) === selectedDeviceId.value)) {
-    selectedDeviceId.value = deviceIdOf(workspaceStore.devices[0]);
+function readRouteSelection() {
+  const deviceId = queryText('deviceId');
+  const channelId = queryText('channelId');
+  const devices = workspaceStore.devices;
+  entryHint.value = '';
+  // A lone device can show its status. Never substitute one for a missing explicit target.
+  selectedDeviceId.value = deviceId || (!channelId && devices.length === 1 ? deviceIdOf(devices.at(0)) : '');
+  selectedChannelId.value = '';
+  if (deviceId && !selectedDevice.value) entryHint.value = '指定设备不存在，请重新选择';
+  if (channelId && selectedDevice.value) {
+    if (allChannels.value.some(c => c.channelId === channelId)) selectChannelFromTree(deviceId, channelId);
+    else entryHint.value = '指定通道不存在，请重新选择';
   }
-  if (selectedDeviceKey.value) {
-    await loadDeviceFaults(selectedDeviceKey.value);
+}
+
+async function refreshScene() {
+  const sid = sceneId.value;
+  if (!sid) return;
+  const [, peerRes] = await Promise.all([
+    workspaceStore.refresh(sid),
+    ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: sid } }).catch(() => ({ items: [] })),
+  ]);
+  if (sid !== sceneId.value) return;
+  peers.value = peerRes.items || [];
+  if (loadedScene !== sid) {
+    loadedScene = sid;
+    readRouteSelection();
   }
+  if (selectedDeviceKey.value) await loadDeviceFaults(selectedDeviceKey.value);
 }
 
 async function loadDeviceFaults(deviceId: string) {
+  const sid = sceneId.value;
   const res = await ds2Api
-    .faults<DS2ListResponse<Record<string, unknown>>>({ pathParams: { sceneId: sceneId.value, deviceId } })
+    .faults<DS2ListResponse<Record<string, unknown>>>({ pathParams: { sceneId: sid, deviceId } })
     .catch(() => ({ items: [] }));
-  activeFaults.value = res.items || [];
+  if (sid === sceneId.value && selectedDeviceKey.value === deviceId) activeFaults.value = res.items || [];
 }
 
 onMounted(refreshScene);
+watch(() => [route.query.deviceId, route.query.channelId], () => {
+  if (route.path === '/devices' && loadedScene === sceneId.value) readRouteSelection();
+});
 watch(sceneId, () => {
+  loadedScene = '';
   selectedDeviceId.value = '';
-  selectedChannelId.value = '';
-  nvrPage.value = 1;
-  zoomedChannelId.value = null;
+  peers.value = [];
+  configOpen.value = false;
   refreshScene();
 });
 
-watch(
-  () => selectedDeviceKey.value,
-  (id) => {
-    nvrSplit.value = 1;
-    nvrPage.value = 1;
-    zoomedChannelId.value = null;
-    selectedChannelId.value = selectedDevice.value?.status.channels?.[0]?.channelId || '';
-    if (id) loadDeviceFaults(id);
-  },
-  { immediate: true },
-);
+watch(selectedDeviceKey, (id) => {
+  nvrSplit.value = 1;
+  nvrPage.value = 1;
+  zoomedChannelId.value = null;
+  selectedChannelId.value = '';
+  activeFaults.value = [];
+  entryHint.value = '';
+  if (id && loadedScene === sceneId.value) loadDeviceFaults(id);
+}, { flush: 'sync' });
+
+function enterDeviceLab() {
+  const deviceId = selectedDeviceKey.value;
+  if (!deviceId || !selectedDevice.value) return;
+  const sameDevice = !queryText('deviceId') || queryText('deviceId') === deviceId;
+  const peerId = sameDevice ? queryText('peerId') || queryText('controllerPeerId') : '';
+  const protocols = selectedDevice.value.active.protocols;
+  const protocol = (sameDevice && queryText('protocol')) || (protocols.length === 1 ? protocols.at(0) : undefined);
+  const role = (sameDevice && queryText('role')) ||
+    (protocol === 'GB28181' ? 'GB_DEVICE' : protocol === 'ONVIF' ? 'ONVIF_DEVICE' : undefined);
+  router.push({ path: '/lab', query: {
+    deviceId, channelId: selectedChannel.value?.channelId, protocol, role,
+    peerId: peerId || undefined, controllerPeerId: peerId || undefined,
+    openModal: !peerId || !protocol ? '1' : undefined,
+  } });
+}
 
 function selectChannelFromTree(deviceId: string, channelId: string) {
+  entryHint.value = '';
   selectedDeviceId.value = deviceId;
   selectedChannelId.value = channelId;
   zoomedChannelId.value = null;
@@ -520,7 +554,7 @@ async function executeConfirmedPlan() {
 
           <!-- NVR or multi-channel sub-list -->
           <div
-            v-if="selectedDeviceKey === deviceIdOf(d) && (d.status.channels?.length || 0) > 1"
+            v-if="selectedDeviceKey === deviceIdOf(d) && (d.status.channels?.length || 0) > 0"
             class="pl-3 space-y-0.5 max-h-60 overflow-y-auto ds-scroll-thin"
           >
             <button
@@ -544,6 +578,9 @@ async function executeConfirmedPlan() {
       </aside>
 
       <!-- Center & Right: Device Operator Console -->
+      <div v-if="!selectedDevice || entryHint" class="lg:col-span-9 ds-caption p-3">
+        {{ entryHint || '请从设备树选择要操作的设备' }}
+      </div>
       <section v-if="selectedDevice" class="lg:col-span-9 space-y-4">
         <!-- Top Operator Header -->
         <div class="ds-card p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -565,12 +602,8 @@ async function executeConfirmedPlan() {
             <a-button
               type="primary"
               ghost
-              @click="
-                router.push({
-                  path: '/lab',
-                  query: { deviceId: selectedDeviceKey, channelId: selectedChannel?.channelId },
-                })
-              "
+              :disabled="Boolean(entryHint) || Boolean(selectedChannelId && !selectedChannel)"
+              @click="enterDeviceLab"
             >
               <FlaskConical class="w-3.5 h-3.5 inline mr-1" />
               协议调试
@@ -658,7 +691,7 @@ async function executeConfirmedPlan() {
                     : 'ring-1 ring-transparent'
                 "
                 :data-testid="`nvr-tile-${ch.channelId}`"
-                @click="selectedChannelId = ch.channelId"
+                @click="selectChannelFromTree(selectedDeviceKey, ch.channelId)"
                 @dblclick="isNvr && toggleZoom(ch.channelId)"
               >
                 <div class="flex items-center justify-between px-1.5 pb-1 text-xs">
@@ -687,7 +720,7 @@ async function executeConfirmedPlan() {
                   mode="LOCAL"
                   :online="ch.online && isDeviceOn(selectedDevice)"
                   :offline-reason="ch.issue?.message"
-                  :auto-play="!isNvr && isDeviceOn(selectedDevice)"
+                  :auto-play="!isNvr && selectedChannelId === ch.channelId && isDeviceOn(selectedDevice)"
                   :compact="nvrSplit >= 4 && !zoomedChannelId"
                 />
               </div>

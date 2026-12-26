@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Check, RotateCcw, Save } from 'lucide-vue-next';
 import { computed, reactive, ref, watch } from 'vue';
+import AdvertisedIpField from './AdvertisedIpField.vue';
 import { message } from 'ant-design-vue';
 import { ds2Client } from '@/api/ds2';
 import { DS2ApiError } from '@/api/client';
@@ -62,6 +63,7 @@ const draft = reactive<DeviceConfigDraft>({
   onvifProfiles: ['S'],
   networkMode: 'SHARED_IP',
   bindIp: '',
+  advertisedIp: '',
   listenerId: '',
   sipPort: undefined,
   soapPort: undefined,
@@ -332,6 +334,7 @@ function handleSelectSubTemplate(tpl: DS2Template) {
               </div>
             </a-form-item>
             <a-form-item v-if="draft.enableGb" label="GB28181 版本与多上级绑定">
+              <div class="ds-caption mb-1">已绑定的上级保留各自版本和授权。更改版本将同步到所有选中上级。</div>
               <a-select v-model:value="draft.gbVersion" class="mb-2" :disabled="draft.peerIds.length === 0">
                 <a-select-option value="2016">GB/T 28181-2016</a-select-option>
                 <a-select-option value="2022">GB/T 28181-2022</a-select-option>
@@ -382,7 +385,8 @@ function handleSelectSubTemplate(tpl: DS2Template) {
             >
               <a-input v-model:value="draft.listenerId" />
             </a-form-item>
-            <div class="grid grid-cols-3 gap-2">
+            <AdvertisedIpField v-model="draft.advertisedIp" :bind-ip="draft.bindIp" :error="fieldErrors['/patch/network/advertisedIp']" />
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <a-form-item
                 label="绑定 IP"
                 :validate-status="fieldErrors['/patch/network/bindIp'] ? 'error' : undefined"
