@@ -349,7 +349,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             stopPeer(u.peerId, "GB_UPPER", u.generation);
         }
         upperRuntimes.clear();
-        for (LocalGbLowerRuntime l : List.copyOf(lowerRuntimes.values())) l.close();
+        for (LocalGbLowerRuntime l : List.copyOf(lowerRuntimes.values())) {
+            stopPeer(l.peerId, "GB_LOWER", l.generation);
+        }
         lowerRuntimes.clear();
         onvifClients.clear();
         scheduler.shutdownNow();
@@ -959,15 +961,18 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             this.advertisedIp = advertisedIp;
             this.activeConfig = activeConfig.deepCopy();
             this.generation = generation;
+            int requestedPort = activeConfig.path("network").path("sipPort").asInt(0);
+            DatagramSocket candidate = null;
             try {
-                java.nio.channels.DatagramChannel ch = java.nio.channels.DatagramChannel.open(java.net.StandardProtocolFamily.INET);
-                this.socket = ch.socket();
-                this.socket.bind(new InetSocketAddress(InetAddress.getByName(bindIp), 0));
+                candidate = java.nio.channels.DatagramChannel.open(java.net.StandardProtocolFamily.INET).socket();
+                candidate.bind(new InetSocketAddress(InetAddress.getByName(bindIp), requestedPort));
+                this.socket = candidate;
+                this.sipPort = socket.getLocalPort();
                 registry.onSocketOpened();
-            } catch (IOException ex) {
-                throw new IllegalStateException("GB_LOWER UDP bind failed on " + bindIp + ": " + ex.getMessage(), ex);
+            } catch (IOException | RuntimeException ex) {
+                if (candidate != null) candidate.close();
+                throw new IllegalStateException("GB_LOWER UDP bind failed on " + bindIp + ":" + requestedPort, ex);
             }
-            this.sipPort = socket.getLocalPort();
             this.rxThread = new Thread(this::receiveLoop, "v2-gb-lower-" + peerId);
             this.rxThread.setDaemon(true);
             this.rxThread.start();
