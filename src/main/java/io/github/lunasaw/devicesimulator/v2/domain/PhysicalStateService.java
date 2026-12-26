@@ -28,6 +28,12 @@ public final class PhysicalStateService {
                      List<io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence> deliveries);
     }
 
+    @FunctionalInterface
+    public interface LowerAlarmForwarder {
+        void forward(String sceneId, String labId, String opId, String deviceId, String channelId,
+                     String alarmId, String type, ObjectNode alarm);
+    }
+
     private static final Set<String> ALARM_DELIVERY_STATES =
             Set.of("PENDING", "SENT", "CONFIRMED", "UNCONFIRMED", "FAILED", "SKIPPED");
 
@@ -40,6 +46,7 @@ public final class PhysicalStateService {
     private final AtomicLong segSeq = new AtomicLong();
     private volatile PlanEngine plans;
     private volatile AlarmObserver alarmObserver;
+    private volatile LowerAlarmForwarder lowerAlarmForwarder;
 
     public PhysicalStateService(DeviceService devices, StagedFileStore files, Clock clock) {
         this.devices = devices;
@@ -50,6 +57,7 @@ public final class PhysicalStateService {
 
     public void setPlanEngine(PlanEngine plans) { this.plans = plans; }
     public void setAlarmObserver(AlarmObserver observer) { this.alarmObserver = observer; }
+    public void setLowerAlarmForwarder(LowerAlarmForwarder forwarder) { this.lowerAlarmForwarder = forwarder; }
 
     public synchronized void clearAll() {
         faultsByDevice.clear();
@@ -301,14 +309,15 @@ public final class PhysicalStateService {
                 }
             }
         }, handle -> {
+            String alarmId;
+            String action = body.path("action").asText();
+            String alarmType = body.path("type").asText("");
+            String labId = body.hasNonNull("labId") ? body.path("labId").asText(null) : null;
+            ObjectNode triggeredAlarm = null;
+            List<DeviceProtocolGateway.AlarmDeliveryEvidence> deliveryEvidence = new ArrayList<>();
             synchronized (devices) {
                 DeviceService.DeviceRecord rec = devices.requireRecord(sceneId, deviceId);
                 List<ObjectNode> list = rec.alarmsByChannel.computeIfAbsent(channelId, k -> new ArrayList<>());
-                String alarmId;
-                String action = body.path("action").asText();
-                String alarmType = body.path("type").asText("");
-                String labId = body.hasNonNull("labId") ? body.path("labId").asText(null) : null;
-                List<DeviceProtocolGateway.AlarmDeliveryEvidence> deliveryEvidence = new ArrayList<>();
                 if ("TRIGGER".equals(action)) {
                     alarmId = "AL" + alarmSeq.incrementAndGet();
                     ObjectNode al = StrictJson.obj()
@@ -383,6 +392,7 @@ public final class PhysicalStateService {
                         }
                     }
                     list.add(al);
+                    triggeredAlarm = al.deepCopy();
                 } else {
                     alarmId = body.path("alarmId").asText();
                     for (ObjectNode al : list) {
@@ -401,11 +411,15 @@ public final class PhysicalStateService {
                     ops.afterWork(() -> obs.onAlarm(sceneId, labId, handle.operationId(), deviceId, channelId,
                             alarmId, action, type, observed));
                 }
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                res.set("target", StrictJson.obj().put("kind", "ALARM").put("id", alarmId)
-                        .put("sceneId", sceneId).put("deviceId", deviceId).put("channelId", channelId));
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("alarmId", alarmId, "deviceId", deviceId));
             }
+            LowerAlarmForwarder fwd = this.lowerAlarmForwarder;
+            if (triggeredAlarm != null && fwd != null) {
+                fwd.forward(sceneId, labId, handle.operationId(), deviceId, channelId, alarmId, alarmType, triggeredAlarm);
+            }
+            ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
+            res.set("target", StrictJson.obj().put("kind", "ALARM").put("id", alarmId)
+                    .put("sceneId", sceneId).put("deviceId", deviceId).put("channelId", channelId));
+            return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("alarmId", alarmId, "deviceId", deviceId));
         });
     }
 

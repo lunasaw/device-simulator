@@ -230,6 +230,14 @@ final class UpperRegistrationTable {
         row.catalogChannels = channels == null ? List.of() : channels.stream().map(ObjectNode::deepCopy).toList();
     }
 
+    synchronized void clearCatalog(RegisteredClient client) {
+        if (closed || client == null) return;
+        Lease row = byDevice.get(client.deviceGbId());
+        if (row == null || !client.equals(row.route)) return;
+        row.catalogChannels = List.of();
+        row.catalogComplete = null;
+    }
+
     synchronized String confirmedChannelCode(RegisteredClient client, String channelId, String sharedCode) {
         if (closed || client == null) return null;
         Lease row = byDevice.get(client.deviceGbId());
@@ -388,6 +396,8 @@ final class UpperRegistrationTable {
             in.register();
         } else if (Request.MESSAGE.equals(request.getMethod())) {
             in.message(business);
+        } else if (Request.NOTIFY.equals(request.getMethod())) {
+            in.notifyEvent();
         } else {
             in.reply(Response.NOT_IMPLEMENTED);
         }
@@ -582,6 +592,16 @@ final class UpperRegistrationTable {
             }
             previous.lastInteraction = now;
             observe(device, previous, method, Response.OK, now, correlation);
+        }
+
+        private void notifyEvent() throws Exception {
+            if (!addressed() || !serverId.equals(LoopbackSipSupport.toUser(request)) || previous == null
+                    || !previous.active() || !previous.route.source().equals(tx.source())) {
+                reply(Response.FORBIDDEN);
+                return;
+            }
+            reply(Response.OK);
+            previous.lastInteraction = now;
         }
 
         private void reject(String method, int status) throws Exception {

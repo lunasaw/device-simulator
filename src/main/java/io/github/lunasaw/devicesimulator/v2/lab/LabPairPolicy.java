@@ -517,19 +517,27 @@ final class LabPairPolicy {
             }
             throw prerequisite("设备通道缺少本次授权下的编码映射");
         }
-        JsonNode grant = byId(config.path("grants"), "channelId", pair.channel());
-        if (grant == null) grant = byId(config.path("grants"), "gbId", pair.channel());
-        String channel = grant == null ? pair.channel() : grant.path("channelId").asText();
-        JsonNode source = byId(pair.managed().active().path("sharedSources"), "channelId", channel);
-        if (source == null) throw prerequisite("下级没有该本地通道映射");
-        if (config.has("grants") && grant == null) throw V2Exception.notShared("当前上级无权访问所选下级通道");
-        String code = grant == null ? null : grant.path("gbId").asText(null);
-        if (code == null) {
-            JsonNode mapped = byId(binding.path("sharedChannels"), "channelId", channel);
-            if (mapped != null) code = mapped.path("gbId").asText(null);
+        JsonNode mapped = byId(binding.path("sharedChannels"), "channelId", pair.channel());
+        if (mapped == null) mapped = byId(binding.path("sharedChannels"), "gbId", pair.channel());
+        if (mapped != null) {
+            String channel = mapped.path("channelId").asText();
+            JsonNode source = byId(pair.managed().active().path("sharedSources"), "channelId", channel);
+            if (source == null) throw prerequisite("下级没有该本地通道映射");
+            String code = mapped.path("gbId").asText(null);
+            if (code == null || !code.matches("[0-9]{20}")) throw prerequisite("下级通道未分配有效共享编码");
+            return new Route(pair, channel, code, null, binding);
         }
-        if (code == null) throw prerequisite("下级通道未分配共享编码");
-        return new Route(pair, channel, code, null, binding);
+        // Not in this upper's sharedChannels: distinguish 403 NOT_SHARED from 422 PRECONDITION.
+        if (byId(pair.managed().active().path("sharedSources"), "channelId", pair.channel()) != null
+                || byId(pair.managed().active().path("sharedSources"), "gbId", pair.channel()) != null) {
+            throw V2Exception.notShared("当前上级无权访问所选下级通道");
+        }
+        for (JsonNode otherUp : pair.managed().active().path("uppers")) {
+            if (byId(otherUp.path("grants"), "gbId", pair.channel()) != null) {
+                throw V2Exception.notShared("当前上级无权访问所选下级通道");
+            }
+        }
+        throw prerequisite("下级没有该本地通道映射");
     }
 
     private Route catalogueRoute(Pair pair) {

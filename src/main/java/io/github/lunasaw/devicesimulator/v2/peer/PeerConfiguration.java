@@ -10,14 +10,23 @@ import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.ResourceRegistry;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /** Shared validation for create, plan, activation, restart and settings-induced listener changes. */
-final class PeerConfiguration {
+public final class PeerConfiguration {
+    private static final Pattern SIMPLE_CHANNEL_NUM = Pattern.compile("^[A-Za-z]?([0-9]{1,4})$");
+
     record Prepared(ObjectNode effective, PeerProtocolGateway.Launch launch, ResourceRegistry.AutoPort range) {}
+
+    public record LowerSharedChannel(String channelId, String sourceDeviceId, String sourceChannelId, String sharedCode) {}
 
     private final OpenApiCatalog catalog = OpenApiCatalog.load();
     private final OpenApiSchemaValidator validator = new OpenApiSchemaValidator(catalog);
@@ -112,11 +121,16 @@ final class PeerConfiguration {
     }
 
     Prepared prepare(String sceneId, ObjectNode cfg, String localPassword, ObjectNode defaults) {
-        return prepare(sceneId, cfg, localPassword, defaults, id -> null);
+        return prepare(sceneId, null, cfg, localPassword, defaults, id -> null, null);
     }
 
     Prepared prepare(String sceneId, ObjectNode cfg, String localPassword, ObjectNode defaults,
                      Function<String, ObjectNode> peerInScene) {
+        return prepare(sceneId, null, cfg, localPassword, defaults, peerInScene, null);
+    }
+
+    Prepared prepare(String sceneId, String peerId, ObjectNode cfg, String localPassword, ObjectNode defaults,
+                     Function<String, ObjectNode> peerInScene, Function<String, ObjectNode> deviceInScene) {
         ObjectNode effective = cfg.deepCopy();
         String role = cfg.path("role").asText();
         String source = cfg.path("source").asText();
@@ -151,31 +165,7 @@ final class PeerConfiguration {
             if (upper) {
                 allowed = policy.registrationIds(effective, loopback);
             } else {
-                String lowerTransport = net.path("transport").asText("UDP");
-                boolean lowerExplicitTransport = cfg.path("network").has("transport");
-                var seen = new java.util.HashSet<String>();
-                for (JsonNode up : cfg.path("uppers")) {
-                    if (!seen.add(up.path("peerId").asText())) throw V2Exception.invalidInput("上级绑定不可重复", "/uppers");
-                    checkSupport(up);
-                    if (lowerExplicitTransport && up.has("transport")
-                            && !lowerTransport.equals(up.path("transport").asText())) {
-                        throw V2Exception.unprocessable("UNSUPPORTED",
-                                "下级网络传输与上级绑定传输不一致，不会静默降级", "请保持传输一致");
-                    }
-                    String bindTr = up.has("transport") ? up.path("transport").asText() : lowerTransport;
-                    ObjectNode targetUpper = peerInScene == null ? null : peerInScene.apply(up.path("peerId").asText());
-                    if (targetUpper != null && "GB_UPPER".equals(targetUpper.path("role").asText())) {
-                        String upperTr = "LOCAL".equals(targetUpper.path("source").asText())
-                                ? targetUpper.at("/network/transport").asText("UDP")
-                                : targetUpper.path("transport").asText("UDP");
-                        if (!bindTr.equals(upperTr)) {
-                            throw V2Exception.unprocessable("UNSUPPORTED",
-                                    "下级绑定传输 (" + bindTr + ") 与目标上级传输 (" + upperTr + ") 不匹配，不会静默降级",
-                                    "请将下级与目标上级的 SIP 传输配置为一致");
-                        }
-                    }
-                    if (up.has("credentialRef")) policy.requireCredential(up.path("credentialRef").asText(), "GB28181", "LOCAL");
-                }
+                validateLowerCascade(peerId, cfg, effective, peerInScene, deviceInScene);
             }
         }
 
@@ -204,6 +194,202 @@ final class PeerConfiguration {
         }
         return new Prepared(effective, new PeerProtocolGateway.Launch(sceneId, runId, secret, allowed),
                 new ResourceRegistry.AutoPort(defaults, null));
+    }
+
+    private void validateLowerCascade(String peerId, ObjectNode rawCfg, ObjectNode effective,
+                                      Function<String, ObjectNode> peerInScene,
+                                      Function<String, ObjectNode> deviceInScene) {
+        String lowerTransport = effective.path("network").path("transport").asText("UDP");
+        boolean lowerExplicitTransport = rawCfg.path("network").has("transport");
+        String lowerGbId = effective.path("gbId").asText("");
+        if (!lowerGbId.matches("[0-9]{20}")) {
+            throw V2Exception.invalidInput("下级国标编码必须为 20 位数字", "/gbId");
+        }
+        Map<String, JsonNode> sourcesByChannel = new LinkedHashMap<>();
+        Set<String> seenSourcePairs = new HashSet<>();
+        Set<String> seenExplicitSourceGb = new HashSet<>();
+        for (JsonNode ss : effective.path("sharedSources")) {
+            String chId = ss.path("channelId").asText("").strip();
+            String devId = ss.path("deviceId").asText("").strip();
+            String srcChId = ss.path("sourceChannelId").asText("").strip();
+            if (chId.isBlank() || devId.isBlank() || srcChId.isBlank()) {
+                throw V2Exception.invalidInput("sharedSources 必须提供有效的 channelId、deviceId 和 sourceChannelId", "/sharedSources");
+            }
+            if (sourcesByChannel.putIfAbsent(chId, ss) != null) {
+                throw V2Exception.invalidInput("sharedSources 中下级 channelId 不可重复: " + chId, "/sharedSources");
+            }
+            if (!seenSourcePairs.add(devId + "\0" + srcChId)) {
+                throw V2Exception.invalidInput("sharedSources 不可重复映射同一源设备通道: " + devId + "/" + srcChId, "/sharedSources");
+            }
+            if (ss.has("gbId")) {
+                String gb = ss.path("gbId").asText("");
+                if (!gb.matches("[0-9]{20}")) {
+                    throw V2Exception.invalidInput("sharedSources 对外共享编码必须为 20 位数字", "/sharedSources");
+                }
+                if (!seenExplicitSourceGb.add(gb)) {
+                    throw V2Exception.invalidInput("sharedSources 中对外共享编码不可重复: " + gb, "/sharedSources");
+                }
+            }
+            if (deviceInScene != null) {
+                ObjectNode dev = deviceInScene.apply(devId);
+                if (dev == null) {
+                    throw V2Exception.unprocessable("MISSING_REFERENCE",
+                            "共享源设备不存在于当前场景: " + devId, "请选择同场景存在的源设备");
+                }
+                boolean foundChannel = false;
+                for (JsonNode ch : dev.at("/active/channels")) {
+                    if (srcChId.equals(ch.path("channelId").asText())) {
+                        foundChannel = true;
+                        break;
+                    }
+                }
+                if (!foundChannel) {
+                    throw V2Exception.unprocessable("MISSING_REFERENCE",
+                            "共享源通道不存在于设备 " + devId + ": " + srcChId, "请选择源设备已配置的通道");
+                }
+            }
+        }
+
+        Set<String> seenUppers = new HashSet<>();
+        for (JsonNode up : effective.path("uppers")) {
+            String upPeerId = up.path("peerId").asText("");
+            if (upPeerId.isBlank() || !seenUppers.add(upPeerId)) {
+                throw V2Exception.invalidInput("上级绑定不可重复", "/uppers");
+            }
+            checkSupport(up);
+            if (lowerExplicitTransport && up.has("transport")
+                    && !lowerTransport.equals(up.path("transport").asText())) {
+                throw V2Exception.unprocessable("UNSUPPORTED",
+                        "下级网络传输与上级绑定传输不一致，不会静默降级", "请保持传输一致");
+            }
+            ObjectNode upCfg = peerInScene == null ? null : peerInScene.apply(upPeerId);
+            if (upCfg != null && !"GB_UPPER".equals(upCfg.path("role").asText())) {
+                throw V2Exception.unprocessable("ROLE_MISMATCH",
+                        "下级绑定的目标不是国标上级: " + upPeerId, "请选择同场景 GB_UPPER 测试端");
+            }
+            String bindTr = up.has("transport") ? up.path("transport").asText() : lowerTransport;
+            if (upCfg != null && "GB_UPPER".equals(upCfg.path("role").asText())) {
+                String upperTr = "LOCAL".equals(upCfg.path("source").asText())
+                        ? upCfg.at("/network/transport").asText("UDP")
+                        : upCfg.path("transport").asText("UDP");
+                if (!bindTr.equals(upperTr)) {
+                    throw V2Exception.unprocessable("UNSUPPORTED",
+                            "下级绑定传输 (" + bindTr + ") 与目标上级传输 (" + upperTr + ") 不匹配，不会静默降级",
+                            "请将下级与目标上级的 SIP 传输配置为一致");
+                }
+            }
+            String credScope = upCfg != null && "EXTERNAL".equals(upCfg.path("source").asText()) ? "EXTERNAL" : "LOCAL";
+            if (up.has("credentialRef")) {
+                policy.requireCredential(up.path("credentialRef").asText(), "GB28181", credScope);
+            }
+            String bindingGbId = up.path("gbId").asText(lowerGbId);
+            if (!bindingGbId.matches("[0-9]{20}")) {
+                throw V2Exception.invalidInput("上级绑定国标编码必须为 20 位数字", "/uppers");
+            }
+            Set<String> seenGrantChannels = new HashSet<>();
+            if (up.has("grants")) {
+                for (JsonNode grant : up.path("grants")) {
+                    String gCh = grant.path("channelId").asText("").strip();
+                    if (gCh.isBlank() || !seenGrantChannels.add(gCh)) {
+                        throw V2Exception.invalidInput("同一上级授权内通道不可重复: " + gCh, "/uppers");
+                    }
+                    if (!sourcesByChannel.containsKey(gCh)) {
+                        throw V2Exception.unprocessable("MISSING_REFERENCE",
+                                "上级授权引用了未在 sharedSources 中声明的通道: " + gCh,
+                                "请先在 sharedSources 中映射该通道");
+                    }
+                    if (grant.has("gbId") && !grant.path("gbId").asText("").matches("[0-9]{20}")) {
+                        throw V2Exception.invalidInput("上级授权对外共享编码必须为 20 位数字", "/uppers");
+                    }
+                }
+            }
+            List<LowerSharedChannel> resolved = resolveLowerSharedChannels(effective.path("gbId").asText(), effective, up, peerId);
+            Set<String> seenCodes = new HashSet<>();
+            for (LowerSharedChannel entry : resolved) {
+                String code = entry.sharedCode();
+                if (!code.matches("[0-9]{20}")) {
+                    throw V2Exception.invalidInput("对外共享编码必须为 20 位数字: " + code, "/uppers");
+                }
+                if (code.equals(bindingGbId)) {
+                    throw V2Exception.invalidInput("对外共享编码不能与下级绑定国标编码相同: " + code, "/uppers");
+                }
+                if (!seenCodes.add(code)) {
+                    throw V2Exception.invalidInput("同一上级绑定内对外共享编码不可重复: " + code, "/uppers");
+                }
+            }
+        }
+    }
+
+    /** Deterministic 20-digit shared channel code derived solely from (lowerKey, channelId), independent of array order. */
+    public static String stableLowerSharedCode(String lowerKey, String channelId) {
+        long peerNum = 0;
+        if (lowerKey != null && lowerKey.length() > 1 && lowerKey.substring(1).matches("[0-9]+")) {
+            peerNum = Long.parseLong(lowerKey.substring(1)) % 200L;
+        } else if (lowerKey != null && !lowerKey.isBlank()) {
+            peerNum = Math.floorMod(lowerKey.hashCode(), 200);
+        }
+        if (channelId != null) {
+            var m = SIMPLE_CHANNEL_NUM.matcher(channelId);
+            if (m.matches()) {
+                long chNum = Long.parseLong(m.group(1));
+                if (chNum >= 1 && chNum <= 9999) {
+                    return String.format(Locale.ROOT, "3402000000131%03d%04d", peerNum, chNum);
+                }
+            }
+        }
+        String hash = io.github.lunasaw.devicesimulator.v2.http.StrictJson.sha256Hex(
+                (lowerKey == null ? "" : lowerKey) + "\0" + (channelId == null ? "" : channelId));
+        long suffix = (Long.parseUnsignedLong(hash.substring(0, 12), 16) % 8_000_000L) + 2_000_000L;
+        return String.format(Locale.ROOT, "3402000000131%07d", suffix);
+    }
+
+    /**
+     * Resolves per-upper accessible shared channels for a LOCAL GB_LOWER:
+     * omitted grants -> inherit all sharedSources; explicit grants: [] -> zero channels;
+     * code priority: grant.gbId > sharedSources[].gbId > stable local 20-digit shared code.
+     */
+    public static List<LowerSharedChannel> resolveLowerSharedChannels(String lowerPeerId, JsonNode lowerConfig, JsonNode upperEntry) {
+        return resolveLowerSharedChannels(lowerPeerId, lowerConfig, upperEntry, lowerPeerId);
+    }
+
+    private static List<LowerSharedChannel> resolveLowerSharedChannels(String fallbackKey, JsonNode lowerConfig,
+                                                                       JsonNode upperEntry, String preferredKey) {
+        if (lowerConfig == null || upperEntry == null || !upperEntry.isObject()) return List.of();
+        String key = (preferredKey != null && !preferredKey.isBlank()) ? preferredKey : fallbackKey;
+        Map<String, JsonNode> sourcesByChannel = new LinkedHashMap<>();
+        for (JsonNode ss : lowerConfig.path("sharedSources")) {
+            String chId = ss.path("channelId").asText("");
+            if (!chId.isBlank()) sourcesByChannel.putIfAbsent(chId, ss);
+        }
+        if (sourcesByChannel.isEmpty()) return List.of();
+
+        List<LowerSharedChannel> out = new ArrayList<>();
+        if (!upperEntry.has("grants")) {
+            for (var entry : sourcesByChannel.entrySet()) {
+                JsonNode ss = entry.getValue();
+                String chId = entry.getKey();
+                String code = ss.hasNonNull("gbId") && !ss.path("gbId").asText().isBlank()
+                        ? ss.path("gbId").asText()
+                        : stableLowerSharedCode(key, chId);
+                out.add(new LowerSharedChannel(chId, ss.path("deviceId").asText(), ss.path("sourceChannelId").asText(), code));
+            }
+            return out;
+        }
+        for (JsonNode grant : upperEntry.path("grants")) {
+            String chId = grant.path("channelId").asText("");
+            JsonNode ss = sourcesByChannel.get(chId);
+            if (ss == null) continue;
+            String code;
+            if (grant.hasNonNull("gbId") && !grant.path("gbId").asText().isBlank()) {
+                code = grant.path("gbId").asText();
+            } else if (ss.hasNonNull("gbId") && !ss.path("gbId").asText().isBlank()) {
+                code = ss.path("gbId").asText();
+            } else {
+                code = stableLowerSharedCode(key, chId);
+            }
+            out.add(new LowerSharedChannel(chId, ss.path("deviceId").asText(), ss.path("sourceChannelId").asText(), code));
+        }
+        return out;
     }
 
     private static boolean legacySecurity(ObjectNode cfg) {

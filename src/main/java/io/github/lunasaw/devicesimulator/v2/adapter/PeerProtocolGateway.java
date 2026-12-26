@@ -2,6 +2,7 @@ package io.github.lunasaw.devicesimulator.v2.adapter;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.domain.AuthorityChange;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
 import java.util.List;
@@ -51,6 +52,21 @@ public interface PeerProtocolGateway {
 
     default void startPeer(String peerId, String role, ObjectNode activeConfig, long generation, Launch launch) {
         startPeer(peerId, role, activeConfig, generation);
+    }
+
+    /** In-place hot update for LOCAL GB_LOWER uppers/sharedSources without restarting untouched upper registrations. */
+    default void updateLowerConfig(String peerId, ObjectNode activeConfig, long generation, Launch launch) {}
+
+    /** Notifies protocol runtimes of a committed revocation (e.g., invalidating upper catalog caches). */
+    default void onAuthorityChange(AuthorityChange change) {}
+
+    /** Stops a specific external inbound dialog owned by a local GB_LOWER peer. */
+    default boolean stopLowerInboundDialog(String peerId, String dialogKey, long generation) { return false; }
+
+    /** Forwards a source device channel alarm through a local GB_LOWER to its authorized registered uppers. */
+    default List<DeviceProtocolGateway.AlarmDeliveryEvidence> deliverLowerAlarm(
+            String sceneId, String peerId, String channelId, ObjectNode alarm, List<ObjectNode> registeredBindings) {
+        return List.of();
     }
 
     /** Current and terminal DS2Registration rows for the requested upper generation only. */
@@ -167,6 +183,11 @@ public interface PeerProtocolGateway {
 
     default SubscriptionHandle subscribeGb(String sceneId, String upperPeerId, String managedId, String type,
                                             int leaseSeconds) { return null; }
+    default SubscriptionHandle subscribeGb(String sceneId, String upperPeerId, String managedId,
+                                            String channelId, String sharedCode, String leaseId,
+                                            String type, int leaseSeconds) {
+        return subscribeGb(sceneId, upperPeerId, managedId, type, leaseSeconds);
+    }
     default SubscriptionHandle renewGb(String upperPeerId, String managedId, String subscriptionRef,
                                         int leaseSeconds) { return null; }
     default boolean unsubscribeGb(String upperPeerId, String managedId, String subscriptionRef) { return false; }

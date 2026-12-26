@@ -72,6 +72,7 @@ public final class LabService {
             String operationId,
             String requestId,
             String sceneId,
+            String managedKind,
             String deviceId,
             String peerId,
             String bindingId,
@@ -85,10 +86,16 @@ public final class LabService {
             String stream,
             String correlation,
             List<String> evidenceIds
-    ) {}
+    ) {
+        ObjectNode channelTarget() {
+            return StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
+                    .put("sceneId", sceneId).put("DEVICE".equals(managedKind) ? "deviceId" : "peerId", deviceId);
+        }
+    }
 
     private record InboundRecordedAction(
             String sceneId,
+            String managedKind,
             String deviceId,
             String peerId,
             String channelId,
@@ -986,7 +993,11 @@ public final class LabService {
             InboundDialogState inbound = inboundBySession.get(sessionId);
             if (inbound != null) {
                 inboundByDialog.remove(inbound.dialogKey(), inbound);
-                devices.deviceGateway().stopInboundDialog(inbound.deviceId(), inbound.dialogKey(), inbound.deviceGeneration());
+                if ("PEER".equals(inbound.managedKind())) {
+                    peers.peerGateway().stopLowerInboundDialog(inbound.deviceId(), inbound.dialogKey(), inbound.deviceGeneration());
+                } else {
+                    devices.deviceGateway().stopInboundDialog(inbound.deviceId(), inbound.dialogKey(), inbound.deviceGeneration());
+                }
                 ObjectNode cleanup = session.get("cleanup") instanceof ObjectNode old
                         ? old.deepCopy() : localRelease(true);
                 cleanup.put("local", "RELEASED");
@@ -1144,10 +1155,14 @@ public final class LabService {
             String type = body.path("type").asText();
             String subId = "SUB" + subSeq.incrementAndGet();
             ownership.begin(subId, ProtocolOwnership.Scope.of(route));
+            String leaseId = pair.registration() != null
+                    ? pair.registration().path("leaseId").asText(null)
+                    : (route.binding() != null ? route.binding().path("leaseId").asText(null) : null);
             PeerProtocolGateway.SubscriptionHandle response;
             try {
                 ownership.check(subId, authorize(sceneId, labId, "subscribe", body));
-                response = pair.gb() ? peers.peerGateway().subscribeGb(sceneId, peer, device, type, lease)
+                response = pair.gb() ? peers.peerGateway().subscribeGb(sceneId, peer, device,
+                        route.channel(), route.sharedCode(), leaseId, type, lease)
                         : peers.peerGateway().subscribeOnvifEvents(sceneId, peer, device, lease);
             } catch (RuntimeException failed) {
                 ownership.end(subId);
@@ -1483,7 +1498,7 @@ public final class LabService {
         }
         for (InboundRecordedAction ira : inboundActions) {
             if (!sceneId.equals(ira.sceneId())) continue;
-            if (!labMatchesInbound(l, ira.deviceId(), ira.peerId(), ira.channelId(), ira.channelGbId())) continue;
+            if (!labMatchesInbound(l, ira.managedKind(), ira.deviceId(), ira.peerId(), ira.channelId(), ira.channelGbId())) continue;
             if (ira.action().operationId() != null && !existingOps.add(ira.action().operationId())) continue;
             combined.add(ira.action());
         }
@@ -1675,9 +1690,14 @@ public final class LabService {
         if (event == null || !event.externalUpper()) return;
         if (inboundByDialog.containsKey(event.dialogKey())) return;
         String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        String managedKind = "DEVICE";
+        if (sceneId == null) {
+            sceneId = peers.findSceneIdForPeer(event.deviceId());
+            managedKind = "PEER";
+        }
         if (sceneId == null) return;
 
-        List<LabRecord> matching = matchingOpenLabs(sceneId, event.deviceId(), event.peerId(),
+        List<LabRecord> matching = matchingOpenLabs(sceneId, managedKind, event.deviceId(), event.peerId(),
                 event.channelId(), event.channelGbId());
         String uniqueLabId = matching.size() == 1 ? matching.get(0).labId : null;
         String sessionId = "M" + sessSeq.incrementAndGet();
@@ -1685,12 +1705,12 @@ public final class LabService {
 
         ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", event.peerId()).put("sceneId", sceneId);
         ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId())
-                .put("sceneId", sceneId).put("deviceId", event.deviceId());
+                .put("sceneId", sceneId).put("DEVICE".equals(managedKind) ? "deviceId" : "peerId", event.deviceId());
         List<ObjectNode> initialStages = inboundNegotiatingStages(event.signalOnly());
 
         Map<String, String> namedIds = new LinkedHashMap<>();
         namedIds.put("sceneId", sceneId);
-        namedIds.put("deviceId", event.deviceId());
+        if ("DEVICE".equals(managedKind)) namedIds.put("deviceId", event.deviceId());
         namedIds.put("peerId", event.peerId());
         namedIds.put("sessionId", sessionId);
         if (uniqueLabId != null) namedIds.put("labId", uniqueLabId);
@@ -1727,7 +1747,7 @@ public final class LabService {
 
         List<String> evIds = new ArrayList<>();
         InboundDialogState state = new InboundDialogState(
-                sessionId, opId, reqId, sceneId, event.deviceId(), event.peerId(), event.bindingId(),
+                sessionId, opId, reqId, sceneId, managedKind, event.deviceId(), event.peerId(), event.bindingId(),
                 event.channelId(), event.channelGbId(), event.dialogKey(), event.deviceGeneration(),
                 uniqueLabId, event.signalOnly(), event.mediaType(), event.stream(), correlation, evIds);
 
@@ -1761,7 +1781,7 @@ public final class LabService {
                 actor.deepCopy(), target.deepCopy(), "PLATFORM", "EXTERNAL", params, initialStages,
                 List.of("核对外部入站会话的本地发送统计与接收侧 UNCONFIRMED 边界"),
                 sessionId, List.of(evId), null);
-        inboundActions.add(new InboundRecordedAction(sceneId, event.deviceId(), event.peerId(),
+        inboundActions.add(new InboundRecordedAction(sceneId, managedKind, event.deviceId(), event.peerId(),
                 event.channelId(), event.channelGbId(), recorded));
 
         synchronized (this) {
@@ -1816,8 +1836,7 @@ public final class LabService {
         }
 
         ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
-        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
-                .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+        ObjectNode target = dlg.channelTarget();
         String evId = timeline.append(dlg.sceneId(), actor, target, "RECEIVED", "SIP",
                 "Inbound ACK -> ACTIVE", "SIGNAL", dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(),
                 dlg.bindingId(), null, null, dlg.correlation(), event.rawRedacted(), 0L, List.of(),
@@ -1862,8 +1881,7 @@ public final class LabService {
             }
         }
         if (firstSend) {
-            ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
-                    .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+            ObjectNode target = dlg.channelTarget();
             ObjectNode peer = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
             String evId = timeline.append(dlg.sceneId(), target, peer, "SENT", "RTP",
                     "Outbound PS/RTP (" + stats.sentPackets() + " packets)", "SEND",
@@ -1913,8 +1931,7 @@ public final class LabService {
         }
 
         ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
-        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
-                .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+        ObjectNode target = dlg.channelTarget();
         String evId = timeline.append(dlg.sceneId(), actor, target, timeout ? "LOCAL" : "RECEIVED", "SIP",
                 timeout ? "Inbound INVITE ACK timeout -> FAILED" : "Inbound CANCEL -> RELEASED", "RELEASE",
                 dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(), dlg.bindingId(), null, null,
@@ -1966,8 +1983,7 @@ public final class LabService {
         }
 
         ObjectNode peer = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
-        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
-                .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+        ObjectNode target = dlg.channelTarget();
         String evId = timeline.append(dlg.sceneId(),
                 event.remoteInitiated() ? peer : target,
                 event.remoteInitiated() ? target : peer,
@@ -1986,14 +2002,20 @@ public final class LabService {
     public void onInboundMessage(DeviceProtocolGateway.InboundMessageEvent event) {
         if (event == null || !event.externalUpper()) return;
         String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        String managedKind = "DEVICE";
+        if (sceneId == null) {
+            sceneId = peers.findSceneIdForPeer(event.deviceId());
+            managedKind = "PEER";
+        }
         if (sceneId == null) return;
-        List<LabRecord> matching = matchingOpenLabs(sceneId, event.deviceId(), event.peerId(),
+        List<LabRecord> matching = matchingOpenLabs(sceneId, managedKind, event.deviceId(), event.peerId(),
                 event.channelId(), event.targetGbId());
         String uniqueLabId = matching.size() == 1 ? matching.get(0).labId : null;
         ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", event.peerId()).put("sceneId", sceneId);
         ObjectNode recipient = event.channelId() != null
-                ? StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId()).put("sceneId", sceneId).put("deviceId", event.deviceId())
-                : StrictJson.obj().put("kind", "DEVICE").put("id", event.deviceId()).put("sceneId", sceneId);
+                ? StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId()).put("sceneId", sceneId)
+                        .put("DEVICE".equals(managedKind) ? "deviceId" : "peerId", event.deviceId())
+                : StrictJson.obj().put("kind", managedKind).put("id", event.deviceId()).put("sceneId", sceneId);
         String phase = "Control".equals(event.root()) ? "APPLY" : "BUSINESS";
         List<ObjectNode> fields = new ArrayList<>();
         if (event.cmdType() != null && !event.cmdType().isBlank()) {
@@ -2020,7 +2042,7 @@ public final class LabService {
                             .put("type", "STRING").put("location", "BODY")),
                     List.of(StrictJson.obj().put("phase", phase).put("state", "SUCCEEDED")),
                     List.of("核对设备侧实际收到的外部平台命令与响应"), null, List.of(evId), null);
-            inboundActions.add(new InboundRecordedAction(sceneId, event.deviceId(), event.peerId(),
+            inboundActions.add(new InboundRecordedAction(sceneId, managedKind, event.deviceId(), event.peerId(),
                     event.channelId(), event.targetGbId(), recorded));
         }
     }
@@ -2028,11 +2050,16 @@ public final class LabService {
     public void onInboundSubscribe(DeviceProtocolGateway.InboundSubscribeEvent event) {
         if (event == null || !event.externalUpper()) return;
         String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        String managedKind = "DEVICE";
+        if (sceneId == null) {
+            sceneId = peers.findSceneIdForPeer(event.deviceId());
+            managedKind = "PEER";
+        }
         if (sceneId == null) return;
-        List<LabRecord> matching = matchingOpenLabs(sceneId, event.deviceId(), event.peerId(), null, null);
+        List<LabRecord> matching = matchingOpenLabs(sceneId, managedKind, event.deviceId(), event.peerId(), null, null);
         String uniqueLabId = matching.size() == 1 ? matching.get(0).labId : null;
         ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", event.peerId()).put("sceneId", sceneId);
-        ObjectNode recipient = StrictJson.obj().put("kind", "DEVICE").put("id", event.deviceId()).put("sceneId", sceneId);
+        ObjectNode recipient = StrictJson.obj().put("kind", managedKind).put("id", event.deviceId()).put("sceneId", sceneId);
         List<ObjectNode> fields = List.of(
                 StrictJson.obj().put("key", "event").put("value", event.eventType()),
                 StrictJson.obj().put("key", "expires").put("value", String.valueOf(event.expiresSeconds())),
@@ -2045,21 +2072,27 @@ public final class LabService {
                         "EXTERNAL_INBOUND", null, null));
     }
 
-    private synchronized List<LabRecord> matchingOpenLabs(String sceneId, String deviceId, String peerId,
+    private synchronized List<LabRecord> matchingOpenLabs(String sceneId, String managedKind, String deviceId, String peerId,
                                                           String channelId, String channelGbId) {
         List<LabRecord> out = new ArrayList<>();
         for (LabRecord l : labs.values()) {
             if (l.closedAt != null || !sceneId.equals(l.sceneId)) continue;
-            if (labMatchesInbound(l, deviceId, peerId, channelId, channelGbId)) out.add(l);
+            if (labMatchesInbound(l, managedKind, deviceId, peerId, channelId, channelGbId)) out.add(l);
         }
         return out;
     }
 
-    private static boolean labMatchesInbound(LabRecord l, String deviceId, String peerId,
+    private static boolean labMatchesInbound(LabRecord l, String managedKind, String deviceId, String peerId,
                                              String channelId, String channelGbId) {
         if (!"GB28181".equals(l.pair.path("protocol").asText())) return false;
-        if (!RelationIndex.matches(l.pair, "DEVICE", deviceId)) return false;
-        if (!RelationIndex.matches(l.pair, "PEER", peerId)) return false;
+        JsonNode managed = LabPairPolicy.managedTarget(l.pair);
+        JsonNode controller = LabPairPolicy.controllerTarget(l.pair);
+        if (!managedKind.equals(managed.path("kind").asText()) || !deviceId.equals(managed.path("id").asText())) {
+            return false;
+        }
+        if (!"PEER".equals(controller.path("kind").asText()) || !peerId.equals(controller.path("id").asText())) {
+            return false;
+        }
         if (l.pair.has("channelId") && channelId != null && !channelId.isBlank()) {
             String labCh = l.pair.path("channelId").asText();
             if (!labCh.equals(channelId) && (channelGbId == null || !labCh.equals(channelGbId))) return false;
@@ -2071,11 +2104,15 @@ public final class LabService {
         if (!"EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())) return false;
         LabRecord l = labs.get(labId);
         if (l == null || !session.path("sceneId").asText().equals(l.sceneId)) return false;
-        String devId = session.at("/target/deviceId").asText(null);
+        InboundDialogState dlg = inboundBySession.get(session.path("sessionId").asText());
+        if (dlg != null) {
+            return labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
+        }
+        String managedKind = session.path("target").has("deviceId") ? "DEVICE" : "PEER";
+        String devId = session.at("/target/deviceId").asText(session.at("/target/peerId").asText(null));
         String peerId = session.path("peerId").asText(null);
         String chId = session.at("/target/id").asText(null);
-        InboundDialogState dlg = inboundBySession.get(session.path("sessionId").asText());
-        return labMatchesInbound(l, devId, peerId, chId, dlg == null ? null : dlg.channelGbId());
+        return devId != null && peerId != null && labMatchesInbound(l, managedKind, devId, peerId, chId, null);
     }
 
     private boolean labHasInboundSession(LabRecord l, String sessionId) {
@@ -2086,8 +2123,14 @@ public final class LabService {
         if (!"EXTERNAL_INBOUND".equals(copy.path("initiatedBy").asText())) return false;
         if (!copy.path("sceneId").asText().equals(l.sceneId)) return false;
         InboundDialogState dlg = inboundBySession.get(sessionId);
-        return labMatchesInbound(l, copy.at("/target/deviceId").asText(null), copy.path("peerId").asText(null),
-                copy.at("/target/id").asText(null), dlg == null ? null : dlg.channelGbId());
+        if (dlg != null) {
+            return labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
+        }
+        String managedKind = copy.path("target").has("deviceId") ? "DEVICE" : "PEER";
+        String devId = copy.at("/target/deviceId").asText(copy.at("/target/peerId").asText(null));
+        String peerId = copy.path("peerId").asText(null);
+        return devId != null && peerId != null
+                && labMatchesInbound(l, managedKind, devId, peerId, copy.at("/target/id").asText(null), null);
     }
 
     private boolean matchesInboundEvent(String labId, ObjectNode ev) {
@@ -2096,20 +2139,26 @@ public final class LabService {
         String sid = ev.path("sessionId").asText(null);
         if (sid != null && inboundBySession.containsKey(sid)) {
             InboundDialogState dlg = inboundBySession.get(sid);
-            return labMatchesInbound(l, dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
+            return labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
         }
-        String devId = null, peerId = null, chId = null;
-        for (String side : List.of("actor", "recipient")) {
-            JsonNode t = ev.path(side);
-            String kind = t.path("kind").asText();
-            if ("PEER".equals(kind)) peerId = t.path("id").asText(null);
-            else if ("DEVICE".equals(kind)) devId = t.path("id").asText(null);
-            else if ("CHANNEL".equals(kind)) {
-                devId = t.path("deviceId").asText(null);
-                chId = t.path("id").asText(null);
+        JsonNode actor = ev.path("actor");
+        JsonNode recipient = ev.path("recipient");
+        if ("PEER".equals(actor.path("kind").asText())) {
+            String peerId = actor.path("id").asText(null);
+            String rKind = recipient.path("kind").asText();
+            if ("CHANNEL".equals(rKind)) {
+                boolean isDev = recipient.has("deviceId");
+                String mId = isDev ? recipient.path("deviceId").asText(null) : recipient.path("peerId").asText(null);
+                if (mId != null && peerId != null
+                        && labMatchesInbound(l, isDev ? "DEVICE" : "PEER", mId, peerId, recipient.path("id").asText(null), null)) {
+                    return true;
+                }
+            } else if (("DEVICE".equals(rKind) || "PEER".equals(rKind))
+                    && peerId != null && labMatchesInbound(l, rKind, recipient.path("id").asText(null), peerId, null, null)) {
+                return true;
             }
         }
-        return devId != null && peerId != null && labMatchesInbound(l, devId, peerId, chId, null);
+        return false;
     }
 
     private static String inboundDirection(String mediaType) {
@@ -2205,7 +2254,7 @@ public final class LabService {
         Set<String> allSessionIds = new LinkedHashSet<>(l.sessionIds);
         for (InboundDialogState dlg : inboundBySession.values()) {
             if (l.sceneId.equals(dlg.sceneId())
-                    && labMatchesInbound(l, dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId())) {
+                    && labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId())) {
                 allSessionIds.add(dlg.sessionId());
             }
         }

@@ -300,16 +300,26 @@ public final class V2Application implements AutoCloseable {
         });
         if (adapterBundle.registry() != null) {
             adapterBundle.registry().setPeerConfigLookup(peers::peerActiveConfigById);
-            adapterBundle.registry().setGbUpperResolver((deviceId, peerId, credentialRef) ->
-                    peers.resolveGbUpper(devices.findSceneIdForDevice(deviceId), peerId, credentialRef));
+            adapterBundle.registry().setSceneGbUpperResolver(peers::resolveGbUpper);
+            adapterBundle.registry().setGbUpperResolver((deviceId, peerId, credentialRef) -> {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                if (sid == null) sid = peers.findSceneIdForPeer(deviceId);
+                return peers.resolveGbUpper(sid, peerId, credentialRef);
+            });
         }
     }
 
     private void wireCrossServiceHooks() {
-        devices.setAuthorityHooks(change -> labs.revoke(change, ops), labs::guardRegistration);
+        devices.setAuthorityHooks(change -> {
+            labs.revoke(change, ops);
+            adapterBundle.peerGateway().onAuthorityChange(change);
+        }, labs::guardRegistration);
         devices.setLocalChannelObserver(previews::releaseLocal);
         devices.setUpperTransportLookup(peers::sipTransport);
-        peers.setAuthorityObserver(change -> labs.revoke(change, ops));
+        peers.setAuthorityObserver(change -> {
+            labs.revoke(change, ops);
+            adapterBundle.peerGateway().onAuthorityChange(change);
+        });
         devices.setFaultAndSessionHooks(physical::findActivePowerLossFault, labs::activeSessionIdsForDevice);
         devices.setRegistrationObserver((sceneId, labId, opId, devId, peerId, bindingId, action,
                                          observation, msg, phase, elapsedMs, fields, rawRedacted, stageState, issue) -> {
@@ -382,6 +392,32 @@ public final class V2Application implements AutoCloseable {
                 }
             }
         });
+        physical.setLowerAlarmForwarder((sceneId, labId, opId, devId, channelId, alarmId, type, alarm) -> {
+            var forwarded = peers.forwardLowerAlarm(sceneId, devId, channelId, alarm);
+            for (var f : forwarded) {
+                var d = f.evidence();
+                ObjectNode lowerTarget = StrictJson.obj().put("kind", "PEER").put("id", f.lowerPeerId()).put("sceneId", sceneId);
+                ObjectNode upperTarget = StrictJson.obj().put("kind", "PEER").put("id", d.peerId()).put("sceneId", sceneId);
+                String observation = switch (d.state()) {
+                    case "CONFIRMED" -> "CONFIRMED";
+                    case "SENT", "UNCONFIRMED" -> "SENT";
+                    default -> d.sipStatus() == null ? "LOCAL" : "RECEIVED";
+                };
+                List<ObjectNode> fields = new ArrayList<>();
+                fields.add(StrictJson.obj().put("key", "alarmId").put("value", alarmId));
+                if (type != null && !type.isBlank()) fields.add(StrictJson.obj().put("key", "alarmType").put("value", type));
+                fields.add(StrictJson.obj().put("key", "sourceDeviceId").put("value", f.sourceDeviceId()));
+                fields.add(StrictJson.obj().put("key", "sourceChannelId").put("value", f.sourceChannelId()));
+                fields.add(StrictJson.obj().put("key", "channelId").put("value", f.lowerChannelId()));
+                fields.add(StrictJson.obj().put("key", "deliveryState").put("value", d.state()));
+                if (d.sipStatus() != null) fields.add(StrictJson.obj().put("key", "sipStatus").put("value", String.valueOf(d.sipStatus())));
+                String msg = "Cascade Alarm " + (type == null || type.isBlank() ? alarmId : type)
+                        + " -> " + d.state() + (d.sipStatus() != null ? " (SIP " + d.sipStatus() + ")" : "");
+                timeline.append(sceneId, lowerTarget, upperTarget, observation, "SIP", msg,
+                        "NOTIFY", opId, labId, null, d.bindingId().isBlank() ? null : d.bindingId(), null, null,
+                        "alarm-" + alarmId + "-" + f.lowerPeerId(), d.rawRedacted(), d.elapsedMs(), fields);
+            }
+        });
         testCenter.setReportHook(reports::createReportFromTask);
 
         scenes.setHooks(new SceneService.SceneHooks() {
@@ -431,9 +467,17 @@ public final class V2Application implements AutoCloseable {
 
             @Override public void importSceneObjects(String targetSceneId, ObjectNode sceneDocument, String identityMode) {
                 if (sceneDocument == null) return;
+                List<ObjectNode> deferredLowers = new ArrayList<>();
                 if (sceneDocument.path("peers").isArray()) {
                     for (var p : sceneDocument.path("peers")) {
-                        if (p.isObject()) peers.createPeerDirectly(targetSceneId, (ObjectNode) p.deepCopy(), false);
+                        if (p.isObject()) {
+                            ObjectNode copy = (ObjectNode) p.deepCopy();
+                            if ("LOCAL".equals(copy.path("source").asText()) && "GB_LOWER".equals(copy.path("role").asText())) {
+                                deferredLowers.add(copy);
+                            } else {
+                                peers.createPeerDirectly(targetSceneId, copy, false);
+                            }
+                        }
                     }
                 }
                 if (sceneDocument.path("devices").isArray()) {
@@ -451,6 +495,9 @@ public final class V2Application implements AutoCloseable {
                             }
                         }
                     }
+                }
+                for (ObjectNode lower : deferredLowers) {
+                    peers.createPeerDirectly(targetSceneId, lower, false);
                 }
             }
 

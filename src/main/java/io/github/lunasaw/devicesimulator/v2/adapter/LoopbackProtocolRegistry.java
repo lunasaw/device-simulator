@@ -275,6 +275,7 @@ public final class LoopbackProtocolRegistry {
     private final AtomicInteger activeWorkerThreads = new AtomicInteger();
     private volatile Function<String, ObjectNode> peerConfigLookup;
     private volatile GbUpperResolver gbUpperResolver;
+    private volatile SceneGbUpperResolver sceneGbUpperResolver;
 
     /** A single active revision supplies both the destination and its private credential. */
     public record GbUpper(boolean external, String targetRef, String directHost, int directPort,
@@ -302,13 +303,27 @@ public final class LoopbackProtocolRegistry {
         GbUpper resolve(String deviceId, String peerId, String bindingCredentialRef);
     }
 
+    @FunctionalInterface
+    public interface SceneGbUpperResolver {
+        GbUpper resolve(String sceneId, String upperPeerId, String bindingCredentialRef);
+    }
+
     public void setGbUpperResolver(GbUpperResolver resolver) {
         gbUpperResolver = resolver;
+    }
+
+    public void setSceneGbUpperResolver(SceneGbUpperResolver resolver) {
+        sceneGbUpperResolver = resolver;
     }
 
     GbUpper resolveGbUpper(String deviceId, String peerId, String bindingCredentialRef) {
         var resolver = gbUpperResolver;
         return resolver == null ? null : resolver.resolve(deviceId, peerId, bindingCredentialRef);
+    }
+
+    GbUpper resolveGbUpperInScene(String sceneId, String upperPeerId, String bindingCredentialRef) {
+        var resolver = sceneGbUpperResolver;
+        return resolver == null ? null : resolver.resolve(sceneId, upperPeerId, bindingCredentialRef);
     }
 
     public LoopbackProtocolRegistry(DeploymentPolicy policy, Properties deploymentProps, LogRingBuffer logBuffer) {
