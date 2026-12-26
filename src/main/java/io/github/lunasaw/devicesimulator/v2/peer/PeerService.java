@@ -558,6 +558,15 @@ public final class PeerService {
                 }
                 if (!"REGISTERED".equals(b.path("state").asText())) {
                     authorityObserver.accept(AuthorityChange.binding(sceneId, peerId, b.path("peerId").asText()));
+                    if ("REGISTER".equals(action) || "RENEW".equals(action)) {
+                        ObjectNode issue = b.get("issue") instanceof ObjectNode reported ? reported.deepCopy()
+                                : V2Exception.of(200, "UNREACHABLE", "上级未确认下级注册", "REGISTER", true,
+                                "检查上级准入和地址后重试").toIssueNode();
+                        ObjectNode failed = StrictJson.obj().put("state", "FAILED").put("effect", "NONE");
+                        failed.set("target", target.deepCopy());
+                        return OperationEngine.Outcome.of("FAILED", "NONE", List.of(failed), List.of(), issue, null,
+                                Map.of("peerId", peerId));
+                    }
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
