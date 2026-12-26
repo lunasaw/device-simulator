@@ -31,7 +31,7 @@
 | --- | --- | --- |
 | 内置 UDP · [邀请](../wire/01-invite.sip) / [应答](../wire/02-accepted.sip) | 绑定、协商、ACK 后设备向接收地址发 RTP，接收方独立核数据报 | 发送成功而收包缺失不能补计数，回收双方独占租约 |
 | ZLM 0 · [offer](zlm/udp-offer.sdp) / [answer](zlm/udp-answer.sdp) | 接收 15000，UDP 无 setup，无 connect | `duplicate` 与 `offline` 均不能进入邀请成功路径 |
-| ZLM 1 · [offer](zlm/passive-offer.sdp) / [answer](zlm/passive-answer.sdp) | 上级 passive 在 15004 等设备 active 来连，核对实际来源。绝不调用 connect | `no-connect` 等待超时，BYE、close 未命中时再核释放 |
+| ZLM 1 · [offer](zlm/passive-offer.sdp) / [answer](zlm/passive-answer.sdp) | 上级 passive 在 15004 等设备 active 来连，核对实际来源。绝不调用 connect | `no-connect` 等待超时，按 live2-g7 发送 BYE 并关闭。miss-passive 未命中后，核对 ports 中无该元组和端口，保留 live3-g7 |
 | ZLM 2 · [offer](zlm/active-offer.sdp) / [answer](zlm/active-answer.sdp) | 上级 active。重新授权应答有效 c/m 的 `127.0.0.2:25008`，再调用 connect。禁止用 SIP 来源、offer 端口 15008 或历史地址替代 | [同向冲突](zlm/conflict-answer.sdp)、[目标越界](zlm/denied-answer.sdp) 不 connect。`connect-fail` 和 `connect-timeout` 均无收流结论 |
 
 TCP 的 RTP 流按 [RFC 4571](https://www.rfc-editor.org/rfc/rfc4571.html) 两字节网络序长度划帧，半包、合包及零长帧分开处理。与 SIP 的 Content-Length、RTSP 交织帧独立。BYE、协商失败、撤权、超时、断连、停机均只清理本对话。重复停止返回原结果，`retry-close` 只重试未完成的清理，不重复邀请或 BYE。远端未确认与本地已回收分记，`FREE` 表示另有资源核验证据，不能只凭 close 响应推导。

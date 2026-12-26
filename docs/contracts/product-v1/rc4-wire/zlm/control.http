@@ -130,3 +130,15 @@ Content-Type: application/json
 Content-Length: 18
 
 {"code":0,"hit":0}
+### miss-passive
+POST /index/api/closeRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live2-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+
+{"code":0,"hit":0}

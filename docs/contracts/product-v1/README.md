@@ -57,7 +57,7 @@
 
 ### 幂等与并发顺序
 
-1. 先校验本机访问与实例。查键的作用域为持久实例加 `Idempotency-Key`，不按客户端划分。PREVIEW 也传键，但不消耗执行键；若复用已被 `EXECUTE` 占用的键发起 PREVIEW，返回 `409 IDEMPOTENCY_CONFLICT`。输入相等按方法、归一化路径及查询、JSON 内容、If-Match、planId 和执行意图判定，忽略空白和对象键顺序，保留数组顺序。凭据、跟踪头不参与。
+1. 先校验本机访问与实例。查键的作用域为持久实例加 `Idempotency-Key`，不按客户端划分。PREVIEW 也传键，但不消耗执行键；若复用已被 `EXECUTE` 占用的键发起 PREVIEW，返回 `409 IDEMPOTENCY_CONFLICT`。输入相等按方法、归一化路径及查询、JSON 内容、If-Match、planId 和执行意图判定，忽略空白和对象键顺序，保留数组顺序。访问认证头和跟踪头不参与。请求正文中的口令替换与清除参与预览及执行的输入比对，账本不得保存口令原文。
 2. 命中同键同内容时，先返回原 operationId 和当前进度，再由调用者回读。此时不要求旧计划仍未过期。异参 409 IDEMPOTENCY_CONFLICT。并发重复只能一个进入受理。查不到原键且原实例仍在时，可同键同内容重发，禁止换键盲重试。
 3. 新键先检查版本、计划、引用、所有权、能力、目标授权和资源，按稳定对象次序原子登记操作与资源意向后才发 202。首次请求在发 202 前被 4xx 拒绝（`409 IDEMPOTENCY_CONFLICT` 除外）时无业务变更且**不占用**该 `Idempotency-Key`。明确发起另一轮必须换键。计划绑定当前 runId，示例有效 5 分钟，以 expiresAt 为准。多次预览只影响计划缓存。
 4. 运行中操作不可因 TTL 被清除。受理索引和脱敏终态摘要按 `requestRetentionSeconds` 保留，建议终态后至少 24 小时。最小本地去重账本不保存原始请求、凭据、信令或活动连接。进程异常退出将未决登记标为 INTERRUPTED / UNCONFIRMED，不自动重发或复活会话。重连后按原键核对。过期且无法确认时需重新检查对象，严禁将 404 当作执行失败证明。
@@ -100,6 +100,7 @@ CLI 使用本地实例文件，标准输出一份 JSON，诊断仅写标准错�
 python3 build.py
 python3 verify.py --oas
 python3 check_compat.py --self-test
+python3 -B -m unittest test_review_guards
 (cd rc4-wire && python3 -B -m unittest discover -v && sha256sum -c SHA256SUMS)
 python3 check_apifox.py
 sha256sum -c SHA256SUMS

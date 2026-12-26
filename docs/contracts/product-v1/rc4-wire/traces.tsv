@@ -8,7 +8,7 @@ conflict	open-active INVITE conflict-answer ACK BYE close-active FREE
 denied	open-active INVITE denied-answer ACK DENY BYE close-active FREE
 connect-fail	open-active INVITE active-answer ACK ALLOW failed BYE close-active FREE
 connect-timeout	open-active INVITE active-answer ACK ALLOW CONNECT_TIMEOUT BYE close-active FREE
-no-connect	open-passive INVITE passive-answer ACK timeout BYE miss FREE
+no-connect	open-passive INVITE passive-answer ACK timeout BYE miss-passive ports FREE
 retry-close	open-active INVITE active-answer ACK ALLOW connect-active BYE forbidden REMAINING close-active FREE STOP_AGAIN
 tracks-only	open-active INVITE active-answer ACK ALLOW connect-active rtp up tracks down-old BYE close-active FREE
 external-controller	INVITE RESERVE 200 ACK TX UNAVAILABLE BYE FREE

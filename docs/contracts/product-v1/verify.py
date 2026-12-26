@@ -123,7 +123,13 @@ def check_cli(ops, components):
     return len(commands)
 
 
+def check_runtime_resource(resource):
+    require(resource.is_file() and resource.read_bytes() == (ROOT / "openapi.json").read_bytes(),
+            "Missing or changed runtime OpenAPI")
+
+
 def test(official=False):
+    check_runtime_resource(ROOT.parents[2] / "src/main/resources/v2/openapi.json")
     for name, value in artifacts().items():
         require((ROOT / name).read_bytes() == value.encode(), f"Generated file drift {name}")
     spec = json.loads((ROOT / "openapi.json").read_bytes())

@@ -56,7 +56,7 @@ class Traces(unittest.TestCase):
                 self.assertTrue(set(steps).isdisjoint({'ALLOW', 'connect-active', 'failed', 'CONNECT_TIMEOUT'}))
             self.assertTrue(set(steps).isdisjoint({'RTP', 'FRAME', 'PRESENT'}))
         passive = cases['no-connect']
-        self.assertTrue(in_order(passive, 'open-passive', 'ACK', 'timeout', 'BYE', 'miss', 'FREE'))
+        self.assertTrue(in_order(passive, 'open-passive', 'ACK', 'timeout', 'BYE', 'miss-passive', 'ports', 'FREE'))
         self.assertTrue(set(passive).isdisjoint({'connect-active', 'ACCEPT', 'RTP'}))
         retry = cases['retry-close']
         self.assertTrue(in_order(retry, 'BYE', 'forbidden', 'REMAINING', 'close-active', 'FREE', 'STOP_AGAIN'))
@@ -103,3 +103,27 @@ class Traces(unittest.TestCase):
         self.assertTrue(in_order(tcp, 'TCP7', 'REGISTER7', '200@7', 'HEARTBEAT7', 'EOF7', 'FREE7',
                                  'TCP8', 'REGISTER8', '200@8', 'LATE_200@7', 'QUERY8', '200@8'))
         self.assertNotIn('FREE8', tcp)
+
+    def test_all_zlm_actions_keep_their_resource_identity(self):
+        api = exchanges('control.http')
+        evidence = exchanges('evidence.http')
+        for name, steps in vectors().items():
+            if not steps[0].startswith('open-'):
+                continue
+            with self.subTest(name=name):
+                _, owner, bound = api[steps[0]]
+                key = {k: owner[k] for k in ('app', 'vhost', 'stream_id')}
+                for action in steps[1:]:
+                    if action in api:
+                        self.assertEqual({k: api[action][1][k] for k in key}, key)
+                    if action == 'timeout':
+                        hook = evidence[action][1]
+                        self.assertEqual({k: hook[k] for k in key}, key)
+                        self.assertEqual(hook['tcp_mode'], int(owner['tcp_mode']))
+                        self.assertEqual(hook['local_port'], bound['port'])
+                    if action in api and api[action][2].get('hit') == 0:
+                        self.assertTrue(in_order(steps, action, 'ports', 'FREE'))
+                        self.assertEqual(evidence['ports'][2]['code'], 0)
+                        for item in evidence['ports'][2]['data']:
+                            self.assertNotEqual({k: item[k] for k in key}, key)
+                            self.assertNotEqual(item['port'], bound['port'])

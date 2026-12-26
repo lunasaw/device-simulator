@@ -17,8 +17,19 @@ INDEX = ROOT / "review-index.json"
 EXPORTS = ("export-openapi.json", "export-native.json", "export-native-all.json")
 
 
+def same(left, right):
+    # Python equality alone treats boolean flags and numeric values as interchangeable.
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(same(value, right[k]) for k, value in left.items())
+    if isinstance(left, (tuple, list)) and isinstance(right, type(left)):
+        return len(left) == len(right) and all(same(x, y) for x, y in zip(left, right))
+    return left == right
+
+
 def equal(left, right, key):
-    if left != right:
+    if not same(left, right):
         raise ValueError(f"Apifox mismatch: {key}")
 
 

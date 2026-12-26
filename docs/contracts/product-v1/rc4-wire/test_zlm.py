@@ -122,7 +122,8 @@ class Zlm(unittest.TestCase):
     def test_http_success_can_carry_error_or_close_miss(self):
         http = exchanges('control.http')
         for case, original, code in [('duplicate', 'open-active', -300), ('failed', 'connect-active', -1),
-                                     ('forbidden', 'close-active', -100), ('miss', 'close-active', 0)]:
+                                     ('forbidden', 'close-active', -100), ('miss', 'close-active', 0),
+                                     ('miss-passive', 'close-passive', 0)]:
             self.assertEqual(http[case][:2], http[original][:2])
             reply = http[case][2]
             self.assertEqual(reply['code'], code)
