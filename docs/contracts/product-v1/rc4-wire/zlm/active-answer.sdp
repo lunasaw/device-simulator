@@ -1,0 +1,11 @@
+v=0
+o=34020000001310000007 6 0 IN IP4 127.0.0.2
+s=Play
+c=IN IP4 127.0.0.2
+t=0 0
+m=video 25008 TCP/RTP/AVP 96
+a=sendonly
+a=rtpmap:96 PS/90000
+a=setup:passive
+a=connection:new
+y=0100000001

@@ -1,0 +1,56 @@
+### GetCapabilities
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:d="http://www.onvif.org/ver10/device/wsdl">
+  <s:Header>
+    <a:MessageID>urn:uuid:00000000-0000-4000-8000-000000000107</a:MessageID>
+    <a:To>http://127.0.0.1:9090/onvif/device_service</a:To>
+    <a:Action>http://www.onvif.org/ver10/device/wsdl/GetCapabilities</a:Action>
+  </s:Header>
+  <s:Body>
+    <d:GetCapabilities><d:Category>Media</d:Category></d:GetCapabilities>
+  </s:Body>
+</s:Envelope>
+### GetCapabilitiesResponse
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:d="http://www.onvif.org/ver10/device/wsdl"
+    xmlns:tt="http://www.onvif.org/ver10/schema">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000107</a:RelatesTo>
+    <a:Action>http://www.onvif.org/ver10/device/wsdl/GetCapabilitiesResponse</a:Action>
+  </s:Header>
+  <s:Body>
+    <d:GetCapabilitiesResponse>
+      <d:Capabilities>
+        <tt:Media>
+          <tt:XAddr>http://127.0.0.1:9090/onvif/media</tt:XAddr>
+          <tt:StreamingCapabilities><tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP></tt:StreamingCapabilities>
+        </tt:Media>
+      </d:Capabilities>
+    </d:GetCapabilitiesResponse>
+  </s:Body>
+</s:Envelope>
+### outside
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:d="http://www.onvif.org/ver10/device/wsdl"
+    xmlns:tt="http://www.onvif.org/ver10/schema">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000107</a:RelatesTo>
+    <a:Action>http://www.onvif.org/ver10/device/wsdl/GetCapabilitiesResponse</a:Action>
+  </s:Header>
+  <s:Body>
+    <d:GetCapabilitiesResponse>
+      <d:Capabilities>
+        <tt:Media>
+          <tt:XAddr>http://192.0.2.9:9090/onvif/media</tt:XAddr>
+          <tt:StreamingCapabilities><tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP></tt:StreamingCapabilities>
+        </tt:Media>
+      </d:Capabilities>
+    </d:GetCapabilitiesResponse>
+  </s:Body>
+</s:Envelope>

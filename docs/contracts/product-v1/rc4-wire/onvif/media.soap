@@ -1,0 +1,220 @@
+### GetServices
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:d="http://www.onvif.org/ver10/device/wsdl">
+  <s:Header>
+    <a:MessageID>urn:uuid:00000000-0000-4000-8000-000000000101</a:MessageID>
+    <a:To>http://127.0.0.1:9090/onvif/device_service</a:To>
+    <a:Action>http://www.onvif.org/ver10/device/wsdl/GetServices</a:Action>
+  </s:Header>
+  <s:Body>
+    <d:GetServices><d:IncludeCapability>false</d:IncludeCapability></d:GetServices>
+  </s:Body>
+</s:Envelope>
+### GetServicesResponse
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:d="http://www.onvif.org/ver10/device/wsdl"
+    xmlns:tt="http://www.onvif.org/ver10/schema">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000101</a:RelatesTo>
+    <a:Action>http://www.onvif.org/ver10/device/wsdl/GetServicesResponse</a:Action>
+  </s:Header>
+  <s:Body>
+    <d:GetServicesResponse>
+      <d:Service>
+        <d:Namespace>http://www.onvif.org/ver10/device/wsdl</d:Namespace>
+        <d:XAddr>http://127.0.0.1:9090/onvif/device_service</d:XAddr>
+        <d:Version><tt:Major>26</tt:Major><tt:Minor>6</tt:Minor></d:Version>
+      </d:Service>
+      <d:Service>
+        <d:Namespace>http://www.onvif.org/ver10/media/wsdl</d:Namespace>
+        <d:XAddr>http://127.0.0.1:9090/onvif/media</d:XAddr>
+        <d:Version><tt:Major>21</tt:Major><tt:Minor>6</tt:Minor></d:Version>
+      </d:Service>
+      <d:Service>
+        <d:Namespace>http://www.onvif.org/ver20/ptz/wsdl</d:Namespace>
+        <d:XAddr>http://127.0.0.1:9090/onvif/ptz</d:XAddr>
+        <d:Version><tt:Major>26</tt:Major><tt:Minor>6</tt:Minor></d:Version>
+      </d:Service>
+      <d:Service>
+        <d:Namespace>http://www.onvif.org/ver10/events/wsdl</d:Namespace>
+        <d:XAddr>http://127.0.0.1:9090/onvif/events</d:XAddr>
+        <d:Version><tt:Major>24</tt:Major><tt:Minor>12</tt:Minor></d:Version>
+      </d:Service>
+    </d:GetServicesResponse>
+  </s:Body>
+</s:Envelope>
+### GetProfiles
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:m="http://www.onvif.org/ver10/media/wsdl">
+  <s:Header>
+    <a:MessageID>urn:uuid:00000000-0000-4000-8000-000000000102</a:MessageID>
+    <a:To>http://127.0.0.1:9090/onvif/media</a:To>
+    <a:Action>http://www.onvif.org/ver10/media/wsdl/GetProfiles</a:Action>
+  </s:Header>
+  <s:Body>
+    <m:GetProfiles/>
+  </s:Body>
+</s:Envelope>
+### GetProfilesResponse
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:m="http://www.onvif.org/ver10/media/wsdl"
+    xmlns:tt="http://www.onvif.org/ver10/schema">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000102</a:RelatesTo>
+    <a:Action>http://www.onvif.org/ver10/media/wsdl/GetProfilesResponse</a:Action>
+  </s:Header>
+  <s:Body>
+    <m:GetProfilesResponse>
+      <m:Profiles token="D7-C1-sub"><tt:Name>Sub</tt:Name></m:Profiles>
+      <m:Profiles token="D7-C1-main"><tt:Name>Main</tt:Name></m:Profiles>
+    </m:GetProfilesResponse>
+  </s:Body>
+</s:Envelope>
+### GetStreamUri
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:m="http://www.onvif.org/ver10/media/wsdl"
+    xmlns:tt="http://www.onvif.org/ver10/schema">
+  <s:Header>
+    <a:MessageID>urn:uuid:00000000-0000-4000-8000-000000000103</a:MessageID>
+    <a:To>http://127.0.0.1:9090/onvif/media</a:To>
+    <a:Action>http://www.onvif.org/ver10/media/wsdl/GetStreamUri</a:Action>
+  </s:Header>
+  <s:Body>
+    <m:GetStreamUri>
+      <m:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></m:StreamSetup>
+      <m:ProfileToken>D7-C1-main</m:ProfileToken>
+    </m:GetStreamUri>
+  </s:Body>
+</s:Envelope>
+### GetStreamUriResponse
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:m="http://www.onvif.org/ver10/media/wsdl"
+    xmlns:tt="http://www.onvif.org/ver10/schema">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000103</a:RelatesTo>
+    <a:Action>http://www.onvif.org/ver10/media/wsdl/GetStreamUriResponse</a:Action>
+  </s:Header>
+  <s:Body>
+    <m:GetStreamUriResponse>
+      <m:MediaUri>
+        <tt:Uri>rtsp://127.0.0.1:8554/D7/C1/main</tt:Uri>
+        <tt:InvalidAfterConnect>false</tt:InvalidAfterConnect>
+        <tt:InvalidAfterReboot>false</tt:InvalidAfterReboot>
+        <tt:Timeout>PT0S</tt:Timeout>
+      </m:MediaUri>
+    </m:GetStreamUriResponse>
+  </s:Body>
+</s:Envelope>
+### Stop
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:p="http://www.onvif.org/ver20/ptz/wsdl">
+  <s:Header>
+    <a:MessageID>urn:uuid:00000000-0000-4000-8000-000000000104</a:MessageID>
+    <a:To>http://127.0.0.1:9090/onvif/ptz</a:To>
+    <a:Action>http://www.onvif.org/ver20/ptz/wsdl/Stop</a:Action>
+  </s:Header>
+  <s:Body>
+    <p:Stop><p:ProfileToken>D7-C1-main</p:ProfileToken><p:PanTilt>true</p:PanTilt><p:Zoom>true</p:Zoom></p:Stop>
+  </s:Body>
+</s:Envelope>
+### StopResponse
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:p="http://www.onvif.org/ver20/ptz/wsdl">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000104</a:RelatesTo>
+    <a:Action>http://www.onvif.org/ver20/ptz/wsdl/StopResponse</a:Action>
+  </s:Header>
+  <s:Body>
+    <p:StopResponse/>
+  </s:Body>
+</s:Envelope>
+### GetStatus
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:p="http://www.onvif.org/ver20/ptz/wsdl">
+  <s:Header>
+    <a:MessageID>urn:uuid:00000000-0000-4000-8000-000000000105</a:MessageID>
+    <a:To>http://127.0.0.1:9090/onvif/ptz</a:To>
+    <a:Action>http://www.onvif.org/ver20/ptz/wsdl/GetStatus</a:Action>
+  </s:Header>
+  <s:Body>
+    <p:GetStatus><p:ProfileToken>D7-C1-main</p:ProfileToken></p:GetStatus>
+  </s:Body>
+</s:Envelope>
+### GetStatusResponse
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:tt="http://www.onvif.org/ver10/schema"
+    xmlns:p="http://www.onvif.org/ver20/ptz/wsdl">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000105</a:RelatesTo>
+    <a:Action>http://www.onvif.org/ver20/ptz/wsdl/GetStatusResponse</a:Action>
+  </s:Header>
+  <s:Body>
+    <p:GetStatusResponse>
+      <p:PTZStatus>
+        <tt:Position><tt:PanTilt x="0.25" y="0.1"/><tt:Zoom x="0.1"/></tt:Position>
+        <tt:MoveStatus><tt:PanTilt>IDLE</tt:PanTilt><tt:Zoom>IDLE</tt:Zoom></tt:MoveStatus>
+        <tt:UtcTime>2026-12-26T05:00:02Z</tt:UtcTime>
+      </p:PTZStatus>
+    </p:GetStatusResponse>
+  </s:Body>
+</s:Envelope>
+### unknown
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:m="http://www.onvif.org/ver10/media/wsdl"
+    xmlns:tt="http://www.onvif.org/ver10/schema">
+  <s:Header>
+    <a:MessageID>urn:uuid:00000000-0000-4000-8000-000000000106</a:MessageID>
+    <a:To>http://127.0.0.1:9090/onvif/media</a:To>
+    <a:Action>http://www.onvif.org/ver10/media/wsdl/GetStreamUri</a:Action>
+  </s:Header>
+  <s:Body>
+    <m:GetStreamUri>
+      <m:StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></m:StreamSetup>
+      <m:ProfileToken>D8-C1-main</m:ProfileToken>
+    </m:GetStreamUri>
+  </s:Body>
+</s:Envelope>
+### fault
+<s:Envelope
+    xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+    xmlns:a="http://www.w3.org/2005/08/addressing"
+    xmlns:ter="http://www.onvif.org/ver10/error">
+  <s:Header>
+    <a:RelatesTo>urn:uuid:00000000-0000-4000-8000-000000000106</a:RelatesTo>
+    <a:Action>http://www.w3.org/2005/08/addressing/fault</a:Action>
+  </s:Header>
+  <s:Body>
+    <s:Fault>
+      <s:Code>
+        <s:Value>s:Sender</s:Value>
+        <s:Subcode>
+          <s:Value>ter:InvalidArgVal</s:Value>
+          <s:Subcode><s:Value>ter:NoProfile</s:Value></s:Subcode>
+        </s:Subcode>
+      </s:Code>
+      <s:Reason><s:Text xml:lang="en">No such profile</s:Text></s:Reason>
+    </s:Fault>
+  </s:Body>
+</s:Envelope>

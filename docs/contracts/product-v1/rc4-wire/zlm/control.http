@@ -1,0 +1,132 @@
+### open-udp
+POST /index/api/openRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 126
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live1-g7&port=0&tcp_mode=0&local_ip=127.0.0.1&ssrc=100000001
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 23
+
+{"code":0,"port":15000}
+### close-udp
+POST /index/api/closeRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live1-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+
+{"code":0,"hit":1}
+### open-passive
+POST /index/api/openRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 126
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live2-g7&port=0&tcp_mode=1&local_ip=127.0.0.1&ssrc=100000001
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 23
+
+{"code":0,"port":15004}
+### close-passive
+POST /index/api/closeRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live2-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+
+{"code":0,"hit":1}
+### open-active
+POST /index/api/openRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 126
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7&port=0&tcp_mode=2&local_ip=127.0.0.1&ssrc=100000001
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 23
+
+{"code":0,"port":15008}
+### connect-active
+POST /index/api/connectRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 107
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7&dst_url=127.0.0.2&dst_port=25008
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 10
+
+{"code":0}
+### close-active
+POST /index/api/closeRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+
+{"code":0,"hit":1}
+### duplicate
+POST /index/api/openRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 126
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7&port=0&tcp_mode=2&local_ip=127.0.0.1&ssrc=100000001
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 48
+
+{"code":-300,"msg":"This stream already exists"}
+### failed
+POST /index/api/connectRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 107
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7&dst_url=127.0.0.2&dst_port=25008
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 38
+
+{"code":-1,"msg":"Connection refused"}
+### forbidden
+POST /index/api/closeRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 35
+
+{"code":-100,"msg":"Access denied"}
+### miss
+POST /index/api/closeRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+
+{"code":0,"hit":0}
