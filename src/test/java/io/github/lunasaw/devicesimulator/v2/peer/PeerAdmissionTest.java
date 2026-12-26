@@ -146,15 +146,27 @@ class PeerAdmissionTest extends PeerConfigFixture {
     }
 
     @Test
-    void unsupportedTransportsVersionsAndUnimplementedRoutesCannotBecomeActive() {
+    void unsupportedTransportsVersionsAndUnimplementedRoutesCannotBecomeActive() throws Exception {
         open();
         denied(upper().put("version", "2011"), 422, "UNSUPPORTED");
-        denied(upper().set("network", network("127.0.0.1", 10018).put("transport", "TCP")), 422, "UNSUPPORTED");
-        denied(upper().put("source", "EXTERNAL").put("transport", "TCP")
-                .set("address", obj().put("ip", "127.0.0.1").put("port", 5060)), 422, "UNSUPPORTED");
         denied(upper().put("source", "EXTERNAL").set("address", obj().put("ip", "0.0.0.0").put("port", 5060)),
                 403, "TARGET_DENIED");
         denied(upper().put("source", "EXTERNAL").put("role", "GB_DEVICE").put("upperPeerId", "P1"),
                 422, "MISSING_REFERENCE");
+
+        // Phase 3B: local and external SIP TCP peers are accepted, while mismatched GB_LOWER <-> GB_UPPER transport is rejected
+        String tcpUpper = create(upper().put("password", SECRET)
+                .set("network", network("127.0.0.1", 10018).put("transport", "TCP")));
+        String extTcpUpper = create(upper().put("source", "EXTERNAL").put("transport", "TCP")
+                .set("address", obj().put("ip", "127.0.0.1").put("port", 5060)));
+        assertThat(peer(extTcpUpper).at("/active/transport").asText()).isEqualTo("TCP");
+
+        ObjectNode mismatchedLower = obj().put("name", "mismatched-lower").put("source", "LOCAL").put("role", "GB_LOWER");
+        mismatchedLower.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1").put("transport", "UDP");
+        mismatchedLower.putArray("uppers").addObject().put("peerId", tcpUpper).put("transport", "UDP");
+        denied(mismatchedLower, 422, "UNSUPPORTED");
+
+        power(tcpUpper, "START");
+        assertThat(peer(tcpUpper).at("/status/transport").asText()).isEqualTo("TCP");
     }
 }

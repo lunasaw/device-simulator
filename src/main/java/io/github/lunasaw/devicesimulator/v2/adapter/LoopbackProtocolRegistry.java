@@ -95,15 +95,22 @@ public final class LoopbackProtocolRegistry {
             int sipPort,
             String serverId,
             @com.fasterxml.jackson.annotation.JsonIgnore String password,
-            long generation
+            long generation,
+            String transport
     ) {
         public PeerEndpoint {
             advertisedIp = (advertisedIp == null || advertisedIp.isBlank()) ? bindIp : advertisedIp;
+            transport = (transport == null || transport.isBlank()) ? "UDP" : transport;
+        }
+
+        public PeerEndpoint(String peerId, String role, String bindIp, String advertisedIp,
+                            int sipPort, String serverId, String password, long generation) {
+            this(peerId, role, bindIp, advertisedIp, sipPort, serverId, password, generation, "UDP");
         }
 
         public PeerEndpoint(String peerId, String role, String bindIp, int sipPort,
                             String serverId, String password, long generation) {
-            this(peerId, role, bindIp, bindIp, sipPort, serverId, password, generation);
+            this(peerId, role, bindIp, bindIp, sipPort, serverId, password, generation, "UDP");
         }
 
         @Override public String toString() {
@@ -253,7 +260,11 @@ public final class LoopbackProtocolRegistry {
     private final String runId;
     private volatile DeviceProtocolGateway.DeviceStateBridge stateBridge;
 
+    private record TcpSourceKey(String ownerId, String upperPeerId, long generation) {}
+
     private final Map<String, GbDeviceEndpoint> gbDevices = new ConcurrentHashMap<>();
+    private final Map<TcpSourceKey, InetSocketAddress> gbDeviceTcpSources = new ConcurrentHashMap<>();
+    private final Map<TcpSourceKey, InetSocketAddress> gbLowerTcpSources = new ConcurrentHashMap<>();
     private final Map<String, OnvifDeviceEndpoint> onvifDevices = new ConcurrentHashMap<>();
     private volatile Map<String, ? extends OnvifClientRuntime> onvifClients;
     private final Map<String, PeerEndpoint> peers = new ConcurrentHashMap<>();
@@ -268,9 +279,19 @@ public final class LoopbackProtocolRegistry {
     /** A single active revision supplies both the destination and its private credential. */
     public record GbUpper(boolean external, String targetRef, String directHost, int directPort,
                           String gbId, String realm,
-                          @com.fasterxml.jackson.annotation.JsonIgnore String secret) {
+                          @com.fasterxml.jackson.annotation.JsonIgnore String secret,
+                          String transport) {
+        public GbUpper {
+            transport = (transport == null || transport.isBlank()) ? "UDP" : transport;
+        }
+
+        public GbUpper(boolean external, String targetRef, String directHost, int directPort,
+                       String gbId, String realm, String secret) {
+            this(external, targetRef, directHost, directPort, gbId, realm, secret, "UDP");
+        }
+
         public GbUpper(boolean external, String targetRef, String gbId, String secret) {
-            this(external, targetRef, null, 0, gbId, null, secret);
+            this(external, targetRef, null, 0, gbId, null, secret, "UDP");
         }
 
         @Override public String toString() { return "GbUpper[credentials redacted]"; }
@@ -339,6 +360,60 @@ public final class LoopbackProtocolRegistry {
     public void unregisterGbDevice(String deviceId) { gbDevices.remove(deviceId); }
     void unregisterGbDevice(GbDeviceEndpoint expected) { gbDevices.remove(expected.deviceId(), expected); }
     public GbDeviceEndpoint gbDevice(String deviceId) { return gbDevices.get(deviceId); }
+
+    void registerGbDeviceTcpSource(String deviceId, String upperPeerId, long generation, InetSocketAddress localAddr) {
+        if (deviceId != null && upperPeerId != null && localAddr != null) {
+            gbDeviceTcpSources.put(new TcpSourceKey(deviceId, upperPeerId, generation), localAddr);
+        }
+    }
+
+    void unregisterGbDeviceTcpSource(String deviceId, String upperPeerId, long generation) {
+        if (deviceId != null && upperPeerId != null) {
+            gbDeviceTcpSources.remove(new TcpSourceKey(deviceId, upperPeerId, generation));
+        }
+    }
+
+    void unregisterGbDeviceTcpSource(String deviceId, String upperPeerId, long generation, InetSocketAddress expected) {
+        if (deviceId != null && upperPeerId != null && expected != null) {
+            gbDeviceTcpSources.remove(new TcpSourceKey(deviceId, upperPeerId, generation), expected);
+        }
+    }
+
+    void unregisterAllGbDeviceTcpSources(String deviceId, long generation) {
+        gbDeviceTcpSources.keySet().removeIf(k -> k.ownerId().equals(deviceId) && k.generation() == generation);
+    }
+
+    InetSocketAddress gbDeviceTcpSource(String deviceId, String upperPeerId, long generation) {
+        return (deviceId == null || upperPeerId == null) ? null
+                : gbDeviceTcpSources.get(new TcpSourceKey(deviceId, upperPeerId, generation));
+    }
+
+    boolean matchesGbDeviceTcpSource(String deviceId, String upperPeerId, long generation, String host, int port) {
+        InetSocketAddress src = gbDeviceTcpSource(deviceId, upperPeerId, generation);
+        return src != null && src.getAddress() != null && src.getPort() == port
+                && src.getAddress().getHostAddress().equals(host);
+    }
+
+    void registerGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation, InetSocketAddress localAddr) {
+        if (lowerPeerId != null && upperPeerId != null && localAddr != null) {
+            gbLowerTcpSources.put(new TcpSourceKey(lowerPeerId, upperPeerId, generation), localAddr);
+        }
+    }
+
+    void unregisterAllGbLowerTcpSources(String lowerPeerId, long generation) {
+        gbLowerTcpSources.keySet().removeIf(k -> k.ownerId().equals(lowerPeerId) && k.generation() == generation);
+    }
+
+    InetSocketAddress gbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation) {
+        return (lowerPeerId == null || upperPeerId == null) ? null
+                : gbLowerTcpSources.get(new TcpSourceKey(lowerPeerId, upperPeerId, generation));
+    }
+
+    boolean matchesGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation, String host, int port) {
+        InetSocketAddress src = gbLowerTcpSource(lowerPeerId, upperPeerId, generation);
+        return src != null && src.getAddress() != null && src.getPort() == port
+                && src.getAddress().getHostAddress().equals(host);
+    }
 
     public GbDeviceEndpoint findGbDeviceByGbId(String gbId) {
         return findGbDeviceByGbId(gbId, null);
@@ -514,6 +589,8 @@ public final class LoopbackProtocolRegistry {
 
     public void clearAll() {
         gbDevices.clear();
+        gbDeviceTcpSources.clear();
+        gbLowerTcpSources.clear();
         onvifDevices.clear();
         peers.clear();
         upperControllers.clear();

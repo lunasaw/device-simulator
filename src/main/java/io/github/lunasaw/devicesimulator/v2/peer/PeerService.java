@@ -220,6 +220,16 @@ public final class PeerService {
         }
     }
 
+    /** Lock-free read of a GB_UPPER peer's configured SIP transport for DeviceService validation. */
+    public String sipTransport(String sceneId, String peerId) {
+        Map<String, PeerRecord> sceneMap = byScene.get(sceneId);
+        PeerRecord rec = sceneMap == null ? null : sceneMap.get(peerId);
+        if (rec == null || !"GB_UPPER".equals(rec.active.path("role").asText())) return null;
+        return "LOCAL".equals(rec.active.path("source").asText())
+                ? rec.active.at("/network/transport").asText("UDP")
+                : rec.active.path("transport").asText("UDP");
+    }
+
     /** Called from the device adapter. Only read immutable upper config fields from this revision. */
     public LoopbackProtocolRegistry.GbUpper resolveGbUpper(String sceneId, String peerId, String bindingRef) {
         PeerRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(peerId);
@@ -228,8 +238,9 @@ public final class PeerService {
             throw V2Exception.unprocessable("ROLE_MISMATCH", "注册目标不是国标上级", "选择同场景国标上级");
         }
         if ("LOCAL".equals(rec.active.path("source").asText())) {
+            String transport = rec.active.at("/network/transport").asText("UDP");
             return new LoopbackProtocolRegistry.GbUpper(false, null, null, 0,
-                    rec.active.path("gbId").asText(null), rec.active.path("realm").asText(null), null);
+                    rec.active.path("gbId").asText(null), rec.active.path("realm").asText(null), null, transport);
         }
         String targetRef = rec.active.path("targetRef").asText(null);
         String directHost = null;
@@ -248,7 +259,8 @@ public final class PeerService {
         String gbId = rec.active.path("gbId").asText(null);
         String realm = rec.active.path("realm").asText(null);
         if (realm == null && gbId != null && gbId.matches("[0-9]{20}")) realm = gbId.substring(0, 10);
-        return new LoopbackProtocolRegistry.GbUpper(true, targetRef, directHost, directPort, gbId, realm, secret);
+        String transport = rec.active.path("transport").asText("UDP");
+        return new LoopbackProtocolRegistry.GbUpper(true, targetRef, directHost, directPort, gbId, realm, secret, transport);
     }
 
     public synchronized boolean hasPeer(String sceneId, String peerId) {
@@ -1157,10 +1169,11 @@ public final class PeerService {
         if (!isSipPeerRole(effective.path("role").asText())) return () -> {};
         ObjectNode net = (ObjectNode) effective.path("network");
         String ip = net.path("bindIp").asText();
+        String transport = net.path("transport").asText("UDP");
         Integer requested = net.has("sipPort") ? net.path("sipPort").asInt() : null;
         var allocation = new ResourceRegistry.AutoPort(range.first(), range.last(), rec.lastAutoSipPort);
         var owner = peerTarget(rec.sceneId, rec.peerId);
-        return () -> net.put("sipPort", ports.reserve(ip, requested, "UDP", "SIP_PEER", false, null, owner, allocation));
+        return () -> net.put("sipPort", ports.reserve(ip, requested, transport, "SIP_PEER", false, null, owner, allocation));
     }
 
     /**
@@ -1207,6 +1220,7 @@ public final class PeerService {
                         ResourceRegistry.Change automatic) {
         String role = effective.path("role").asText();
         ObjectNode network = isSipPeerRole(role) ? (ObjectNode) effective.path("network") : null;
+        String transport = network == null ? "UDP" : network.path("transport").asText("UDP");
         while (true) {
             rec.generation = lastGenerations.merge(rec.peerId, 1L, Long::sum);
             try {
@@ -1215,7 +1229,7 @@ public final class PeerService {
                     int port = network.path("sipPort").asInt();
                     Integer reported = gateway.boundSipPort(rec.peerId);
                     if (reported != null && reported != port) throw new IllegalStateException("监听端口与预留不符");
-                    if (reported != null) ports.markState(network.path("bindIp").asText(), port, "UDP", "LISTENING");
+                    if (reported != null) ports.markState(network.path("bindIp").asText(), port, transport, "LISTENING");
                 }
                 break;
             } catch (RuntimeException failure) {
@@ -1225,11 +1239,11 @@ public final class PeerService {
                 String ip = network.path("bindIp").asText();
                 int port = network.path("sipPort").asInt();
                 if (automatic == null) {
-                    throw V2Exception.resourceConflict("测试端监听端口冲突 " + ip + ":" + port + "/UDP (SIP_PEER)",
+                    throw V2Exception.resourceConflict("测试端监听端口冲突 " + ip + ":" + port + "/" + transport + " (SIP_PEER)",
                             "/network/sipPort", peerTarget(rec.sceneId, rec.peerId));
                 }
                 stopGateway(rec);
-                network.put("sipPort", automatic.retryAutomatic(ip, port, "UDP"));
+                network.put("sipPort", automatic.retryAutomatic(ip, port, transport));
             }
         }
         rec.running = effective.deepCopy();

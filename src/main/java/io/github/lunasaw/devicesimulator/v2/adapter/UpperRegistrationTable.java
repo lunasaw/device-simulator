@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * One local GB upper, one generation. A route is a capability for a specific lease, never just a GB code.
@@ -40,7 +41,10 @@ import java.util.function.Consumer;
  * dispatched outside this lock, so a caller waiting for a SIP reply cannot block that reply.
  */
 final class UpperRegistrationTable {
-    record RegisteredClient(String deviceGbId, InetSocketAddress source, String leaseId) {
+    record RegisteredClient(String deviceGbId, InetSocketAddress source, String leaseId, String connectionId) {
+        RegisteredClient(String deviceGbId, InetSocketAddress source, String leaseId) {
+            this(deviceGbId, source, leaseId, null);
+        }
         String host() { return source.getAddress().getHostAddress(); }
         int port() { return source.getPort(); }
     }
@@ -50,7 +54,7 @@ final class UpperRegistrationTable {
         void send(Response response, InetSocketAddress source) throws IOException;
     }
 
-    private record Transaction(TxKey key, InetSocketAddress source) {}
+    private record Transaction(TxKey key, InetSocketAddress source, String connectionId) {}
     private record CachedReply(String fingerprint, Response response, long deadline) {}
     private record Challenge(Transaction issuedFor, String device, String requestUri, String leaseId, long deadline) {}
     private record Alarm(String leaseId, String sn, String channel) {}
@@ -65,6 +69,7 @@ final class UpperRegistrationTable {
     private final Launch launch;
     private final Clock clock;
     private final DeploymentPolicy policy;
+    private final String transport;
     private final String realm;
     private final String responsePolicy;
     private final boolean digest;
@@ -72,6 +77,7 @@ final class UpperRegistrationTable {
     private final boolean allowRemoteOpen;
     private final Consumer<UpperEvent> observations;
     private final Consumer<RegisteredClient> retired;
+    private final Predicate<String> connectionAlive;
     private final Map<String, Lease> byDevice = new LinkedHashMap<>();
     private final Map<Transaction, CachedReply> replies = new LinkedHashMap<>();
     private final Map<String, Challenge> challenges = new LinkedHashMap<>();
@@ -82,6 +88,12 @@ final class UpperRegistrationTable {
     UpperRegistrationTable(String peerId, String serverId, long generation, ObjectNode config, Launch launch,
                            LoopbackProtocolRegistry registry, Clock clock, Consumer<UpperEvent> observations,
                            Consumer<RegisteredClient> retired) {
+        this(peerId, serverId, generation, config, launch, registry, clock, observations, retired, id -> true);
+    }
+
+    UpperRegistrationTable(String peerId, String serverId, long generation, ObjectNode config, Launch launch,
+                           LoopbackProtocolRegistry registry, Clock clock, Consumer<UpperEvent> observations,
+                           Consumer<RegisteredClient> retired, Predicate<String> connectionAlive) {
         this.peerId = peerId;
         this.serverId = serverId;
         this.generation = generation;
@@ -89,13 +101,15 @@ final class UpperRegistrationTable {
         this.clock = clock;
         this.observations = observations;
         this.retired = retired;
+        this.connectionAlive = connectionAlive == null ? id -> true : connectionAlive;
         policy = registry.policy();
         if (generation < 1 || launch == null || launch.sceneId() == null || launch.sceneId().isBlank()
                 || launch.runId() == null || launch.runId().isBlank()) {
             throw V2Exception.invalidInput("缺少上级运行身份或代次", "/");
         }
-        if (!"UDP".equals(config.path("network").path("transport").asText("UDP"))) {
-            throw V2Exception.unprocessable("UNSUPPORTED", "当前上级仅支持 SIP UDP", "请选择 UDP");
+        this.transport = config.path("network").path("transport").asText("UDP");
+        if (!"UDP".equals(transport) && !"TCP".equals(transport)) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "不支持的上级 SIP 传输: " + transport, "请选择 UDP 或 TCP");
         }
         realm = config.path("realm").asText(serverId.substring(0, 10));
         if (realm.isBlank() || realm.length() > 64 || realm.chars().anyMatch(c -> Character.isISOControl(c) || c == '"' || c == '\\')) {
@@ -146,12 +160,27 @@ final class UpperRegistrationTable {
         long catalogQuerySeq;
 
         Lease(String device, String bindingId, Transaction tx) {
-            this.route = new RegisteredClient(device, tx.source(), "lease-" + UUID.randomUUID());
+            this.route = new RegisteredClient(device, tx.source(), "lease-" + UUID.randomUUID(), tx.connectionId());
             this.bindingId = bindingId;
             this.callId = tx.key().callId();
         }
 
         boolean active() { return "REGISTERED".equals(state); }
+    }
+
+    String transport() { return transport; }
+
+    synchronized void onConnectionClosed(String connectionId) {
+        if (closed || connectionId == null || !"TCP".equals(transport)) return;
+        long now = clock.millis();
+        for (Lease row : byDevice.values()) {
+            if (row.active() && connectionId.equals(row.route.connectionId())) {
+                terminate(row, "EXPIRED");
+                observe(row.route.deviceGbId(), row, "EXPIRED", 0, now, row.route.leaseId());
+            }
+        }
+        challenges.values().removeIf(c -> connectionId.equals(c.issuedFor().connectionId()));
+        replies.keySet().removeIf(tx -> connectionId.equals(tx.connectionId()));
     }
 
     synchronized RegisteredClient route(String device) {
@@ -251,7 +280,7 @@ final class UpperRegistrationTable {
         int channelsCount = row.active() && row.catalogComplete != null ? row.catalogChannels.size() : 0;
         ObjectNode result = StrictJson.obj().put("origin", "DYNAMIC_EXTERNAL").put("runId", launch.runId())
                 .put("upperGeneration", generation).put("upperPeerId", peerId).put("leaseId", client.leaseId())
-                .put("deviceGbId", client.deviceGbId()).put("transport", "UDP").put("authenticated", digest)
+                .put("deviceGbId", client.deviceGbId()).put("transport", transport).put("authenticated", digest)
                 .put("expiresAt", expiry).put("lastInteractionAt", utc(row.lastInteraction))
                 .put("channelCount", channelsCount).put("alarmCount", row.alarms);
         result.putObject("remoteAddress").put("ip", client.host()).put("port", client.port());
@@ -262,7 +291,7 @@ final class UpperRegistrationTable {
         ObjectNode state = result.putObject("state").put("bindingId", row.bindingId).put("peerId", peerId)
                 .put("generation", generation).put("upperGeneration", generation).put("gbId", client.deviceGbId())
                 .put("state", row.state).put("heartbeat", heartbeat).put("leaseId", client.leaseId())
-                .put("transport", "UDP").put("expiresAt", expiry).put("lastAckAt", utc(row.lastInteraction));
+                .put("transport", transport).put("expiresAt", expiry).put("lastAckAt", utc(row.lastInteraction));
         state.putArray("sharedChannels");
         if (row.lastHeartbeat > 0) {
             result.put("lastHeartbeatAt", utc(row.lastHeartbeat));
@@ -293,9 +322,12 @@ final class UpperRegistrationTable {
     }
 
     private void expire(Lease row, long now) {
-        if (row.active() && row.expiresAt <= now) {
+        if (!row.active()) return;
+        boolean deadTcp = "TCP".equals(transport) && row.route.connectionId() != null
+                && !connectionAlive.test(row.route.connectionId());
+        if (row.expiresAt <= now || deadTcp) {
             terminate(row, "EXPIRED");
-            observe(row.route.deviceGbId(), row, "EXPIRED", 0, row.expiresAt, row.route.leaseId());
+            observe(row.route.deviceGbId(), row, "EXPIRED", 0, deadTcp ? now : row.expiresAt, row.route.leaseId());
         }
     }
 
@@ -331,12 +363,17 @@ final class UpperRegistrationTable {
         entries.put(key, value);
     }
 
-    /** Only an exact UDP retransmission from the original socket can reuse a response. */
+    /** Only an exact retransmission from the original socket/connection can reuse a response. */
     synchronized void handle(Request request, InetSocketAddress source, String fingerprint, Reply sender,
                              BiPredicate<RegisteredClient, ParsedXml> business) throws Exception {
+        handle(request, source, null, fingerprint, sender, business);
+    }
+
+    synchronized void handle(Request request, InetSocketAddress source, String connectionId, String fingerprint,
+                             Reply sender, BiPredicate<RegisteredClient, ParsedXml> business) throws Exception {
         if (closed || Request.ACK.equals(request.getMethod())) return;
         long now = clock.millis();
-        Transaction tx = new Transaction(TxKey.of(request), source);
+        Transaction tx = new Transaction(TxKey.of(request), source, connectionId);
         Inbound in = new Inbound(request, tx, fingerprint, sender, now);
         CachedReply cached = replies.get(tx);
         if (cached != null && cached.deadline() > now) {
@@ -375,7 +412,8 @@ final class UpperRegistrationTable {
             device = LoopbackSipSupport.fromUser(request);
             // Correlate the challenge and authenticated retry without projecting raw Call-ID or authorization.
             correlation = "sip-" + StrictJson.sha256Hex(String.join("|", launch.runId(), launch.sceneId(), peerId,
-                    Long.toString(generation), device, tx.source().toString(), tx.key().callId()));
+                    Long.toString(generation), transport, device, tx.source().toString(),
+                    tx.connectionId() == null ? "" : tx.connectionId(), tx.key().callId()));
             previous = byDevice.get(device);
             if (previous != null) expire(previous, now);
         }
@@ -385,18 +423,23 @@ final class UpperRegistrationTable {
             return allowed(tx.source(), device) && serverId.equals(LoopbackSipSupport.requestUser(request))
                     && tx.key().method().equals(request.getMethod()) && !tx.key().callId().isBlank()
                     && tx.key().branch() != null && !tx.key().branch().isBlank()
-                    && via != null && "UDP".equalsIgnoreCase(via.getTransport()) && !"0.0.0.0".equals(via.getHost())
-                    && request.getRequestURI() instanceof SipURI uri && udpAddress(uri);
+                    && via != null && transport.equalsIgnoreCase(via.getTransport()) && !"0.0.0.0".equals(via.getHost())
+                    && (!"TCP".equals(transport) || tx.connectionId() != null)
+                    && request.getRequestURI() instanceof SipURI uri && transportAddress(uri);
         }
 
-        private boolean udpAddress(SipURI uri) {
-            return !uri.isSecure() && uri.getUserPassword() == null && !"0.0.0.0".equals(uri.getHost())
-                    && (uri.getTransportParam() == null || "udp".equalsIgnoreCase(uri.getTransportParam()));
+        private boolean transportAddress(SipURI uri) {
+            if (uri.isSecure() || uri.getUserPassword() != null || "0.0.0.0".equals(uri.getHost())) return false;
+            String param = uri.getTransportParam();
+            if ("TCP".equals(transport)) {
+                return "tcp".equalsIgnoreCase(param);
+            }
+            return param == null || "udp".equalsIgnoreCase(param);
         }
 
         private boolean validContact(ContactHeader contact) {
             return contact != null && !contact.isWildCard() && contact.getAddress().getURI() instanceof SipURI uri
-                    && device.equals(uri.getUser()) && udpAddress(uri);
+                    && device.equals(uri.getUser()) && transportAddress(uri);
         }
 
         private void register() throws Exception {
@@ -407,7 +450,8 @@ final class UpperRegistrationTable {
             String method = expires == 0 ? "UNREGISTER" : "REGISTER";
             boolean active = previous != null && previous.active();
             boolean sameRegistration = previous != null && tx.key().callId().equals(previous.callId)
-                    && tx.source().equals(previous.route.source());
+                    && tx.source().equals(previous.route.source())
+                    && Objects.equals(tx.connectionId(), previous.route.connectionId());
             if (!addressed() || !device.equals(LoopbackSipSupport.toUser(request)) || !validContact(contact)
                     || expires < 0 || (active && !sameRegistration)
                     || (sameRegistration && tx.key().cseq() <= previous.sequence) || (expires == 0 && !active)
@@ -456,7 +500,9 @@ final class UpperRegistrationTable {
         private boolean authenticated(AuthorizationHeader auth, String leaseId) {
             Challenge challenge = challenges.get(auth.getNonce());
             if (challenge == null || challenge.deadline() <= now || !challenge.device().equals(device)
-                    || !challenge.issuedFor().source().equals(tx.source()) || !Objects.equals(challenge.leaseId(), leaseId)
+                    || !challenge.issuedFor().source().equals(tx.source())
+                    || !Objects.equals(challenge.issuedFor().connectionId(), tx.connectionId())
+                    || !Objects.equals(challenge.leaseId(), leaseId)
                     || !challenge.requestUri().equals(request.getRequestURI().toString())) return false;
             TxKey initial = challenge.issuedFor().key();
             if (!initial.callId().equals(tx.key().callId()) || initial.cseq() >= tx.key().cseq()
@@ -495,7 +541,8 @@ final class UpperRegistrationTable {
                 default -> null;
             } : null;
             if (!addressed() || !serverId.equals(LoopbackSipSupport.toUser(request)) || previous == null
-                    || !previous.active() || !previous.route.source().equals(tx.source())) {
+                    || !previous.active() || !previous.route.source().equals(tx.source())
+                    || !Objects.equals(previous.route.connectionId(), tx.connectionId())) {
                 reject(method, Response.FORBIDDEN);
                 return;
             }

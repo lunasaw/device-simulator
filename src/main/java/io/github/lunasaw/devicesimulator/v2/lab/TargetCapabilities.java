@@ -84,8 +84,8 @@ final class TargetCapabilities {
         }
         if (q.containsKey("sipTransport")) {
             if (!pair.gb()) throw unsupported("ONVIF 不使用 SIP 传输");
-            requireSipUdp(pair);
-            if (!"UDP".equals(q.get("sipTransport"))) throw unsupported("所选传输与当前 SIP 端点不匹配");
+            String effectiveSip = resolveSipTransport(pair);
+            if (!effectiveSip.equals(q.get("sipTransport"))) throw unsupported("所选传输与当前 SIP 端点不匹配");
         }
         if (q.containsKey("profile") || q.containsKey("profileToken")) {
             if (pair.gb()) throw mismatch("国标不使用 ONVIF Profile");
@@ -100,7 +100,7 @@ final class TargetCapabilities {
         }
         if ("registration".equals(action)) {
             if (!pair.gb() || !pair.managed().device()) throw mismatch("仅本地国标设备可对上级执行注册");
-            requireSipUdp(pair);
+            resolveSipTransport(pair);
             pair.managed().requireReady(true);
             for (JsonNode b : pair.managed().status().path("bindings")) {
                 if (pair.controller().id().equals(b.path("peerId").asText())) return;
@@ -153,8 +153,13 @@ final class TargetCapabilities {
         checkFilter(q, "source", "LOCAL");
         checkFilter(q, "leaseId", null);
         checkFilter(q, "networkMode", quick.subject().active().at("/network/mode").asText(null));
-        if (q.containsKey("sipTransport") && !("GB28181".equals(protocol) && "UDP".equals(q.get("sipTransport")))) {
-            throw unsupported("当前只支持国标 SIP UDP");
+        if (q.containsKey("sipTransport")) {
+            String requestedTr = q.get("sipTransport");
+            String subjectTr = quick.subject().active().at("/network/transport").asText("UDP");
+            if (!"GB28181".equals(protocol) || !Set.of("UDP", "TCP").contains(requestedTr)
+                    || !subjectTr.equals(requestedTr)) {
+                throw unsupported("所选传输与当前 SIP 端点不匹配");
+            }
         }
         if (q.containsKey("profile")) {
             if (!"ONVIF".equals(protocol)) throw mismatch("国标不使用 ONVIF Profile");

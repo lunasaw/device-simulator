@@ -151,10 +151,29 @@ final class PeerConfiguration {
             if (upper) {
                 allowed = policy.registrationIds(effective, loopback);
             } else {
+                String lowerTransport = net.path("transport").asText("UDP");
+                boolean lowerExplicitTransport = cfg.path("network").has("transport");
                 var seen = new java.util.HashSet<String>();
                 for (JsonNode up : cfg.path("uppers")) {
                     if (!seen.add(up.path("peerId").asText())) throw V2Exception.invalidInput("上级绑定不可重复", "/uppers");
                     checkSupport(up);
+                    if (lowerExplicitTransport && up.has("transport")
+                            && !lowerTransport.equals(up.path("transport").asText())) {
+                        throw V2Exception.unprocessable("UNSUPPORTED",
+                                "下级网络传输与上级绑定传输不一致，不会静默降级", "请保持传输一致");
+                    }
+                    String bindTr = up.has("transport") ? up.path("transport").asText() : lowerTransport;
+                    ObjectNode targetUpper = peerInScene == null ? null : peerInScene.apply(up.path("peerId").asText());
+                    if (targetUpper != null && "GB_UPPER".equals(targetUpper.path("role").asText())) {
+                        String upperTr = "LOCAL".equals(targetUpper.path("source").asText())
+                                ? targetUpper.at("/network/transport").asText("UDP")
+                                : targetUpper.path("transport").asText("UDP");
+                        if (!bindTr.equals(upperTr)) {
+                            throw V2Exception.unprocessable("UNSUPPORTED",
+                                    "下级绑定传输 (" + bindTr + ") 与目标上级传输 (" + upperTr + ") 不匹配，不会静默降级",
+                                    "请将下级与目标上级的 SIP 传输配置为一致");
+                        }
+                    }
                     if (up.has("credentialRef")) policy.requireCredential(up.path("credentialRef").asText(), "GB28181", "LOCAL");
                 }
             }
@@ -283,8 +302,10 @@ final class PeerConfiguration {
         if ("2011".equals(cfg.path("version").asText())) {
             throw V2Exception.unprocessable("UNSUPPORTED", "当前未验证国标 2011", "请选择 2016 或 2022");
         }
-        if ("TCP".equals(cfg.path("transport").asText()) || "TCP".equals(cfg.at("/network/transport").asText())) {
-            throw V2Exception.unprocessable("UNSUPPORTED", "当前尚未支持 SIP TCP", "请选择 UDP");
+        String tr = cfg.path("transport").asText("UDP");
+        String netTr = cfg.at("/network/transport").asText("UDP");
+        if (!Set.of("UDP", "TCP").contains(tr) || !Set.of("UDP", "TCP").contains(netTr)) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "不支持的 SIP 传输协议", "请选择 UDP 或 TCP");
         }
     }
 }

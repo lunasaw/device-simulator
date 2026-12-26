@@ -15,6 +15,7 @@ import javax.sip.address.SipURI;
 import javax.sip.header.AuthorizationHeader;
 import javax.sip.header.CSeqHeader;
 import javax.sip.header.CallIdHeader;
+import javax.sip.header.ContactHeader;
 import javax.sip.header.FromHeader;
 import javax.sip.header.Header;
 import javax.sip.header.ProxyAuthenticateHeader;
@@ -96,9 +97,37 @@ final class LoopbackSipSupport {
         return new StringMsgParser().parseSIPMessage(slice, true, true, null);
     }
 
+    static String normalizeTransport(String transport) {
+        return "TCP".equalsIgnoreCase(transport) ? "TCP" : "UDP";
+    }
+
+    static ContactHeader createContactHeader(String user, String hostPort, String transport) throws Exception {
+        ContactHeader contact = SipRequestUtils.createContactHeader(user, hostPort);
+        if ("TCP".equalsIgnoreCase(transport) && contact.getAddress().getURI() instanceof SipURI uri) {
+            uri.setTransportParam("tcp");
+        }
+        return contact;
+    }
+
+    static void applyTransport(Request req, String transport) throws Exception {
+        String normalized = normalizeTransport(transport);
+        ViaHeader via = (ViaHeader) req.getHeader(ViaHeader.NAME);
+        if (via != null) via.setTransport(normalized);
+        if ("TCP".equals(normalized)) {
+            if (req.getRequestURI() instanceof SipURI ruri) ruri.setTransportParam("tcp");
+            ContactHeader contact = (ContactHeader) req.getHeader(ContactHeader.NAME);
+            if (contact != null && contact.getAddress().getURI() instanceof SipURI curi) {
+                curi.setTransportParam("tcp");
+            }
+        }
+    }
+
     static byte[] encodeSip(Message msg) {
         if (msg instanceof SIPMessage sip) {
-            return sip.encodeAsBytes("UDP");
+            ViaHeader via = (ViaHeader) msg.getHeader(ViaHeader.NAME);
+            String transport = via != null && via.getTransport() != null && !via.getTransport().isBlank()
+                    ? via.getTransport() : "UDP";
+            return sip.encodeAsBytes(transport);
         }
         return msg.toString().getBytes(StandardCharsets.UTF_8);
     }
