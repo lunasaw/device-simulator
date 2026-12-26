@@ -429,4 +429,77 @@ class LabCleanupRegressionTest {
         ok(labs.closeLab(ops, key(), "close", S, lab, obj().put("viewId", V)));
         assertEquals(List.of(id), preview.ended);
     }
+
+    ObjectNode restoreRoute(String action, String backupId, String mode, String plan, ObjectNode body) throws Exception {
+        var op = app.catalog().operation(action);
+        var path = backupId == null ? Map.<String, String>of() : Map.of("backupId", backupId);
+        if (body != null) valid(action, body);
+        var url = op.pathTemplate().replace("{backupId}", backupId == null ? "" : backupId);
+        var ctx = new V2Router.RequestContext(op, op.method(), url, url, path, Map.of(), Map.of(),
+                body, app.runtime().runId(), key(), null, mode, plan, plan != null);
+        try {
+            if (body != null) io.github.lunasaw.devicesimulator.v2.engine.PlanEngine.setHttpBodyFingerprint(
+                    io.github.lunasaw.devicesimulator.v2.runtime.M1Routes.bodyFp(ctx));
+            var response = app.router().handler(action).handle(ctx);
+            return (ObjectNode) StrictJson.MAPPER.readTree(response.body());
+        } finally { io.github.lunasaw.devicesimulator.v2.engine.PlanEngine.clearHttpBodyFingerprint(); }
+    }
+
+    ObjectNode restoreTestApp() throws Exception {
+        // Only the application fixture's private JUnit temp directory is affected.
+        var saved = ok(restoreRoute("backup", null, null, null, obj().put("name", "probe")));
+        String backupId = saved.at("/results/0/target/id").asText();
+        var meta = restoreRoute("backups", null, null, null, null).at("/items/0");
+        assertEquals(backupId, meta.path("backupId").asText());
+        var body = obj().put("confirm", "RESTORE").put("sha256", meta.required("sha256").asText());
+        var plan = restoreRoute("restore", backupId, "PREVIEW", null, body);
+        return terminal(restoreRoute("restore", backupId, "EXECUTE", plan.required("planId").asText(), body));
+    }
+
+    @Test void restoreCannotRepublishPlayResultFromClearedOwner() throws Exception {
+        media.wait = true;
+        var request = start(lab);
+        await(media.starting);
+        ObjectNode restored;
+        try { restored = restoreTestApp(); } finally { media.reply.countDown(); }
+        var play = terminal(request);
+        if (!"SUCCEEDED".equals(restored.path("state").asText())) return; // Fencing a busy restore is also safe.
+        assertTrue(labs.listLabs(S, null, null).isEmpty());
+        assertAll(() -> assertNotEquals("SUCCEEDED", play.path("state").asText()),
+                () -> assertTrue(labs.activeSessionIdsForScene(S).isEmpty(), () -> labs.activeSessionIdsForScene(S).toString()),
+                () -> assertTrue(media.held.isEmpty(), media.held::toString));
+    }
+
+    @Test void restoreMustNotForgetPendingGatewayCleanup() throws Exception {
+        String session = live();
+        media.pending = true;
+        var restored = restoreTestApp();
+        assertTrue(media.held.contains(session));
+        assertAll(() -> assertNotEquals("SUCCEEDED", restored.path("state").asText()),
+                () -> assertTrue(labs.activeSessionIdsForScene(S).contains(session)));
+    }
+
+    @Test void pendingStopAfterConcurrentRevocationNeedsARecoverableReceipt() throws Exception {
+        media.wait = true;
+        media.pending = true;
+        var request = start(lab);
+        await(media.starting);
+        try { revoke(); } finally { media.reply.countDown(); }
+        var play = terminal(request);
+        assertEquals("FAILED", play.path("state").asText());
+        var session = labs.listSessions(S, dev, lab, "STOPPING").get(0);
+        assertAll(() -> assertEquals(session.path("sessionId").asText(), play.path("sessionId").asText()),
+                () -> assertEquals("PENDING", play.at("/cleanup/local").asText()),
+                () -> assertNotEquals("NONE", play.path("effect").asText()));
+    }
+
+    @Test void revokePlanMustShowAffectedSession() throws Exception {
+        String session = live();
+        var req = obj().put("apply", "NOW");
+        req.putObject("patch").putArray("uppers").addObject().put("peerId", peer).putArray("grants");
+        long rev = app.devices().deviceRevision(S, dev);
+        var plan = app.devices().previewConfigure(S, dev, rev, valid("configureDevice", req), "edit");
+        assertEquals(session, app.devices().getDevice(S, dev).at("/status/sessionIds/0").asText());
+        assertEquals(session, plan.at("/sessions/0").asText());
+    }
 }
