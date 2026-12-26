@@ -11,10 +11,10 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 
 | 汇总项 | 数值 |
 | --- | --- |
-| 登记能力项 | 29 |
-| 去重 JUnit 方法数 | 473 |
-| JUnit 总调用次数 | 796 |
-| 当前状态分布 | 已实现，待独立 QA 29 |
+| 登记能力项 | 31 |
+| 去重 JUnit 方法数 | 478 |
+| JUnit 总调用次数 | 801 |
+| 当前状态分布 | 已实现，待独立 QA 31 |
 
 ## Phase 1
 
@@ -400,3 +400,31 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 - **反向拒绝**：拒绝缺失/负数/重复/超长/畸形 Content-Length 并关闭异常连接；TCP 客户端出站强制校验 DeploymentPolicy；UDP 与 TCP 传输混配在控制面与协议层均拒绝且禁止静默降级；上级重启或客户端重连后旧代与旧连接回调严格丢弃
 - **适用边界**：进程内回环 TCP 套接字与隔离外部 TCP 上级替身验证，不含真实广域网 NAT/防火墙长连接实测
 - **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#c4LocalGbLowerSipTcpClosedLoopWithSamePortUdpCoexistenceAndNoGhostRows` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerHandlesByteByByteSplitHeadersSplitBodiesAndUtf8ByteLength` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerHandlesCoalescedStickyFramesCrlfKeepalivesAndCompactContentLength` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerRejectsMissingNegativeDuplicateMalformedAndOversizedContentLength` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#fullSipTcpSignalingClosedLoopWithIndependentUdpMediaAndPortCoexistence` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#sipTcpClientReconnectIsolatesOldConnectionCallbacksAndSupportsExternalTcpUpper` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#tcpDisconnectDetectedAndExplicitReconnectRestoresSignalingWithNewConnectionId` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#tcpServerRepliesOnSameConnectionClosesMalformedPeerAndClientEnforcesDeploymentPolicy` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#udpAndTcpMismatchRejectedAtControlPlaneAndWireLevelWithoutSilentDowngrade` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#upperRestartGenerationIsolationDropsOldEventsAndPreventsStaleConnectionPollution` ×1
+
+## ONVIF
+
+<a id="tc-pl-030"></a>
+
+### TC-PL-030 · ONVIF 本地/外部设备客户端能力、逐跳地址授权与 RTSP_TCP/UDP 闭环
+
+- **模块 / 阶段 / 状态**：`ONVIF` · ONVIF · 已实现，待独立 QA
+- **适用路径**：C7a、C7b
+- **rc.4 操作**：`createPeer`、`configurePeer`、`peerPower`、`discover`、`openLab`、`query`、`queryResult`、`remotePtz`、`subscribe`、`subscriptionControl`、`play`、`stopSession`、`session`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java`
+- **正向验收**：支持本地 ONVIF_CLIENT 面向本地 ONVIF_DEVICE(C7a) 与外部 ONVIF_DEVICE(C7b, targetRef 或 address.ip+soapPort/discoveryPort) 完成发现、SOAP GetCapabilities/Services/Profiles/StreamUri/SnapshotUri、PTZ、PullPoint 订阅/续订/拉取/退订及 RTSP_TCP/RTSP_UDP 实收拉流与释放；C7a 保持与本地物理状态共享及多订阅/读者独立释放；逐跳二次校验 GetCapabilities XAddr、GetStreamUri 与 PullPoint SubscriptionReference 的部署授权
+- **反向拒绝**：禁止 address.host 误用(仅接受 address.ip 与 /address/ip)；拒绝未授权外网跳转地址、鉴权失败、SOAP Fault 映射、跨设备 Profile token 越权、对外部设备调用本地物理控制或代控，且配置变更即时撤销旧外部会话且不泄漏 ONVIF 凭据
+- **适用边界**：隔离回环进程内 ONVIF 设备替身与本地 RTSP 服务端验证，不含真实硬件 IPC 联调与硬件解码
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7aLocalOnvifFullRegressionSharedPhysicalStateAndIndependentRelease` ×1；`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7bAddressRulesPerHopAuthorizationFaultAuthCrossDeviceAndRoleGuards` ×1；`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7bExternalOnvifDeviceFullLifecycleViaTargetRefAndDirectAddress` ×1
+
+<a id="tc-pl-031"></a>
+
+### TC-PL-031 · 本地 ONVIF 设备外部入站 SOAP/RTSP 观测、按读者独立释放与零代控守卫
+
+- **模块 / 阶段 / 状态**：`ONVIF` · ONVIF · 已实现，待独立 QA
+- **适用路径**：C8
+- **rc.4 操作**：`openLab`、`labView`、`session`、`sessions`、`timeline`、`extract`、`play`、`query`、`remotePtz`、`subscribe`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackRtspServer.java`
+- **正向验收**：C8 外部 ONVIF_CLIENT 访问本地 ONVIF_DEVICE 时，实时记录外部入站 SOAP 与 RTSP 会话事实(EXTERNAL_INBOUND, receiverObservation=UNAVAILABLE, extract 归属 PLATFORM/EXTERNAL)，保持未归属客户端标识而不按来源 IP 猜测档案；多并发 RTSP 读者各自独立建立、观测与按读者 TEARDOWN 或租约超时独立释放，互不影响其他读者
+- **反向拒绝**：外部 ONVIF_CLIENT 视图禁止代发 play/query/remotePtz/subscribe(返回 422 ROLE_MISMATCH)且零副作用；单个读者断连、TEARDOWN 或租约过期仅释放该读者会话与套接字，不影响并行活跃读者；保留主干传统 ONVIF 9 源 5 测未改
+- **适用边界**：隔离回环 RTSP 客户端替身与进程内本地 ONVIF 设备验证，未启动外部 NVR/VMS 或真实播放器
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c8ExternalOnvifClientInboundObservationConcurrentReaderIsolationAndRoleGuards` ×1；`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c8RtspReaderLeaseExpiryReleasesOnlyExpiredReader` ×1
