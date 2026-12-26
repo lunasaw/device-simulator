@@ -48,6 +48,29 @@ class RegistrationIdentityTest {
         }).when(server.socket).send(any());
     }
 
+    @org.junit.jupiter.api.Test
+    void deviceRejectsBusyUpperWithValidIssueAndNoLease() throws Exception {
+        try (var f = new UpperSipFixture(); var a = app(new Properties())) {
+            var config = upper().put("password", SECRET).put("responsePolicy", "REJECT_BUSY");
+            String id = a.peers().createPeerDirectly("S1", config, true);
+            link(f.useSocket(5062), f.udp);
+            var input = obj().put("templateId", "ptz").put("startNow", true);
+            var overrides = input.putObject("overrides");
+            overrides.putArray("protocols").add("GB28181");
+            overrides.putArray("uppers").addObject().put("peerId", id);
+            overrides.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1").put("sipPort", 5062);
+            var schema = new OpenApiSchemaValidator(a.catalog());
+            assertThat(schema.validate(a.catalog().operation("createDevice").requestBodySchema(), input)).isEmpty();
+            String device = a.devices().createDeviceDirectly("S1", input, null);
+            var binding = a.devices().getDevice("S1", device).at("/status/bindings/0");
+            assertThat(schema.validate(a.catalog().schema("DS2Binding"), binding)).isEmpty();
+            assertThat(binding.at("/state").asText()).isEqualTo("REJECTED");
+            assertThat(binding.at("/issue/code").asText()).isEqualTo("PEER_REJECTED");
+            assertThat(binding.has("lastAckAt")).isFalse();
+            assertThat(a.peers().registrations("S1", id)).isEmpty();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"advertised", "identity", "both", "plain"})
     void localBindingMergesByWireSourceAndIdentityUsedForThisUpper(String variant) throws Exception {

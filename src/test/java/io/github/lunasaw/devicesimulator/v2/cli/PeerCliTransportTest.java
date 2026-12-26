@@ -226,6 +226,31 @@ class PeerCliTransportTest {
         assertThat(requests).hasSize(1);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"wrongAction", "missingReceipt", "pollAction", "pollRequest"})
+    void writesCannotSucceedFromADifferentActionRequestOrStatus(String kind) throws Exception {
+        var receipt = respond("createPeer.ok");
+        switch (kind) {
+            case "wrongAction" -> receipt.put("action", "deletePeer").put("state", "SUCCEEDED");
+            case "missingReceipt" -> router.registerRaw("createPeer", request -> {
+                requests.add(request);
+                return V2Router.Response.json(200, StrictJson.obj());
+            });
+            default -> respond("operation.ok")
+                    .put("operationId", receipt.path("operationId").asText()).put("runId", receipt.path("runId").asText())
+                    .put("state", "SUCCEEDED").put("action", kind.equals("pollAction") ? "deletePeer" : "createPeer")
+                    .put("requestId", kind.equals("pollRequest") ? "req-other" : "req-createPeer");
+        }
+        stdin = PEER;
+        if (kind.startsWith("poll")) {
+            command(3, "createPeer", "--sceneId", "S1", "--requestId", "req-createPeer", "--body", "-");
+            assertThat(requests).hasSize(2);
+        } else {
+            command(3, "createPeer", "--sceneId", "S1", "--requestId", "req-createPeer", "--async", "--body", "-");
+            assertThat(requests).hasSize(1);
+        }
+    }
+
     @Test
     void mismatchedReceiptsAndWaitTargetsNeverLeadToAFalseSuccessOrPollingAnUnrelatedOperation() throws Exception {
         respond("query.ok").put("runId", "previous");

@@ -54,7 +54,7 @@ class LowerAdmissionTest {
             assertThat(schema.validate(app.catalog().schema("DS2Binding"), state)).isEmpty();
             assertThat(schema.validate(app.catalog().schema("DS2Operation"), op)).isEmpty();
             if (kind.equals("badCredential") || kind.equals("busy")) {
-                String error = kind.equals("busy") ? "REJECTED" : "AUTH_FAILED";
+                String error = kind.equals("busy") ? "PEER_REJECTED" : "AUTH_FAILED";
                 assertThat(op.path("state").asText()).isEqualTo("FAILED");
                 assertThat(op.at("/issue/code").asText()).isEqualTo(error);
                 assertThat(state.path("state").asText()).isEqualTo("REJECTED");
