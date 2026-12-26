@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class DeploymentPolicy {
     private final Map<String, ObjectNode> credentials = new LinkedHashMap<>();
     private final Map<String, String> credentialFiles = new HashMap<>();
+    private final Set<String> builtIns = new HashSet<>();
     private final Map<String, ObjectNode> endpoints = new ConcurrentHashMap<>();
     private final Map<String, String> endpointCredentials = new HashMap<>();
     private final boolean allowPrivate;
@@ -49,6 +50,8 @@ public final class DeploymentPolicy {
         // Always include built-in local lab credential aliases
         addCredential("gb-local-default", "本地测试上级默认凭据", "GB28181", "LOCAL", true, null);
         addCredential("onvif-local-default", "本地 ONVIF 默认凭据", "ONVIF", "LOCAL", true, null);
+
+        builtIns.addAll(credentials.keySet());
 
         // Parse gb.<alias>.* deployment entries
         Set<String> gbAliases = extractAliases(props, "gb.");
@@ -129,6 +132,7 @@ public final class DeploymentPolicy {
     }
 
     private void addCredential(String ref, String alias, String protocol, String scope, boolean ready, String passwordFile) {
+        builtIns.remove(ref);
         credentialFiles.put(ref, passwordFile);
         credentials.put(ref, StrictJson.obj()
                 .put("credentialRef", ref)
@@ -163,8 +167,12 @@ public final class DeploymentPolicy {
     public boolean hasReadyCredential(String credentialRef) {
         ObjectNode c = credentials.get(credentialRef);
         if (c == null || !c.path("ready").asBoolean(false)) return false;
-        if ("gb-local-default".equals(credentialRef) || "onvif-local-default".equals(credentialRef)) return true;
+        if (builtIns.contains(credentialRef)) return true;
         return readCredentialFile(credentialRef) != null;
+    }
+
+    public boolean isLegacyGbCredential(String ref) {
+        return "gb-local-default".equals(ref) && builtIns.contains(ref);
     }
 
     /** Resolve an explicit alias for this protocol and deployment scope, without fallback. */
@@ -175,7 +183,7 @@ public final class DeploymentPolicy {
                 && Set.of(scope, "ANY").contains(c.path("scope").asText())) {
             String value = readCredentialFile(ref);
             if (value != null) return value;
-            if ("onvif-local-default".equals(ref) && credentialFiles.get(ref) == null) return null;
+            if ("onvif-local-default".equals(ref) && builtIns.contains(ref)) return null;
         }
         throw V2Exception.unprocessable("MISSING_REFERENCE", "指定凭据不存在、失效或与对象不匹配", "确认协议、使用范围和部署凭据文件");
     }

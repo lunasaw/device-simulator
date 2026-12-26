@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.v2.peer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
 import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
@@ -30,6 +31,8 @@ public final class PeerService {
         String savedSecret;
         String activeSecret;
         ObjectNode running;
+        ObjectNode issue;
+        Integer lastAutoSipPort;
         long revision;
         long activeRevision;
         String applyState = "ACTIVE";
@@ -51,6 +54,8 @@ public final class PeerService {
             applyState = old.applyState;
             generation = old.generation;
             running = old.running;
+            issue = old.issue;
+            lastAutoSipPort = old.lastAutoSipPort;
             discoveredCount = old.discoveredCount;
             visitedCount = old.visitedCount;
             bindingIdByUpper.putAll(old.bindingIdByUpper);
@@ -721,6 +726,7 @@ public final class PeerService {
                     startPeerLocked(rec);
                 } catch (V2Exception unavailable) {
                     rec.state = "FAILED";
+                    rec.issue = unavailable.toIssueNode();
                 }
             }
         }
@@ -865,18 +871,22 @@ public final class PeerService {
         List<PeerRecord> changed = new ArrayList<>();
         for (var map : byScene.values()) {
             for (var rec : map.values()) {
-                if (!"READY".equals(rec.state) || !isSipPeerRole(rec.active.path("role").asText())
-                        || rec.active.path("network").has("bindIp")) continue;
+                if (!"READY".equals(rec.state) || !isSipPeerRole(rec.active.path("role").asText())) continue;
                 var next = prepared(rec, rec.active, rec.activeSecret, nextSettings);
                 var prior = prepared(rec, rec.active, rec.activeSecret, defaults);
-                if (next.effective().equals(prior.effective())) continue;
+                int currentPort = rec.running.at("/network/sipPort").asInt();
+                boolean outsideRange = !rec.active.path("network").has("sipPort")
+                        && (currentPort < next.range().first() || currentPort > next.range().last());
+                if (!outsideRange && next.effective().equals(prior.effective())) continue;
                 previewPort(rec, next);
                 changed.add(rec);
             }
         }
         List<PeerRecord> applied = new ArrayList<>();
+        Map<PeerRecord, Integer> priorPorts = new HashMap<>();
         try {
             for (var rec : changed) {
+                priorPorts.put(rec, rec.lastAutoSipPort);
                 switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, nextSettings), () -> {});
                 applied.add(rec);
             }
@@ -885,6 +895,7 @@ public final class PeerService {
             Collections.reverse(applied);
             for (var rec : applied) {
                 try {
+                    rec.lastAutoSipPort = priorPorts.get(rec);
                     switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
                 } catch (RuntimeException rollbackFailure) {
                     stopPeerLocked(rec);
@@ -907,17 +918,17 @@ public final class PeerService {
     private void previewPort(PeerRecord rec, PeerConfiguration.Prepared candidate) {
         ObjectNode effective = candidate.effective().deepCopy();
         if (!isSipPeerRole(effective.path("role").asText())) return;
-        ports.previewReplacement(rec.peerId, () -> reservePort(rec, effective));
+        ports.previewReplacement(rec.peerId, () -> reservePort(rec, effective, candidate.range()));
     }
 
-    private void reservePort(PeerRecord rec, ObjectNode effective) {
+    private void reservePort(PeerRecord rec, ObjectNode effective, ResourceRegistry.AutoPort range) {
         if (!isSipPeerRole(effective.path("role").asText())) return;
         ObjectNode net = (ObjectNode) effective.path("network");
         String ip = net.path("bindIp").asText();
         Integer requested = net.has("sipPort") ? net.path("sipPort").asInt() : null;
-        Integer previous = rec.running == null ? null : rec.running.at("/network/sipPort").asInt();
+        var allocation = new ResourceRegistry.AutoPort(range.first(), range.last(), rec.lastAutoSipPort);
         int actual = ports.reserve(ip, requested, "UDP", "SIP_PEER", false, null,
-                peerTarget(rec.sceneId, rec.peerId), new ResourceRegistry.AutoPort(defaults, previous));
+                peerTarget(rec.sceneId, rec.peerId), allocation);
         net.put("sipPort", actual);
     }
 
@@ -931,19 +942,21 @@ public final class PeerService {
         PeerProtocolGateway.Launch oldLaunch = running
                 ? prepared(previous, previous.active, previous.activeSecret, defaults).launch() : null;
         ObjectNode effective = candidate.effective().deepCopy();
-        try (var change = ports.replace(previous.peerId, () -> reservePort(previous, effective))) {
+        boolean automatic = isSipPeerRole(effective.path("role").asText()) && !effective.path("network").has("sipPort");
+        try (var change = ports.replace(previous.peerId, () -> reservePort(previous, effective, candidate.range()))) {
             if (running) stopGateway(previous);
             try {
-                launch(next, effective, candidate.launch());
+                launch(next, effective, candidate.launch(), automatic ? change : null);
                 persist.run();
                 change.commit();
+                if (automatic) next.lastAutoSipPort = effective.at("/network/sipPort").asInt();
             } catch (RuntimeException failure) {
                 previous.generation = next.generation;
                 stopGateway(next);
                 change.restore();
                 if (running) {
                     try {
-                        launch(previous, oldListener, oldLaunch);
+                        launch(previous, oldListener, oldLaunch, null);
                     } catch (RuntimeException rollbackFailure) {
                         stopGateway(previous);
                         ports.releaseOwner(previous.peerId);
@@ -955,22 +968,49 @@ public final class PeerService {
         }
     }
 
-    private void launch(PeerRecord rec, ObjectNode effective, PeerProtocolGateway.Launch launch) {
+    private void launch(PeerRecord rec, ObjectNode effective, PeerProtocolGateway.Launch launch,
+                        ResourceRegistry.Change automatic) {
         String role = effective.path("role").asText();
-        rec.generation = lastGenerations.merge(rec.peerId, 1L, Long::sum);
-        try {
-            gateway.startPeer(rec.peerId, role, effective.deepCopy(), rec.generation, launch);
-            if (isSipPeerRole(role)) {
-                int port = effective.at("/network/sipPort").asInt();
-                Integer reported = gateway.boundSipPort(rec.peerId);
-                if (reported != null && reported != port) throw new IllegalStateException("监听端口与预留不符");
+        ObjectNode network = isSipPeerRole(role) ? (ObjectNode) effective.path("network") : null;
+        while (true) {
+            rec.generation = lastGenerations.merge(rec.peerId, 1L, Long::sum);
+            try {
+                gateway.startPeer(rec.peerId, role, effective.deepCopy(), rec.generation, launch);
+                if (network != null) {
+                    int port = network.path("sipPort").asInt();
+                    Integer reported = gateway.boundSipPort(rec.peerId);
+                    if (reported != null && reported != port) throw new IllegalStateException("监听端口与预留不符");
+                    if (reported != null) ports.markState(network.path("bindIp").asText(), port, "UDP", "LISTENING");
+                }
+                break;
+            } catch (RuntimeException failure) {
+                if (network == null || !isBusyPort(failure, network.path("sipPort").asInt())) {
+                    throw V2Exception.of(200, "APPLY_FAILED", "测试端启动失败", "APPLY", true, "检查协议监听、凭据和部署授权");
+                }
+                String ip = network.path("bindIp").asText();
+                int port = network.path("sipPort").asInt();
+                if (automatic == null) {
+                    throw V2Exception.resourceConflict("测试端监听端口冲突 " + ip + ":" + port + "/UDP (SIP_PEER)",
+                            "/network/sipPort", peerTarget(rec.sceneId, rec.peerId));
+                }
+                stopGateway(rec);
+                network.put("sipPort", automatic.retryAutomatic(ip, port, "UDP"));
             }
-        } catch (RuntimeException failure) {
-            throw V2Exception.of(200, "APPLY_FAILED", "测试端启动失败", "APPLY", true, "检查协议监听、凭据和部署授权");
         }
         rec.running = effective.deepCopy();
         rec.state = "READY";
+        rec.issue = null;
         syncLowerBindingsLocked(rec);
+    }
+
+    private static boolean isBusyPort(RuntimeException failure, int assigned) {
+        if (failure.getSuppressed().length != 0) return false;
+        if (failure instanceof DeviceProtocolGateway.ListenerPortInUse busy) {
+            return "sipPort".equals(busy.field) && assigned == busy.port;
+        }
+        // The original peer gateway wraps a UDP bind failure directly.
+        return failure instanceof IllegalStateException && failure.getCause() instanceof java.net.BindException bind
+                && "Address already in use".equals(bind.getMessage());
     }
 
     private void stopGateway(PeerRecord rec) {
@@ -980,6 +1020,7 @@ public final class PeerService {
             throw V2Exception.of(200, "RELEASE_PENDING", "测试端停止失败", "RELEASE", true, "检查资源占用并重试");
         }
         rec.running = null;
+        rec.issue = null;
         rec.state = "STOPPED";
     }
 
@@ -1078,6 +1119,7 @@ public final class PeerService {
                 .put("role", role)
                 .put("state", rec.state)
                 .put("generation", rec.generation);
+        if (rec.issue != null) st.set("issue", rec.issue.deepCopy());
         if (active.has("passwordConfigured")) {
             st.put("passwordConfigured", active.path("passwordConfigured").asBoolean());
             st.put("credentialReady", active.path("credentialReady").asBoolean());
