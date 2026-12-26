@@ -2,8 +2,8 @@ package io.github.lunasaw.devicesimulator.v2.lab;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
+import io.github.lunasaw.devicesimulator.v2.adapter.InProcessCatalogGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway;
-import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PreviewStreamGateway;
 import io.github.lunasaw.devicesimulator.v2.domain.*;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
@@ -270,50 +270,26 @@ class M5LabSessionTimelineCaptureTest {
     }
 
     /** Explicit isolated protocol dependency. No response is synthesized by the lab service. */
-    private static final class InProcessController implements PeerProtocolGateway {
+    private static final class InProcessController extends InProcessCatalogGateway {
         private final DeviceService devices;
         private final PhysicalStateService physical;
-        private final java.util.Set<String> started = java.util.concurrent.ConcurrentHashMap.newKeySet();
         private final java.util.Set<String> subscriptions = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
         InProcessController(DeviceService devices, PhysicalStateService physical) {
+            super(() -> devices);
             this.devices = devices;
             this.physical = physical;
         }
 
-        @Override public void startPeer(String id, String role, ObjectNode config, long generation) {
-            if ("GB_UPPER".equals(role)) started.add(id);
-        }
-        @Override public void stopPeer(String id, String role, long generation) { started.remove(id); }
-        @Override public DeviceProtocolGateway.RegistrationResult registerLowerBinding(String id, String binding,
-                ObjectNode upper, long generation) { throw new AssertionError("unexpected lower registration"); }
-        @Override public void unregisterLowerBinding(String id, String binding, long generation) {}
-        @Override public List<ObjectNode> discoverOnvif(String id, String targetRef, int timeoutMs) {
-            throw new AssertionError("unexpected discovery");
-        }
-
-        @Override public QueryOutcome queryPeerDetailed(String scene, String upper, String id, String channel,
-                                                        String protocol, String query, ObjectNode body) {
-            if (!started.contains(upper) || !devices.hasRegisteredUpper(scene, id, upper)
-                    || !"CATALOG".equals(query) || !"GB28181".equals(protocol)) return null;
-            var entries = devices.grantedChannelsForPeer(scene, id, upper).stream().map(row -> {
-                String key = row.path("channelId").asText();
-                ObjectNode entry = StrictJson.obj().put("name", key).put("sharedCode", row.path("gbId").asText());
-                entry.putObject("target").put("kind", "CHANNEL").put("sceneId", scene).put("deviceId", id).put("id", key);
-                return entry;
-            }).toList();
-            return QueryOutcome.ok(entries);
-        }
-
         @Override public boolean sendRemotePtz(String scene, String upper, String id, String channel,
                                                String protocol, ObjectNode command) {
-            if (!started.contains(upper) || !devices.isChannelGrantedToPeer(scene, id, upper, channel)) return false;
+            if (!started(upper) || !devices.isChannelGrantedToPeer(scene, id, upper, channel)) return false;
             physical.applyPtzCommand(scene, id, channel, command);
             return true;
         }
 
         @Override public SubscriptionHandle subscribeGb(String scene, String upper, String id, String type, int seconds) {
-            if (!started.contains(upper) || !devices.hasRegisteredUpper(scene, id, upper)) return null;
+            if (!started(upper) || !devices.hasRegisteredUpper(scene, id, upper)) return null;
             String ref = upper + "-" + id + "-" + type;
             return subscriptions.add(ref) ? new SubscriptionHandle(ref, null, null, null) : null;
         }

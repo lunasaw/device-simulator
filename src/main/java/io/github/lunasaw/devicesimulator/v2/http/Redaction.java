@@ -27,6 +27,9 @@ public final class Redaction {
     private static final Pattern USER_INFO = Pattern.compile(
             "(?i)\\b([a-z][a-z0-9+.-]*+://)[^\\s/?#<>\"']+@");
     private static final Pattern SIP_PASSWORD = Pattern.compile("(?i)\\b(sips?:)[^\\s:@<>]+:[^\\s@<>]*@");
+    // Raw evidence may carry opaque credentials in the path or SIP parameters after userinfo.
+    private static final Pattern RAW_PRIVATE_URI = Pattern.compile(
+            "(?:" + USER_INFO.pattern() + "|" + SIP_PASSWORD.pattern() + ")[^\\s<>\"']*+");
     private static final Pattern WS_PASSWORD = Pattern.compile(
             "(?is)<(?:\\w+:)?(?:password|nonce)\\b[^>]*>.*?(?:</(?:\\w+:)?(?:password|nonce)\\s*>|\\z)");
     private static final Pattern ASSIGNMENT = Pattern.compile(
@@ -72,7 +75,7 @@ public final class Redaction {
             source.forEach(item -> result.add(clean(item, transport)));
             return result;
         }
-        if (source.isTextual()) return TextNode.valueOf(text(source.textValue()));
+        if (source.isTextual()) return TextNode.valueOf(fieldText(source.textValue()));
         if (!source.isObject()) return source;
         ObjectNode result = StrictJson.obj();
         boolean change = privatePath(source.path("path").asText());
@@ -84,6 +87,8 @@ public final class Redaction {
             if (privateKey(key) || (transport && QUERY_AUTH.contains(normalized(key)))) return;
             if ((field && "value".equals(key)) || (change && ("before".equals(key) || "after".equals(key)))) {
                 result.put(key, MASK);
+            } else if ("raw".equals(key) && entry.getValue().isTextual()) {
+                result.put(key, text(entry.getValue().textValue()));
             } else if (IDENTIFIERS.contains(key) && entry.getValue().isTextual()
                     && ID.matcher(entry.getValue().textValue()).matches()) {
                 result.set(key, entry.getValue());
@@ -96,6 +101,12 @@ public final class Redaction {
 
     /** Sanitize protocol text before truncation. Folded authentication headers count as one line. */
     public static String text(String raw) {
+        if (raw != null && raw.indexOf('@') >= 0) raw = RAW_PRIVATE_URI.matcher(raw).replaceAll(MASK);
+        return fieldText(raw);
+    }
+
+    // Structured address fields retain the endpoint and public query parameters for diagnostics.
+    private static String fieldText(String raw) {
         if (raw == null) return "";
         if (raw.indexOf(':') < 0 && raw.indexOf('=') < 0 && raw.indexOf('：') < 0
                 && raw.indexOf('<') < 0 && raw.indexOf(' ') < 0) return raw;
