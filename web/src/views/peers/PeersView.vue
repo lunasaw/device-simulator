@@ -3,9 +3,13 @@ import { FlaskConical, Network, Play, Plus, Radar, Square, ZoomIn, ZoomOut } fro
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
-import { ds2Api, ds2Client } from '@/api/ds2';
-import { DS2ApiError } from '@/api/client';
-import type { DS2ListResponse, DS2Operation, DS2Peer, DS2Relation } from '@/api/types';
+import { ds2Api } from '@/api/ds2';
+import PeerDetails from './PeerDetails.vue';
+import PeerConfigDrawer from './PeerConfigDrawer.vue';
+import { roles, type Role, type Endpoint, type Address } from './peerConfig';
+import { entryForPeer, entryForRelation } from './peerEntry';
+import { execute, explain as describeError, operationFailure, readAll, readPeer, redact, unavailable, type EditorAction } from './peerOperations';
+import type { DS2ListResponse, DS2Peer, DS2Relation } from '@/api/types';
 import { useSceneStore } from '@/stores/scene';
 
 const router = useRouter();
@@ -32,16 +36,10 @@ const noSceneHint = computed(() =>
     : '当前没有场景，测试端必须属于某个场景。请先到“场景管理”创建或选择场景，再新建测试端',
 );
 
-const createOpen = ref(false);
-const creating = ref(false);
-const createForm = reactive({
-  name: '',
-  source: 'LOCAL' as 'LOCAL' | 'EXTERNAL',
-  role: 'GB_UPPER' as 'GB_UPPER' | 'GB_LOWER' | 'ONVIF_CLIENT',
-  targetRef: '',
-  credentialRef: '',
-  port: 15061 as number | null,
-});
+const detail = ref<DS2Peer>();
+const editor = ref<{ action: EditorAction; peer?: DS2Peer }>();
+const discovery = ref<{ peerId: string; choices: Endpoint[]; targetRef: string }>();
+let loadToken = 0;
 
 // Relation Graph zoom & pan (read-only view transform; dragging never mutates connections - AC-37)
 const graphScale = ref(1);
@@ -110,6 +108,8 @@ function peerBoundPortEntry(p: DS2Peer): Loose | undefined {
 
 function peerListenText(p: DS2Peer): string {
   if (peerSourceOf(p) === 'EXTERNAL') return '';
+  const listen = p.status.listenAddress as Address | undefined;
+  if (listen?.ip && listen.port) return listen.ip + ':' + listen.port;
   const running = isPeerRunning(p);
   if (running) {
     const bound = peerBoundPortEntry(p);
@@ -130,11 +130,11 @@ function peerListenText(p: DS2Peer): string {
 function peerLastResultText(p: DS2Peer): string {
   const lr = (p.status as Loose | undefined)?.lastResult;
   if (!lr) return '';
-  if (typeof lr === 'string') return lr;
+  if (typeof lr === 'string') return redact(lr);
   if (typeof lr === 'object') {
     const obj = lr as Loose;
     const issue = (obj.issue || {}) as Loose;
-    return [str(obj.state), str(obj.effect), str(issue.message) || str(obj.after)].filter(Boolean).join(' · ');
+    return [str(obj.state), str(obj.effect), redact(issue.message)].filter(Boolean).join(' · ');
   }
   return str(lr);
 }
@@ -146,15 +146,29 @@ const filteredPeers = computed(() =>
   }),
 );
 
-function describeError(e: unknown): string {
-  if (e instanceof DS2ApiError) {
-    const field = e.issues?.find((i) => i.field)?.field;
-    return `${e.message}（${e.code}${field ? ` · ${field}` : ''}）`;
+function addressText(address: unknown) {
+  const a = address as Address;
+  return a?.ip && a.port ? a.ip + ':' + a.port : '';
+}
+
+async function peerRows(sid: string) {
+  const rows = await readAll<DS2Peer>('peers', { pathParams: { sceneId: sid } });
+  const completed: DS2Peer[] = [];
+  // rc.4 lists PeerState. Older fixtures already include saved / active / status.
+  for (let i = 0; i < rows.length; i += 8) {
+    const batch = await Promise.all(rows.slice(i, i + 8).map(async row => {
+      if (row.status && row.saved && row.active) return row;
+      if (!row.peerId || row.sceneId !== sid) throw new Error('测试端状态不属于当前场景');
+      try { return await readPeer(sid, row.peerId); }
+      catch { return { status: row, readFailed: true } as unknown as DS2Peer; }
+    }));
+    completed.push(...batch);
   }
-  return e instanceof Error ? e.message : String(e);
+  return completed;
 }
 
 async function loadAll() {
+  const ticket = ++loadToken;
   const sid = sceneId.value;
   if (!sid) {
     peers.value = [];
@@ -168,14 +182,14 @@ async function loadAll() {
   loadError.value = null;
   try {
     const [pRes, rRes, portRes, stRes] = await Promise.allSettled([
-      ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: sid } }),
-      ds2Api.relations<DS2ListResponse<DS2Relation>>({ pathParams: { sceneId: sid } }),
+      peerRows(sid),
+      readAll<DS2Relation>('relations', { pathParams: { sceneId: sid } }),
       ds2Api.ports<DS2ListResponse<Loose>>({ query: { sceneId: sid } }),
       ds2Api.settings<Loose>(),
     ]);
-    if (sid !== sceneId.value) return; // scene switched while loading; a newer load owns the view
-    peers.value = pRes.status === 'fulfilled' ? pRes.value?.items || [] : [];
-    relations.value = rRes.status === 'fulfilled' ? rRes.value?.items || [] : [];
+    if (ticket !== loadToken || sid !== sceneId.value) return; // scene switched while loading; a newer load owns the view
+    peers.value = pRes.status === 'fulfilled' ? pRes.value : [];
+    relations.value = rRes.status === 'fulfilled' ? rRes.value : [];
     ports.value = portRes.status === 'fulfilled' ? portRes.value?.items || [] : [];
     const activeNet = stRes.status === 'fulfilled' ? ((stRes.value?.active as Loose | undefined)?.network as Loose | undefined) : undefined;
     settingsBindIp.value = str(activeNet?.bindIp);
@@ -185,13 +199,19 @@ async function loadAll() {
     ].filter(Boolean);
     loadError.value = failed.length ? `加载失败 — ${failed.join('；')}` : null;
   } finally {
-    loading.value = false;
+    if (ticket === loadToken) loading.value = false;
   }
 }
 
 onMounted(loadAll);
 watch(sceneId, () => {
   selectedRelation.value = null;
+  detail.value = undefined;
+  editor.value = undefined;
+  discovery.value = undefined;
+  peers.value = [];
+  relations.value = [];
+  busyPeerId.value = null;
   loadAll();
 });
 
@@ -200,168 +220,85 @@ function openCreate() {
     message.warning(sceneStore.loading ? SCENE_LOADING_HINT : noSceneHint.value);
     return;
   }
-  createOpen.value = true;
+  editor.value = { action: 'CREATE' };
 }
 
-const TERMINAL_FAILURES = new Set(['FAILED', 'PARTIAL', 'CANCELLED', 'UNCONFIRMED']);
-
-function buildCreatePeerBody(name: string): Record<string, unknown> | null {
-  const body: Record<string, unknown> = {
-    name,
-    source: createForm.source,
-    role: createForm.role,
-  };
-  const cred = createForm.credentialRef.trim();
-  if (cred) body.credentialRef = cred;
-  if (createForm.source === 'LOCAL') {
-    // OpenAPI createPeer forbids top-level `port` (additionalProperties=false);
-    // local GB_UPPER reads network.sipPort, while GB_LOWER/ONVIF_CLIENT allocate ports automatically.
-    if (createForm.role === 'GB_UPPER' && createForm.port !== null && createForm.port !== undefined) {
-      const port = Number(createForm.port);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        message.warning('本地监听端口必须为 1–65535 的整数');
-        return null;
-      }
-      body.network = { mode: 'SHARED_IP', sipPort: port };
-    }
-  } else {
-    const targetRef = createForm.targetRef.trim();
-    if (!targetRef) {
-      message.warning('请输入已批准的目标别名（targetRef）');
-      return null;
-    }
-    body.targetRef = targetRef;
-  }
-  return body;
-}
-
-function handleOperationOutcome(op: DS2Operation | undefined, actionLabel: string, successText: string): boolean {
-  const state = op?.state;
-  if (state === 'SUCCEEDED') {
-    message.success(successText);
-    return true;
-  }
-  if (state && TERMINAL_FAILURES.has(state)) {
-    message.error(`${actionLabel}失败：${op?.issue?.message || state}${op?.issue?.code ? `（${op.issue.code}）` : ''}`);
-    return false;
-  }
-  message.warning(
-    `${actionLabel}请求已受理，仍在处理中（操作 ${op?.operationId || '未知'}，状态 ${state || '未知'}），请稍后刷新列表核对`,
-  );
-  return true;
-}
-
-async function handleCreatePeer() {
-  if (creating.value) return;
+async function openEditor(p: DS2Peer, action: EditorAction | 'DETAILS') {
   const sid = sceneId.value;
-  if (!sid) {
-    message.warning(sceneStore.loading ? SCENE_LOADING_HINT : noSceneHint.value);
-    return;
-  }
-  const name = createForm.name.trim();
-  if (!name) {
-    message.warning('请输入测试端名称');
-    return;
-  }
-  const body = buildCreatePeerBody(name);
-  if (!body) return;
-  creating.value = true;
-  try {
-    const op = await ds2Client.executeAndWait('createPeer', {
-      pathParams: { sceneId: sid },
-      body,
-    });
-    const state = (op as DS2Operation | undefined)?.state;
-    const okToClose = handleOperationOutcome(
-      op,
-      '创建测试端',
-      `测试端“${name}”已创建${op?.peerId ? `（${op.peerId}）` : ''}`,
-    );
-    if (!okToClose) return;
-    createOpen.value = false;
-    createForm.name = '';
-    if (state === 'SUCCEEDED') createForm.targetRef = '';
-    await loadAll();
-  } catch (e) {
-    message.error(`创建测试端失败：${describeError(e)}`);
-  } finally {
-    creating.value = false;
-  }
-}
-
-async function toggleLocalPeer(peer: DS2Peer) {
-  const sid = sceneId.value;
-  const pid = peerIdOf(peer);
-  if (!sid || !pid || peerSourceOf(peer) === 'EXTERNAL' || busyPeerId.value) return;
-  const action = isPeerRunning(peer) ? 'STOP' : 'START';
-  const label = action === 'START' ? '启动测试端' : '停止测试端';
+  const pid = peerIdOf(p);
+  if (!sid || !pid || busyPeerId.value) return;
   busyPeerId.value = pid;
   try {
-    const op = await ds2Client.executeAndWait('peerPower', {
-      pathParams: { sceneId: sid, peerId: pid },
-      body: { action },
-    });
-    if (handleOperationOutcome(op, label, `本地测试端已${action === 'START' ? '启动' : '停止'}`)) {
-      await loadAll();
+    const peer = await readPeer(sid, pid);
+    if (sid !== sceneId.value) return;
+    if (action === 'DETAILS') detail.value = peer;
+    else {
+      detail.value = undefined;
+      editor.value = { action, peer };
     }
-  } catch (e) {
-    message.error(`${label}失败：${describeError(e)}`);
-  } finally {
-    busyPeerId.value = null;
-  }
+  } catch (e) { message.error(describeError(e)); }
+  finally { if (sid === sceneId.value) busyPeerId.value = null; }
+}
+
+async function runLocal(peer: DS2Peer, action: 'peerPower' | 'discover', body: Record<string, unknown>, success: string) {
+  const sid = sceneId.value;
+  const pid = peerIdOf(peer);
+  if (!sid || !pid || busyPeerId.value || peerSourceOf(peer) !== 'LOCAL') return;
+  busyPeerId.value = pid;
+  try {
+    const pathParams = { sceneId: sid, peerId: pid };
+    const reason = await unavailable(action, pathParams).catch(() => '');
+    if (sid !== sceneId.value) return;
+    if (reason) return message.warning(reason);
+    const op = await execute(action, { pathParams, body });
+    const failure = operationFailure(op);
+    if (failure) message.error(failure);
+    else message.success(success);
+    await loadAll();
+  } catch (e) { message.error(describeError(e)); }
+  finally { if (sid === sceneId.value) busyPeerId.value = null; }
+}
+
+function toggleLocalPeer(peer: DS2Peer) {
+  const running = isPeerRunning(peer);
+  return runLocal(peer, 'peerPower', { action: running ? 'STOP' : 'START' }, running ? '本地测试端已停止' : '本地测试端已启动');
 }
 
 async function triggerOnvifDiscovery(peer: DS2Peer) {
   const sid = sceneId.value;
-  const pid = peerIdOf(peer);
-  if (!sid || !pid || busyPeerId.value) return;
-  if (!isPeerRunning(peer)) {
-    message.warning('请先启动本地 ONVIF 客户端，再发起发现');
-    return;
-  }
-  busyPeerId.value = pid;
+  if (!sid || busyPeerId.value || peerSourceOf(peer) !== 'LOCAL' || peerRoleOf(peer) !== 'ONVIF_CLIENT') return;
+  if (!isPeerRunning(peer)) return message.warning('请先启动本地 ONVIF 客户端，再发起发现');
   try {
-    // OpenAPI discover strictly requires { targetRef, timeoutMs } approved by deployment policy.
-    const epRes = await ds2Api.endpoints<DS2ListResponse<Loose>>();
-    const endpoints = epRes?.items || [];
-    const target = endpoints.find((e) => str(e.role) === 'ONVIF_DEVICE' && str(e.targetRef)) ||
-      endpoints.find((e) => str(e.targetRef));
-    const targetRef = target ? str(target.targetRef) : '';
-    if (!targetRef) {
-      message.warning('当前部署未配置获准的发现目标（targetRef），请在部署配置中声明后重试');
-      return;
+    const choices = (await readAll<Endpoint>('endpoints')).filter(e => e.role === 'ONVIF_DEVICE' && e.targetRef);
+    if (sid !== sceneId.value) return;
+    if (!choices.length) return message.warning('没有获准的 ONVIF 发现目标，请检查部署设置');
+    discovery.value = { peerId: peerIdOf(peer), choices, targetRef: '' };
+    if (choices.length === 1) {
+      discovery.value.targetRef = choices[0].targetRef;
+      await discover();
     }
-    const op = await ds2Client.executeAndWait('discover', {
-      pathParams: { sceneId: sid, peerId: pid },
-      body: { targetRef, timeoutMs: 2000 },
-    });
-    if (
-      handleOperationOutcome(
-        op,
-        'ONVIF 发现',
-        `已向 ${targetRef} 发起 ONVIF 发现（发现结果仅展示，不会自动扩大外联白名单）`,
-      )
-    ) {
-      await loadAll();
-    }
-  } catch (e) {
-    message.error(`ONVIF 发现失败：${describeError(e)}`);
-  } finally {
-    busyPeerId.value = null;
-  }
+  } catch (e) { message.error(describeError(e)); }
+}
+
+async function discover() {
+  if (!discovery.value?.targetRef) return;
+  const { targetRef, peerId } = discovery.value;
+  const peer = peers.value.find(p => peerIdOf(p) === peerId);
+  discovery.value = undefined;
+  if (!peer || !isPeerRunning(peer)) return message.warning('请刷新并重新选择客户端');
+  await runLocal(peer, 'discover', { targetRef, timeoutMs: 2000 }, '已向 ' + targetRef + ' 发起 ONVIF 发现');
+}
+
+function enterLab(peer: DS2Peer) {
+  const query = entryForPeer(peer, peers.value, relations.value);
+  if (query.openModal) message.info('没有唯一可用的配对，请在实验室选择对端');
+  router.push({ path: '/lab', query });
 }
 
 function enterLabFromRelation(rel: DS2Relation) {
-  router.push({
-    path: '/lab',
-    query: {
-      relationId: rel.relationId,
-      protocol: rel.pair.protocol,
-      deviceId: rel.pair.initiator?.kind === 'DEVICE' ? rel.pair.initiator.id : rel.pair.responder?.id,
-      peerId: rel.pair.initiator?.kind === 'PEER' ? rel.pair.initiator.id : rel.pair.responder?.id,
-      channelId: rel.pair.channelId,
-    },
-  });
+  const query = entryForRelation(rel);
+  if (!query) return message.warning('该关系不可用，请重新选择有效对端');
+  router.push({ path: '/lab', query });
 }
 
 const peerNameById = computed(() => {
@@ -435,7 +372,7 @@ function onGraphPointerUp() {
       <div>
         <h1 class="ds-page-title">测试端</h1>
         <p class="ds-caption m-0 mt-0.5">
-          统一维护本地测试上级、模拟下级、ONVIF 客户端与外部协议目标（外部目标禁用本地启停与故障控制）
+          管理本地上级、下级和 ONVIF 客户端，或保存外部设备与平台的连接信息。
         </p>
       </div>
       <div class="flex items-center gap-2">
@@ -492,28 +429,35 @@ function onGraphPointerUp() {
               <div class="min-w-0">
                 <div class="font-semibold truncate">{{ peerNameOf(p) }}</div>
                 <div class="ds-caption">
-                  {{ peerSourceOf(p) === 'EXTERNAL' ? '外部目标' : '本地模拟' }} · {{ peerRoleOf(p) }}
+                  <a-tag>{{ peerSourceOf(p) === 'EXTERNAL' ? '外部连接' : '本地模拟' }}</a-tag>
+                  {{ roles[peerRoleOf(p) as Role] }} · {{ peerRoleOf(p) }}
                 </div>
               </div>
               <a-tag :color="peerTagColor(p)" class="m-0">
-                {{ peerStateOf(p) || '就绪' }}
+                {{ peerStateOf(p) || '未确认' }}
               </a-tag>
             </div>
             <div class="text-xs text-[var(--ds-text-secondary)] ds-mono bg-[var(--ds-canvas)] p-2 rounded-lg">
               <div v-if="peerSipId(p)">SIP ID: {{ peerSipId(p) }}</div>
               <div v-if="peerListenText(p)">监听: {{ peerListenText(p) }}</div>
+              <div v-if="p.readFailed">配置回读失败，请重新获取详情</div>
+              <div v-if="addressText(p.status.advertisedAddress)">通告 {{ addressText(p.status.advertisedAddress) }}</div>
+              <div v-if="addressText(p.saved?.address)">目标 {{ addressText(p.saved.address) }}</div>
+              <div v-if="p.status.registeredCount != null">已注册 {{ p.status.registeredCount }} · 最近心跳 {{ p.status.lastHeartbeatAt || '暂无记录' }}</div>
+              <div v-if="p.status.credentialReady === false" class="text-amber-700">凭据未就绪，请检查设置</div>
               <div v-if="p.saved?.targetRef">获准目标别名: {{ p.saved.targetRef }}</div>
               <div v-if="peerLastResultText(p)">最近观测: {{ peerLastResultText(p) }}</div>
             </div>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ds-border)]">
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
               <!-- External peers MUST NOT have local start/stop controls (AC-35) -->
               <a-button
                 v-if="peerSourceOf(p) === 'LOCAL'"
                 size="small"
                 :loading="busyPeerId === peerIdOf(p)"
+                :disabled="['STARTING', 'STOPPING'].includes(peerStateOf(p))"
                 @click="toggleLocalPeer(p)"
               >
                 <Square v-if="isPeerRunning(p)" class="w-3 h-3 inline mr-1" />
@@ -529,17 +473,27 @@ function onGraphPointerUp() {
                 <Radar class="w-3.5 h-3.5 inline mr-1" />
                 发现设备
               </a-button>
-              <span v-if="peerSourceOf(p) === 'EXTERNAL'" class="ds-caption">仅可查看观测结果</span>
+              <span v-if="peerSourceOf(p) === 'EXTERNAL'" class="ds-caption">仅维护本地引用</span>
             </div>
             <a-button
               size="small"
               type="primary"
               ghost
-              @click="router.push({ path: '/lab', query: { peerId: peerIdOf(p) } })"
+              :data-testid="'peer-lab-' + peerIdOf(p)"
+              @click="enterLab(p)"
             >
               <FlaskConical class="w-3.5 h-3.5 inline mr-1" />
               协议调试
             </a-button>
+            <div class="flex flex-wrap items-center gap-2 w-full">
+              <a-button size="small" :data-testid="'peer-details-' + peerIdOf(p)" @click="openEditor(p, 'DETAILS')">详情</a-button>
+              <a-button size="small" :data-testid="'peer-edit-' + peerIdOf(p)" @click="openEditor(p, 'CONFIGURE')">编辑</a-button>
+              <template v-if="p.applyState === 'PENDING'">
+                <a-button size="small" :data-testid="'peer-APPLY-' + peerIdOf(p)" @click="openEditor(p, 'APPLY')">应用待生效配置</a-button>
+                <a-button size="small" :data-testid="'peer-DISCARD-' + peerIdOf(p)" @click="openEditor(p, 'DISCARD')">放弃</a-button>
+              </template>
+              <a-button size="small" danger type="link" :data-testid="'peer-delete-' + peerIdOf(p)" @click="openEditor(p, 'DELETE')">删除</a-button>
+            </div>
           </div>
         </div>
       </div>
@@ -648,42 +602,15 @@ function onGraphPointerUp() {
       </div>
     </div>
 
-    <a-modal
-      v-model:open="createOpen"
-      title="新建测试端或保存外部目标"
-      ok-text="创建"
-      cancel-text="取消"
-      :confirm-loading="creating"
-      @ok="handleCreatePeer"
-    >
-      <a-form layout="vertical">
-        <a-form-item label="来源">
-          <a-radio-group v-model:value="createForm.source">
-            <a-radio value="LOCAL">本地模拟测试端</a-radio>
-            <a-radio value="EXTERNAL">外部协议目标（仅保存本地引用）</a-radio>
-          </a-radio-group>
-        </a-form-item>
-        <a-form-item label="协议角色">
-          <a-select v-model:value="createForm.role">
-            <a-select-option value="GB_UPPER">国标测试上级（GB_UPPER）</a-select-option>
-            <a-select-option value="GB_LOWER">国标模拟下级平台（GB_LOWER）</a-select-option>
-            <a-select-option value="ONVIF_CLIENT">ONVIF 客户端（ONVIF_CLIENT）</a-select-option>
-          </a-select>
-        </a-form-item>
-        <a-form-item label="名称" required>
-          <a-input v-model:value="createForm.name" placeholder="例如：本地测试上级乙" />
-        </a-form-item>
-        <a-form-item v-if="createForm.source === 'LOCAL' && createForm.role === 'GB_UPPER'" label="本地监听端口">
-          <a-input-number v-model:value="createForm.port" :min="1024" :max="65535" class="w-full" />
-          <div class="ds-caption mt-1">留空时由本地回环服务自动分配空闲端口（对应 network.sipPort）。</div>
-        </a-form-item>
-        <div v-else-if="createForm.source === 'LOCAL'" class="ds-caption mb-4">
-          本地模拟下级与 ONVIF 客户端启动时由后端自动分配本地端口。
-        </div>
-        <a-form-item v-else label="已批准的目标别名（targetRef）" required>
-          <a-input v-model:value="createForm.targetRef" placeholder="例如：voglander-dev-sip" />
-        </a-form-item>
-      </a-form>
+    <PeerDetails v-if="detail" :key="peerIdOf(detail)" :peer="detail" :scene-id="sceneId" @close="detail = undefined"
+      @refresh="loadAll" @edit="openEditor($event, 'CONFIGURE')" />
+    <PeerConfigDrawer v-if="editor" :action="editor.action" :peer="editor.peer" :scene-id="sceneId" :peers="peers"
+      @refresh="loadAll" @close="editor = undefined" />
+    <a-modal v-if="discovery" open title="选择获准的 ONVIF 发现目标" ok-text="发现" cancel-text="取消"
+      :ok-button-props="{ disabled: !discovery.targetRef }" @ok="discover" @cancel="discovery = undefined">
+      <a-radio-group v-model:value="discovery.targetRef">
+        <a-radio v-for="e in discovery.choices" :key="e.targetRef" :value="e.targetRef">{{ e.alias || e.targetRef }}</a-radio>
+      </a-radio-group>
     </a-modal>
   </div>
 </template>
