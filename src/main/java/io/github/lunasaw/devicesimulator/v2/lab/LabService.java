@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
+import io.github.lunasaw.devicesimulator.v2.adapter.SyntheticMediaCodec;
 import io.github.lunasaw.devicesimulator.v2.domain.*;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
@@ -499,8 +500,10 @@ public final class LabService {
             }
             if (obs.issue() != null) sess.set("issue", obs.issue().deepCopy());
 
-            sessions.put(sessionId, sess);
-            l.sessionIds.add(sessionId);
+            synchronized (this) {
+                sessions.put(sessionId, sess);
+                l.sessionIds.add(sessionId);
+            }
 
             ObjectNode actor = peerSideTarget(l.pair);
             ObjectNode recipient = deviceSideTarget(l.pair);
@@ -535,9 +538,28 @@ public final class LabService {
             Map<String, String> named = new LinkedHashMap<>();
             named.put("sessionId", sessionId);
             named.put("labId", labId);
+            named.put("initiatedBy", "LOCAL_CONTROLLER");
+            named.put("mediaEngine", sess.path("mediaEngine").asText());
             if (exportFileId != null) named.put("fileId", exportFileId);
             return OperationEngine.Outcome.of(opState, "APPLIED", List.of(res), obs.stages(), obs.issue(), null, named);
         });
+    }
+
+    /** A synthetic archive sample each second in the available intervals, with no network exchange. */
+    private static byte[] archiveExport(String deviceId, String channelId, String stream, List<ObjectNode> segments) {
+        List<byte[]> frames = new ArrayList<>();
+        long size = 0;
+        for (ObjectNode segment : segments) {
+            Instant end = Instant.parse(segment.at("/window/end").asText());
+            for (Instant at = Instant.parse(segment.at("/window/start").asText()); at.isBefore(end); at = at.plusSeconds(1)) {
+                byte[] frame = SyntheticMediaCodec.buildH264AccessUnit(deviceId + ":" + channelId + ":" + stream,
+                        frames.size(), at.toEpochMilli());
+                size += frame.length;
+                if (size > StagedFileStore.MAX_DECODED_BYTES) throw V2Exception.tooLarge("请缩短模拟录像下载区间");
+                frames.add(frame);
+            }
+        }
+        return SyntheticMediaCodec.buildPureJavaFragmentedMp4(frames, 1);
     }
 
     public ObjectNode localPlayback(OperationEngine ops, String requestId, String fingerprint,
@@ -550,10 +572,14 @@ public final class LabService {
             if (segs.isEmpty()) throw V2Exception.notFound("指定时间窗内无可用模拟录像片段");
         }, handle -> {
             String sessionId = "M" + sessSeq.incrementAndGet();
-            String type = body.path("type").asText("REPLAY");
+            String type = body.path("action").asText();
+            String stream = body.path("stream").asText("MAIN");
+            List<ObjectNode> segments = physical.segments(sceneId, deviceId, channelId,
+                    body.at("/window/start").asText(), body.at("/window/end").asText());
+            if (segments.isEmpty()) throw V2Exception.notFound("所选区间已无可用录像");
             String fileId = null;
             if ("DOWNLOAD".equals(type)) {
-                byte[] mp4 = new byte[]{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', '5', 0, 0, 0, 1, 'i', 's', 'o', '5', 'a', 'v', 'c', '1'};
+                byte[] mp4 = archiveExport(deviceId, channelId, stream, segments);
                 fileId = files.createExport("MP4", mp4, Duration.ofMinutes(30));
             }
             ObjectNode sess = StrictJson.obj()
@@ -561,18 +587,23 @@ public final class LabService {
                     .put("sessionId", sessionId)
                     .put("operationId", handle.operationId())
                     .put("sceneId", sceneId)
-                    .put("generation", 1)
+                    .put("generation", Math.max(1L, devices.getDevice(sceneId, deviceId).at("/status/generation").asLong()))
+                    .put("stream", stream)
                     .put("type", type)
                     .put("state", "DOWNLOAD".equals(type) ? "RELEASED" : "ACTIVE")
                     .put("startedAt", StrictJson.nowUtc())
-                    .put("cursor", body.path("window").path("start").asText())
+                    .put("cursor", segments.get(0).at("/window/start").asText())
                     .put("rate", body.path("rate").asDouble(1.0))
                     .put("source", "LOCAL")
                     .put("receiverObservation", "NOT_APPLICABLE");
             sess.set("target", target.deepCopy());
             sess.set("window", body.path("window").deepCopy());
-            sess.putArray("stages").add(StrictJson.obj().put("phase", "DECODE").put("state", "SUCCEEDED"));
-            if (fileId != null) sess.put("fileId", fileId);
+            sess.putArray("stages").add(StrictJson.obj().put("phase", "BUSINESS").put("state", "SUCCEEDED"))
+                    .add(StrictJson.obj().put("phase", "DECODE").put("state", fileId == null ? "UNCONFIRMED" : "SKIPPED"));
+            if (fileId != null) {
+                sess.put("fileId", fileId).put("endedAt", StrictJson.nowUtc());
+                sess.set("cleanup", localRelease(false));
+            }
             sessions.put(sessionId, sess);
 
             Map<String, String> named = new LinkedHashMap<>();
@@ -622,51 +653,104 @@ public final class LabService {
         if (s == null || !sceneId.equals(s.path("sceneId").asText())) {
             throw V2Exception.notFound("未找到媒体会话: " + sessionId);
         }
-        return s.deepCopy();
+        synchronized (s) { return s.deepCopy(); }
+    }
+
+    private void requireReplay(String sceneId, ObjectNode session, ObjectNode command) {
+        if ("EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())) {
+            throw LabPairPolicy.mismatch("入站回放只能由实际控制方操作");
+        }
+        if (!"REPLAY".equals(session.path("type").asText())) throw LabPairPolicy.unsupported("仅回放会话支持回放控制");
+        if (!Set.of("ACTIVE", "PAUSED").contains(session.path("state").asText())) {
+            throw LabPairPolicy.prerequisite("回放会话未建立或已关闭");
+        }
+        String action = command.path("action").asText();
+        boolean local = "LOCAL".equals(session.path("source").asText());
+        if (!local) {
+            var route = authorize(sceneId, session.path("labId").asText(), "playbackControl", command);
+            if (!route.channelTarget().equals(session.path("target"))
+                    || route.pair().sessionGeneration() != session.path("generation").asLong()
+                    || !route.pair().controller().id().equals(session.path("peerId").asText())
+                    || (session.has("bindingId") && (route.binding() == null ||
+                    !session.path("bindingId").equals(route.binding().path("bindingId"))))) {
+                throw V2Exception.expired("会话对应的协议身份已失效");
+            }
+            if ("SPEED".equals(action) || "SEEK".equals(action)) {
+                throw LabPairPolicy.unsupported("当前协议会话未提供定位或变速确认");
+            }
+        }
+        if ("SEEK".equals(action)) {
+            Instant seek = Instant.parse(command.path("at").asText());
+            Instant start = Instant.parse(session.at("/window/start").asText());
+            Instant end = Instant.parse(session.at("/window/end").asText());
+            if (seek.isBefore(start) || !seek.isBefore(end)) throw LabPairPolicy.prerequisite("定位时刻超出录像窗口，已保留原游标");
+            String id = session.at("/target/deviceId").asText();
+            if (physical.segments(sceneId, id, session.at("/target/id").asText(), seek.toString(),
+                    seek.plusMillis(1).toString()).isEmpty()) throw LabPairPolicy.prerequisite("定位时刻落在录像缺口内，已保留原游标");
+        }
     }
 
     public ObjectNode playbackControl(OperationEngine ops, String requestId, String fingerprint,
                                       String sceneId, String sessionId, ObjectNode body) {
         ObjectNode target = StrictJson.obj().put("kind", "SESSION").put("id", sessionId).put("sceneId", sceneId);
-        return ops.submit(requestId, fingerprint, "playbackControl", List.of(target), () -> {
-            ObjectNode s = getSession(sceneId, sessionId);
-            if (!"REPLAY".equals(s.path("type").asText())) {
-                throw V2Exception.unprocessable("UNSUPPORTED", "仅回放会话支持 playbackControl", "检查会话类型");
-            }
-            if ("SEEK".equals(body.path("action").asText())) {
-                Instant seek = Instant.parse(body.path("at").asText());
-                Instant ws = Instant.parse(s.path("window").path("start").asText());
-                Instant we = Instant.parse(s.path("window").path("end").asText());
-                if (seek.isBefore(ws) || !seek.isBefore(we)) {
-                    throw V2Exception.unprocessable("PRECONDITION", "定位时刻超出可用录像窗口，已保留原游标", "调整定位时间至有效片段内");
-                }
-                String devId = s.path("target").path("deviceId").asText("");
-                if (!devId.isEmpty() && devices.existsInScene(sceneId, devId)) {
-                    JsonNode gaps = devices.getDevice(sceneId, devId).path("active").path("archive").path("gaps");
-                    for (JsonNode g : gaps) {
-                        Instant gs = Instant.parse(g.path("start").asText());
-                        Instant ge = Instant.parse(g.path("end").asText());
-                        if (!seek.isBefore(gs) && seek.isBefore(ge)) {
-                            throw V2Exception.unprocessable("PRECONDITION", "定位时刻落在录像缺口内，已保留原游标", "调整定位时间避开缺口");
-                        }
-                    }
-                }
-            }
-        }, handle -> {
+        return ops.submit(requestId, fingerprint, "playbackControl", List.of(target),
+                () -> requireReplay(sceneId, getSession(sceneId, sessionId), body), handle -> {
             ObjectNode s = sessions.get(sessionId);
-            String action = body.path("action").asText();
-            switch (action) {
-                case "PAUSE" -> s.put("state", "PAUSED");
-                case "RESUME" -> s.put("state", "ACTIVE");
-                case "RATE" -> s.put("rate", body.path("rate").asDouble());
-                case "SEEK" -> s.put("cursor", body.path("at").asText());
-                default -> throw V2Exception.invalidInput("无效回放控制动作: " + action, "/action");
+            synchronized (s) {
+                requireReplay(sceneId, s, body);
+                String action = body.path("action").asText();
+                if (!"LOCAL".equals(s.path("source").asText())) mediaGw.controlSession(sessionId, action, body);
+                switch (action) {
+                    case "PAUSE" -> s.put("state", "PAUSED");
+                    case "RESUME" -> s.put("state", "ACTIVE");
+                    case "SPEED" -> s.put("rate", body.path("rate").asDouble());
+                    case "SEEK" -> s.put("cursor", body.path("at").asText());
+                    default -> throw V2Exception.invalidInput("无效回放控制动作", "/action");
+                }
             }
-            mediaGw.controlSession(sessionId, action, body);
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("sessionId", sessionId));
         });
+    }
+
+    private record Release(boolean done, boolean changed, ObjectNode cleanup) {}
+
+    private Release release(String sceneId, String sessionId, ObjectNode session) {
+        synchronized (session) {
+            if ("RELEASED".equals(session.path("state").asText())) {
+                return new Release(true, false, session.get("cleanup") instanceof ObjectNode old
+                        ? old.deepCopy() : localRelease(false));
+            }
+            boolean local = "LOCAL".equals(session.path("source").asText());
+            session.put("state", "STOPPING");
+            ObjectNode cleanup;
+            try {
+                boolean external = "EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())
+                        || session.has("leaseId")
+                        || session.has("labId") && Optional.ofNullable(labs.get(session.path("labId").asText()))
+                        .map(l -> !"NOT_APPLICABLE".equals(l.externalView)).orElse(false);
+                ObjectNode observed = local ? null : mediaGw.stopSession(sessionId, external);
+                cleanup = observed == null ? localRelease(!local) : observed.deepCopy();
+                previews.releaseForSession(sceneId, sessionId);
+            } catch (RuntimeException failure) {
+                cleanup = localRelease(!local).put("local", "FAILED");
+            }
+            if (!cleanup.has("remaining")) cleanup.putArray("remaining");
+            boolean done = Set.of("RELEASED", "NOT_NEEDED").contains(cleanup.path("local").asText())
+                    && Set.of("RESTORED", "NOT_NEEDED").contains(cleanup.path("restored").asText())
+                    && !"PENDING".equals(cleanup.path("remote").asText()) && cleanup.path("remaining").isEmpty();
+            session.set("cleanup", cleanup.deepCopy());
+            if (done) session.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+            return new Release(done, true, cleanup);
+        }
+    }
+
+    private static ObjectNode localRelease(boolean protocol) {
+        ObjectNode cleanup = StrictJson.obj().put("local", "RELEASED")
+                .put("remote", protocol ? "UNCONFIRMED" : "NOT_NEEDED").put("restored", "NOT_NEEDED");
+        cleanup.putArray("remaining");
+        return cleanup;
     }
 
     public ObjectNode stopSession(OperationEngine ops, String requestId, String fingerprint,
@@ -677,19 +761,19 @@ public final class LabService {
         }, handle -> {
             ObjectNode s = sessions.get(sessionId);
             String lid = s.path("labId").asText(null);
-            boolean external = lid != null && labs.containsKey(lid) && isExternalPair(sceneId, labs.get(lid).pair);
-            ObjectNode gwCleanup = !"RELEASED".equals(s.path("state").asText())
-                    ? mediaGw.stopSession(sessionId, external) : null;
-            ObjectNode cleanup = gwCleanup != null ? gwCleanup.deepCopy()
-                    : (s.has("cleanup") ? (ObjectNode) s.get("cleanup").deepCopy()
-                    : StrictJson.obj().put("local", "RELEASED")
-                    .put("remote", external ? "UNCONFIRMED" : "CONFIRMED")
-                    .put("restored", "NOT_NEEDED"));
-            if (!cleanup.has("remaining")) cleanup.putArray("remaining");
-            if (!"RELEASED".equals(s.path("state").asText())) {
-                previews.releaseForSession(sceneId, sessionId);
-                s.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
-                s.set("cleanup", cleanup.deepCopy());
+            Release result = release(sceneId, sessionId, s);
+            ObjectNode cleanup = result.cleanup();
+            if (!result.done()) {
+                ObjectNode issue = StrictJson.obj().put("code", "RELEASE_PENDING").put("phase", "RELEASE")
+                        .put("message", "媒体资源尚未完全回收").put("retryable", true).put("next", "按同一会话 ID 重新执行停止");
+                ObjectNode stage = StrictJson.obj().put("phase", "RELEASE").put("state", "FAILED");
+                stage.set("issue", issue.deepCopy());
+                ObjectNode res = StrictJson.obj().put("state", "FAILED").put("effect", "PENDING");
+                res.set("target", target.deepCopy());
+                return OperationEngine.Outcome.of("FAILED", "PENDING", List.of(res), List.of(stage), issue,
+                        cleanup, Map.of("sessionId", sessionId));
+            }
+            if (result.changed()) {
                 if (lid != null && labs.containsKey(lid)) {
                     LabRecord l = labs.get(lid);
                     ObjectNode actor = peerSideTarget(l.pair);
@@ -1155,10 +1239,7 @@ public final class LabService {
         for (ObjectNode s : sessions.values()) {
             if (sceneId.equals(s.path("sceneId").asText()) && !"RELEASED".equals(s.path("state").asText())) {
                 String sid = s.path("sessionId").asText();
-                previews.releaseForSession(sceneId, sid);
-                ObjectNode cleanup = mediaGw.stopSession(sid, false);
-                s.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
-                if (cleanup != null) s.set("cleanup", cleanup.deepCopy());
+                release(sceneId, sid, s);
             }
         }
     }
