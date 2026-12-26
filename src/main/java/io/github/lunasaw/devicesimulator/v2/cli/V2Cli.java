@@ -1,14 +1,17 @@
 package io.github.lunasaw.devicesimulator.v2.cli;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.http.OpenApiCatalog;
+import io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidator;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
 import java.io.*;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.*;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -26,6 +29,7 @@ public final class V2Cli {
     private final PrintStream stderr;
     private final InputStream stdin;
     private final OpenApiCatalog catalog;
+    private final CliCredentials credentials = new CliCredentials();
 
     private V2Cli(PrintStream stdout, PrintStream stderr, InputStream stdin) {
         this.stdout = stdout;
@@ -47,13 +51,14 @@ public final class V2Cli {
             stdout.println(StrictJson.obj()
                     .put("contractVersion", catalog.contractVersion())
                     .put("operations", catalog.operations().size())
-                    .put("usage", "sim v2 <operationId|wait> --instance <file> --json [options]"));
+                    .put("usage", "sim v2 <operationId|wait> --instance <file> --json [options]")
+                    .put("body", "口令仅通过 --body - 或私有文件 --body @file 输入，禁止写入命令行"));
             return 0;
         }
         String action = args[0];
         Map<String, String> opts;
         try {
-            opts = parseArgs(args, action);
+            opts = parseArgs(args);
         } catch (CliArgError e) {
             printLocalError(2, e.getMessage());
             return 2;
@@ -69,28 +74,37 @@ public final class V2Cli {
         Properties inst;
         try {
             inst = loadInstance(Path.of(instancePath));
-        } catch (IOException e) {
-            printLocalError(3, "实例不可达: " + e.getMessage());
+        } catch (IOException | IllegalArgumentException | UnsupportedOperationException e) {
+            printLocalError(3, "实例不可达");
             return 3;
         }
 
         String baseUrl = "http://127.0.0.1:" + inst.getProperty("port");
         String token = inst.getProperty("token");
+        credentials.remember(token);
         String runId = inst.getProperty("runId");
         HttpClient client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build();
 
         try {
+            for (var option : opts.entrySet()) {
+                if (!"body".equals(option.getKey()) && credentials.sensitiveText(option.getValue())) {
+                    throw new CliArgError("选项值不允许携带凭据");
+                }
+            }
             if ("wait".equals(action)) {
                 return runWait(client, baseUrl, token, runId, opts, compactJson);
             }
             OpenApiCatalog.OpDef op = catalog.operation(action);
             if (op == null) {
-                printLocalError(2, "未知 v2 操作: " + action);
+                printLocalError(2, "未知 v2 操作，请检查操作名");
                 return 2;
             }
             return runOperation(client, baseUrl, token, runId, op, opts, compactJson);
         } catch (CliArgError e) {
             printLocalError(2, e.getMessage());
+            return 2;
+        } catch (IllegalArgumentException e) {
+            printLocalError(2, "参数格式无效，请检查请求标识和选项");
             return 2;
         } catch (HttpTimeoutException e) {
             printLocalError(5, "请求或等待超时");
@@ -112,17 +126,18 @@ public final class V2Cli {
         boolean execute = opts.remove("execute") != null;
         boolean confirm = opts.remove("confirm") != null;
         boolean async = opts.remove("async") != null;
-        String requestId = opts.remove("requestId");
         String revision = opts.remove("revision");
-        String planId = opts.remove("planId");
         String bodyArg = opts.remove("body");
         String outputArg = opts.remove("output");
         long timeoutMs = opts.containsKey("timeout") ? parseDurationMs(opts.remove("timeout")) : 30_000L;
 
+        // Sending PREVIEW to an ordinary write handler would execute the action.
+        if (preview && !op.supportsPreview()) throw new CliArgError("此操作不支持 --preview");
         if (preview && execute) throw new CliArgError("--preview 与 --execute 互斥");
         if (preview && confirm) throw new CliArgError("--preview 不能与 --confirm 同时使用");
         if (preview && async) throw new CliArgError("--preview 不能与 --async 同时使用");
 
+        String lookupKey = opts.get("requestId");
         // Resolve path params
         String resolvedPath = op.pathTemplate();
         for (String pName : op.pathParamNames()) {
@@ -130,6 +145,11 @@ public final class V2Cli {
             if (val == null || val.isBlank()) throw new CliArgError("缺少路径参数 --" + pName);
             resolvedPath = resolvedPath.replace("{" + pName + "}", URLEncoder.encode(val, StandardCharsets.UTF_8));
         }
+
+        // byRequest and allocations use these names in their paths, not as control headers.
+        String requestId = op.writeOp() ? opts.remove("requestId") : null;
+        String planId = op.supportsPreview() ? opts.remove("planId") : null;
+        if ("GET".equals(op.method()) && bodyArg != null) throw new CliArgError("读取操作不接受 --body");
 
         // Resolve query params
         StringBuilder qs = new StringBuilder();
@@ -150,7 +170,7 @@ public final class V2Cli {
         }
 
         if (!opts.isEmpty()) {
-            throw new CliArgError("未知选项: --" + opts.keySet().iterator().next());
+            throw new CliArgError("未知选项，请检查操作参数");
         }
 
         // Streaming binary previewContent requires --output
@@ -163,14 +183,17 @@ public final class V2Cli {
                     .GET().build();
             HttpResponse<byte[]> resp = client.send(req, HttpResponse.BodyHandlers.ofByteArray());
             if (resp.statusCode() != 200) {
-                JsonNode errNode = StrictJson.MAPPER.readTree(resp.body());
+                JsonNode errNode = readObject(new String(resp.body(), StandardCharsets.UTF_8));
                 emit(errNode, compactJson);
                 return mapHttpErrorExitCode(resp.statusCode(), errNode);
             }
+            String cType = resp.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].strip();
+            JsonNode formats = catalog.root().path("paths").path(op.pathTemplate()).path("get")
+                    .path("responses").path("200").path("content");
+            if (!formats.has(cType.toLowerCase(Locale.ROOT))) throw new IOException("非预期的预览格式");
             Path outFile = Path.of(outputArg);
             if (outFile.getParent() != null) Files.createDirectories(outFile.getParent());
             Files.write(outFile, resp.body());
-            String cType = resp.headers().firstValue("Content-Type").orElse("application/octet-stream").split(";", 2)[0].strip();
             String previewId = resolvedPath.substring(resolvedPath.indexOf("/previews/") + 10, resolvedPath.lastIndexOf("/content"));
             ObjectNode summary = StrictJson.obj()
                     .put("previewId", previewId)
@@ -205,22 +228,32 @@ public final class V2Cli {
         }
 
         HttpResponse<String> resp = client.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        JsonNode node = StrictJson.MAPPER.readTree(resp.body());
+        JsonNode node = readObject(resp.body());
 
         if (resp.statusCode() >= 400) {
             emit(node, compactJson);
             return mapHttpErrorExitCode(resp.statusCode(), node);
+        }
+        if ("byRequest".equals(op.operationId()) && !lookupKey.equals(node.path("requestId").textValue())) {
+            throw new IOException("请求标识不匹配");
         }
         if (preview) {
             emit(node, compactJson);
             return node.path("executable").asBoolean(false) ? 0 : 4;
         }
         if (resp.statusCode() == 202) {
-            if (async) {
-                emit(node, compactJson);
-                return 7;
+            JsonNode receipt = op.responseSchemas().get(202);
+            if (receipt == null || !new OpenApiSchemaValidator(catalog).validate(receipt, node).isEmpty()
+                    || !runId.equals(node.path("runId").textValue()) || requestId == null
+                    || !requestId.equals(node.path("requestId").textValue())) {
+                throw new IOException("回执不匹配");
             }
-            String opId = node.path("operationId").asText();
+            String opId = node.path("operationId").textValue();
+            if (async) {
+                int exit = TERMINAL_OP_STATES.contains(node.path("state").textValue()) ? mapTerminalOpExitCode(node) : 7;
+                emit(node, compactJson);
+                return exit;
+            }
             return waitForOperation(client, baseUrl, token, runId, opId, timeoutMs, compactJson);
         }
         emit(node, compactJson);
@@ -236,15 +269,15 @@ public final class V2Cli {
         String sceneId = opts.remove("sceneId");
         String sessionId = opts.remove("sessionId");
         String taskId = opts.remove("taskId");
-        if (!opts.isEmpty()) throw new CliArgError("wait 未知选项: --" + opts.keySet().iterator().next());
+        if (!opts.isEmpty()) throw new CliArgError("wait 未知选项");
 
-        if (opId != null) {
+        if (opId != null && sessionId == null && taskId == null && "terminal".equals(targetCond)) {
             return waitForOperation(client, baseUrl, token, runId, opId, timeoutMs, compactJson);
         }
-        if (sessionId != null && sceneId != null) {
+        if (sessionId != null && sceneId != null && opId == null && taskId == null) {
             return waitForSession(client, baseUrl, token, runId, sceneId, sessionId, targetCond, timeoutMs, compactJson);
         }
-        if (taskId != null && sceneId != null) {
+        if (taskId != null && sceneId != null && opId == null && sessionId == null && "terminal".equals(targetCond)) {
             return waitForTask(client, baseUrl, token, runId, sceneId, taskId, timeoutMs, compactJson);
         }
         throw new CliArgError("wait 需要 --operationId，或 --sceneId 加 --sessionId / --taskId");
@@ -257,10 +290,13 @@ public final class V2Cli {
         JsonNode last = null;
         while (true) {
             HttpResponse<String> r = sendGet(client, baseUrl + "/sim/v2/operations/" + URLEncoder.encode(opId, StandardCharsets.UTF_8), token, runId, deadline);
-            last = StrictJson.MAPPER.readTree(r.body());
+            last = readObject(r.body());
             if (r.statusCode() >= 400) {
                 emit(last, compactJson);
                 return mapHttpErrorExitCode(r.statusCode(), last);
+            }
+            if (!opId.equals(last.path("operationId").textValue()) || !runId.equals(last.path("runId").textValue())) {
+                throw new IOException("操作标识或运行代不匹配");
             }
             String state = last.path("state").asText();
             if (TERMINAL_OP_STATES.contains(state)) {
@@ -283,7 +319,7 @@ public final class V2Cli {
                 + "/sessions/" + URLEncoder.encode(sessionId, StandardCharsets.UTF_8);
         while (true) {
             HttpResponse<String> r = sendGet(client, url, token, runId, deadline);
-            JsonNode last = StrictJson.MAPPER.readTree(r.body());
+            JsonNode last = readObject(r.body());
             if (r.statusCode() >= 400) {
                 emit(last, compactJson);
                 return mapHttpErrorExitCode(r.statusCode(), last);
@@ -316,7 +352,7 @@ public final class V2Cli {
                 + "/tasks/" + URLEncoder.encode(taskId, StandardCharsets.UTF_8);
         while (true) {
             HttpResponse<String> r = sendGet(client, url, token, runId, deadline);
-            JsonNode last = StrictJson.MAPPER.readTree(r.body());
+            JsonNode last = readObject(r.body());
             if (r.statusCode() >= 400) {
                 emit(last, compactJson);
                 return mapHttpErrorExitCode(r.statusCode(), last);
@@ -382,28 +418,54 @@ public final class V2Cli {
                 || "FAILED".equals(restored) || "PARTIAL".equals(restored);
     }
 
-    private String resolveBody(String bodyArg) throws IOException {
-        if (bodyArg == null) return "{}";
-        if ("-".equals(bodyArg)) return new String(stdin.readAllBytes(), StandardCharsets.UTF_8);
-        if (bodyArg.startsWith("@")) return Files.readString(Path.of(bodyArg.substring(1)), StandardCharsets.UTF_8);
-        return bodyArg;
+    private static JsonNode readObject(String json) throws IOException {
+        JsonNode node = StrictJson.MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(json);
+        if (node == null || !node.isObject()) throw new IOException("无效 JSON 对象");
+        return node;
     }
 
-    private Map<String, String> parseArgs(String[] args, String action) {
+    private String resolveBody(String bodyArg) {
+        if (bodyArg == null) return "{}";
+        boolean privateInput = "-".equals(bodyArg);
+        String json = bodyArg;
+        try {
+            if (privateInput) {
+                json = readUtf8(stdin);
+            } else if (bodyArg.startsWith("@")) {
+                Path file = Path.of(bodyArg.substring(1));
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new CliArgError("请使用普通请求文件");
+                var permissions = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
+                privateInput = PosixFilePermissions.fromString("rw-------").containsAll(permissions);
+                try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                    json = readUtf8(in);
+                }
+            }
+            credentials.checkInput(readObject(json), privateInput);
+            return json;
+        } catch (IOException | UnsupportedOperationException e) {
+            throw new CliArgError("无法读取请求体，请检查文件权限和 UTF-8 JSON 对象格式");
+        }
+    }
+
+    private static String readUtf8(InputStream input) throws IOException {
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(input.readAllBytes())).toString();
+    }
+
+    private Map<String, String> parseArgs(String[] args) {
         Map<String, String> opts = new LinkedHashMap<>();
         for (int i = 1; i < args.length; i++) {
             String raw = args[i];
             if (!raw.startsWith("--") || raw.length() <= 2) {
-                throw new CliArgError("期望长选项 --<name>，收到: " + raw);
+                throw new CliArgError("期望长选项 --<name>");
             }
             String key = raw.substring(2);
             if (BOOLEAN_FLAGS.contains(key)) {
-                if (opts.putIfAbsent(key, "true") != null) throw new CliArgError("重复选项: --" + key);
+                if (opts.putIfAbsent(key, "true") != null) throw new CliArgError("请勿重复指定选项");
             } else {
-                if (i + 1 >= args.length || args[i + 1].startsWith("--") && !args[i + 1].equals("-")) {
-                    throw new CliArgError("选项 --" + key + " 缺少值");
+                if (i + 1 >= args.length || args[i + 1].startsWith("--")) {
+                    throw new CliArgError("选项缺少值，请使用 --<name> <value>");
                 }
-                if (opts.putIfAbsent(key, args[++i]) != null) throw new CliArgError("重复选项: --" + key);
+                if (opts.putIfAbsent(key, args[++i]) != null) throw new CliArgError("请勿重复指定选项");
             }
         }
         return opts;
@@ -411,7 +473,7 @@ public final class V2Cli {
 
     private static long parseDurationMs(String raw) {
         if (raw == null || !raw.matches("[0-9]{1,8}(ms|s|m|h)")) {
-            throw new CliArgError("无效 --timeout 格式: " + raw);
+            throw new CliArgError("无效 --timeout 格式，请指定 ms、s、m 或 h");
         }
         long mult = raw.endsWith("ms") ? 1 : raw.endsWith("s") ? 1000 : raw.endsWith("m") ? 60_000 : 3_600_000;
         long n = Long.parseLong(raw.replaceAll("[a-z]+$", "")) * mult;
@@ -427,21 +489,25 @@ public final class V2Cli {
         }
         Properties p = new Properties();
         try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { p.load(in); }
-        if (p.getProperty("port", "").isBlank() || p.getProperty("token", "").isBlank() || p.getProperty("runId", "").isBlank()) {
+        String port = p.getProperty("port", "");
+        if (!port.matches("[1-9][0-9]{0,4}") || Integer.parseInt(port) > 65535
+                || !p.getProperty("token", "").matches("[!-~]+") || !p.getProperty("runId", "").matches("[!-~]+")) {
             throw new IOException("invalid instance descriptor");
         }
         return p;
     }
 
     private void emit(JsonNode node, boolean compact) {
-        stdout.println(compact ? node.toString() : node.toPrettyString());
+        JsonNode output = node.deepCopy();
+        credentials.redact(output);
+        stdout.println(compact ? output.toString() : output.toPrettyString());
     }
 
     private void printLocalError(int code, String message) {
         stdout.println(StrictJson.obj().put("exitCode", code).put("message", message).toString());
     }
 
-    private static final class CliArgError extends RuntimeException {
+    static final class CliArgError extends RuntimeException {
         CliArgError(String msg) { super(msg); }
     }
 }
