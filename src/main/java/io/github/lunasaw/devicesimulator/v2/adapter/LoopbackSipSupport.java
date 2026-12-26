@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import gov.nist.javax.sip.message.SIPMessage;
 import gov.nist.javax.sip.parser.StringMsgParser;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.gb28181.common.entity.control.instruction.PTZInstructionFormat;
 import io.github.lunasaw.sip.common.utils.SipDigestUtils;
 import io.github.lunasaw.sip.common.utils.SipRequestUtils;
@@ -363,17 +364,24 @@ final class LoopbackSipSupport {
         private int cseq;
         private volatile boolean closed;
 
-        RtspClientHandle(URI uri, boolean udp, int connectTimeoutMs) throws IOException {
-            if (!"rtsp".equalsIgnoreCase(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost())) {
-                throw new IOException("RTSP loopback client restricted to 127.0.0.1");
+        RtspClientHandle(URI uri, boolean udp, int connectTimeoutMs, DeploymentPolicy policy) throws IOException {
+            if (uri == null || !"rtsp".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null
+                    || uri.getFragment() != null || !policy.isHostAllowed(uri.getHost())
+                    || uri.getPort() == 0 || uri.getPort() > 65535) {
+                throw new IOException("RTSP target denied");
             }
             this.uri = uri;
             this.udp = udp;
             this.socket = new Socket();
-            this.socket.connect(new InetSocketAddress(uri.getHost(), uri.getPort()), connectTimeoutMs);
-            this.socket.setSoTimeout(Math.max(500, connectTimeoutMs));
-            this.in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-            this.out = new DataOutputStream(socket.getOutputStream());
+            try {
+                this.socket.connect(new InetSocketAddress(uri.getHost(), uri.getPort() < 0 ? 554 : uri.getPort()), connectTimeoutMs);
+                this.socket.setSoTimeout(Math.max(500, connectTimeoutMs));
+                this.in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+                this.out = new DataOutputStream(socket.getOutputStream());
+            } catch (IOException | RuntimeException failure) {
+                socket.close();
+                throw failure;
+            }
         }
 
         void setupAndPlay() throws IOException {
@@ -384,7 +392,7 @@ final class LoopbackSipSupport {
             }
             URI track = URI.create(uri.toASCIIString().replaceFirst("/$", "") + "/trackID=0");
             if (udp) {
-                this.udpRx = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
+                this.udpRx = new DatagramSocket(new InetSocketAddress(socket.getLocalAddress(), 0));
                 int p = this.udpRx.getLocalPort();
                 request("SETUP", track, "Transport: RTP/AVP/UDP;unicast;client_port=" + p + "-" + (p + 1) + "\r\n");
             } else {

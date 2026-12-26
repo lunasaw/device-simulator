@@ -69,7 +69,6 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
     private final Map<String, SharedOnvifGroup> sharedGroups = new HashMap<>();
     private final ScheduledThreadPoolExecutor scheduler;
     private final AtomicBoolean closed = new AtomicBoolean();
-    private volatile LoopbackRtspServer rtspServer;
 
     private static final class SharedOnvifGroup {
         final OnvifServerGroup group;
@@ -94,13 +93,6 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         registry.attachStateBridge(bridge);
     }
 
-    private synchronized LoopbackRtspServer ensureRtspServer() throws IOException {
-        if (rtspServer == null) {
-            rtspServer = new LoopbackRtspServer(registry);
-        }
-        return rtspServer;
-    }
-
     @Override
     public synchronized void startProtocol(String deviceId, String protocol, ObjectNode activeConfig, long generation) {
         if (closed.get()) throw new IllegalStateException("DeviceProtocolGateway is closed");
@@ -116,15 +108,17 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
     @Override
     public synchronized void stopProtocol(String deviceId, String protocol, long generation) {
         if ("GB28181".equals(protocol)) {
-            GbDeviceRuntime rt = gbRuntimes.remove(deviceId);
-            if (rt != null) rt.close();
+            GbDeviceRuntime rt = gbRuntimes.get(deviceId);
+            if (rt == null || rt.generation != generation) return;
+            gbRuntimes.remove(deviceId);
+            rt.close();
             registry.unregisterGbDevice(deviceId);
         } else if ("ONVIF".equals(protocol)) {
-            OnvifDeviceRuntime rt = onvifRuntimes.remove(deviceId);
-            if (rt != null) rt.close();
+            OnvifDeviceRuntime rt = onvifRuntimes.get(deviceId);
+            if (rt == null || rt.generation != generation) return;
+            onvifRuntimes.remove(deviceId);
+            rt.close();
             registry.unregisterOnvifDevice(deviceId);
-            LoopbackRtspServer rs = rtspServer;
-            if (rs != null) rs.unpublishDevice(deviceId);
         }
     }
 
@@ -284,7 +278,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
         // 5. SETUP + 6. FIRST_PACKET + 7. DECODE (real RTSP/1.0 TCP interleaved receive & H.264 decode)
         var probeBuf = new LoopbackProtocolRegistry.SessionMediaBuffer("probe-" + nvrId + "-" + channelId, ipcId, channelId, "ONVIF");
-        try (var rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, false, 1200)) {
+        try (var rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, false, 1200, registry.policy())) {
             rtsp.setupAndPlay();
             stages.add(StrictJson.obj().put("phase", "SETUP").put("state", "SUCCEEDED"));
             rtsp.receiveInto(probeBuf, 800);
@@ -315,6 +309,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
     private void startOrUpdateGb(String deviceId, ObjectNode activeConfig, long generation) {
         GbDeviceRuntime existing = gbRuntimes.get(deviceId);
+        if (existing != null && existing.generation > generation) return;
         String bindIp = resolveBindIp(activeConfig);
         Integer explicitPort = activeConfig.path("network").has("sipPort")
                 ? activeConfig.path("network").path("sipPort").asInt() : null;
@@ -345,15 +340,27 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
     private void startOrUpdateOnvif(String deviceId, ObjectNode activeConfig, long generation) {
         OnvifDeviceRuntime existing = onvifRuntimes.get(deviceId);
+        if (existing != null && existing.generation > generation) return;
         String bindIp = resolveBindIp(activeConfig);
         JsonNode net = activeConfig.path("network");
         boolean shared = "SHARED_LISTENER".equals(net.path("mode").asText());
+        // onvif-server 0.1.4 requires a concrete address. Its shared group is loopback-only.
+        String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, net);
+        if ("0.0.0.0".equals(bindIp)) {
+            bindIp = advertisedIp;
+            registry.policy().validateBindAddress(bindIp, "/network/advertisedIp");
+        }
+        if (shared && (!"127.0.0.1".equals(bindIp) || !"127.0.0.1".equals(advertisedIp))) {
+            throw io.github.lunasaw.devicesimulator.v2.http.V2Exception.unprocessable(
+                    "UNSUPPORTED", "共享 ONVIF 监听仅支持回环", "跨机请改用独立 ONVIF 监听");
+        }
         String listenerId = shared ? net.path("listenerId").asText("default") : null;
         Integer explicitPort = net.has("onvifPort") ? net.path("onvifPort").asInt() : null;
         String epr = activeConfig.path("identity").path("onvifUuid").asText("urn:uuid:" + UUID.randomUUID());
 
         if (existing != null) {
             boolean listenerChanged = !existing.bindIp.equals(bindIp)
+                    || !existing.rtsp.advertisedIp().equals(advertisedIp)
                     || (explicitPort != null && explicitPort != existing.httpPort)
                     || existing.shared != shared
                     || !Objects.equals(existing.listenerId, listenerId)
@@ -379,8 +386,15 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
     private OnvifDeviceRuntime startOnvifRuntime(String deviceId, String bindIp, int httpPort, boolean shared,
                                                  String listenerId, String epr, ObjectNode activeConfig, long generation) {
         try {
-            LoopbackRtspServer rtsp = ensureRtspServer();
-            return new OnvifDeviceRuntime(deviceId, bindIp, httpPort, shared, listenerId, epr, activeConfig, generation, rtsp);
+            // The reader routes and listener belong to this generation, including on failed rebind.
+            String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, activeConfig.path("network"));
+            LoopbackRtspServer rtsp = new LoopbackRtspServer(registry, bindIp, advertisedIp);
+            try {
+                return new OnvifDeviceRuntime(deviceId, bindIp, httpPort, shared, listenerId, epr, activeConfig, generation, rtsp);
+            } catch (IOException | RuntimeException failure) {
+                rtsp.close();
+                throw failure;
+            }
         } catch (IOException ex) {
             throw new IllegalStateException("ONVIF listener bind failed on " + bindIp + ":" + httpPort + ": " + ex.getMessage(), ex);
         }
@@ -410,9 +424,6 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             sharedGroups.clear();
         }
-        LoopbackRtspServer rs = rtspServer;
-        rtspServer = null;
-        if (rs != null) rs.close();
         scheduler.shutdownNow();
     }
 
@@ -422,7 +433,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         final String deviceId;
         final String gbId;
         final String bindIp;
-        final String advertisedIp;
+        volatile String advertisedIp;
         final int localPort;
         final DatagramSocket socket;
         volatile ObjectNode activeConfig;
@@ -563,8 +574,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         }
 
         void updateConfig(ObjectNode nextConfig, long gen) {
+            this.advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, nextConfig.path("network"));
             this.activeConfig = nextConfig.deepCopy();
             this.generation = gen;
+            registry.registerGbDevice(endpoint());
             // Remove bindings for uppers removed from config; keep untouched bindings alive.
             Set<String> keepPeers = new java.util.HashSet<>();
             for (JsonNode up : nextConfig.path("uppers")) {
@@ -1238,15 +1251,15 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
             publishRtspRoutes(activeConfig);
             URI firstMain = mainRtspByChannel.values().stream().findFirst()
-                    .orElse(rtsp.publish(deviceId, "C1", "main"));
+                    .orElseThrow();
             URI firstSub = subRtspByChannel.values().stream().findFirst()
-                    .orElse(rtsp.publish(deviceId, "C1", "sub"));
+                    .orElseThrow();
             String model = activeConfig.path("identity").path("model").asText(activeConfig.path("kind").asText("IPC"));
             String serial = activeConfig.path("identity").path("serial").asText("SN-" + deviceId);
             UUID uuid = parseEprUuid(epr, deviceId);
 
             OnvifServer.Config cfg = new OnvifServer.Config(
-                    bindIp, requestedHttpPort, 0, firstMain, firstSub, model, username, password, false);
+                    bindIp, shared ? 0 : requestedHttpPort, 0, firstMain, firstSub, model, username, password, false);
             OnvifServer.Identity identity = new OnvifServer.Identity(uuid, serial);
             V2OnvifBridge bridgeAdapter = new V2OnvifBridge();
             OnvifServer.Extensions extensions = new OnvifServer.Extensions(
@@ -1278,6 +1291,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         }
 
         private void publishRtspRoutes(ObjectNode cfg) {
+            rtsp.unpublishDevice(deviceId);
             mainRtspByChannel.clear();
             subRtspByChannel.clear();
             JsonNode channels = cfg.path("channels");
@@ -1371,6 +1385,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             try {
                 server.close();
             } finally {
+                rtsp.close();
                 registry.onSocketClosed();
                 if (sharedGroupKey != null) releaseSharedGroup(sharedGroupKey);
             }

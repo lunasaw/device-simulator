@@ -44,18 +44,14 @@ public final class ResourceRegistry {
     public synchronized int reserve(String ip, Integer requestedPort, String transport, String purpose,
                                     boolean shared, String listenerId, ObjectNode owner) {
         String bindIp = (ip == null || ip.isBlank()) ? "127.0.0.1" : ip;
+        policy.validateBindAddress(bindIp, "/network/bindIp");
         String ownerId = owner.path("id").asText();
         int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport);
 
         Key key = new Key(bindIp, port, transport);
-        Key wildcard = new Key("0.0.0.0", port, transport);
         Entry existing = entries.get(key);
-        if (existing == null && !"0.0.0.0".equals(bindIp)) {
-            Entry wc = entries.get(wildcard);
-            if (wc != null && !wc.owners.containsKey(ownerId)) {
-                throw conflictError(wc);
-            }
-        }
+        Entry other = overlappingAddress(bindIp, port, transport, null);
+        if (other != null) throw conflictError(other);
         if (existing != null) {
             if (existing.owners.containsKey(ownerId)) return port;
             if (shared && existing.shared && Objects.equals(existing.listenerId, listenerId)
@@ -95,7 +91,10 @@ public final class ResourceRegistry {
 
     public synchronized Optional<ObjectNode> findConflict(String ip, int port, String transport,
                                                           boolean shared, String listenerId, String ignoreOwnerId) {
-        Entry e = entries.get(new Key(ip == null ? "127.0.0.1" : ip, port, transport));
+        String bindIp = ip == null || ip.isBlank() ? "127.0.0.1" : ip;
+        Entry other = overlappingAddress(bindIp, port, transport, ignoreOwnerId);
+        if (other != null) return Optional.of(toPortNode(other));
+        Entry e = entries.get(new Key(bindIp, port, transport));
         if (e == null) return Optional.empty();
         if (e.owners.size() == 1 && e.owners.containsKey(ignoreOwnerId)) return Optional.empty();
         if (shared && e.shared && Objects.equals(e.listenerId, listenerId)) return Optional.empty();
@@ -134,6 +133,20 @@ public final class ResourceRegistry {
         return out;
     }
 
+    /** A wildcard conflicts with any specific address, regardless of reservation order. */
+    private Entry overlappingAddress(String ip, int port, String transport, String ignoreOwnerId) {
+        if (!"0.0.0.0".equals(ip)) {
+            Entry any = entries.get(new Key("0.0.0.0", port, transport));
+            return any != null && (any.owners.size() != 1 || !any.owners.containsKey(ignoreOwnerId)) ? any : null;
+        }
+        for (Entry e : entries.values()) {
+            if (e.ip.equals(ip) || e.port != port || !e.transport.equals(transport)) continue;
+            if (e.owners.size() == 1 && e.owners.containsKey(ignoreOwnerId)) continue;
+            return e;
+        }
+        return null;
+    }
+
     private int allocateAutoPort(String ip, String transport) {
         ObjectNode active = settings.activeSettings();
         int first = active.path("portFirst").asInt(5000);
@@ -141,7 +154,8 @@ public final class ResourceRegistry {
         int span = Math.max(1, last - first + 1);
         for (int i = 0; i < span; i++) {
             int candidate = first + Math.floorMod(nextAutoPort - first + i, span);
-            if (!entries.containsKey(new Key(ip, candidate, transport))) {
+            if (!entries.containsKey(new Key(ip, candidate, transport))
+                    && overlappingAddress(ip, candidate, transport, null) == null) {
                 nextAutoPort = candidate + 1;
                 return candidate;
             }

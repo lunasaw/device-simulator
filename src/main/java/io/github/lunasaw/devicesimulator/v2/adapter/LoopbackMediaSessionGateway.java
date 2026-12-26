@@ -306,7 +306,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         boolean useUdp = "RTSP_UDP".equalsIgnoreCase(ctx.transport()) || "UDP".equalsIgnoreCase(ctx.transport());
         LoopbackSipSupport.RtspClientHandle rtsp;
         try {
-            rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, useUdp, Math.max(800, Math.min(ctx.observationMs(), 3000)));
+            rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, useUdp, Math.max(800, Math.min(ctx.observationMs(), 3000)), registry.policy());
             registry.onSocketOpened();
             rtsp.setupAndPlay();
         } catch (IOException ex) {
