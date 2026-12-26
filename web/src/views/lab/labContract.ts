@@ -40,7 +40,7 @@ export function deviceIdOf(d: DS2Device | null | undefined): string {
 
 export function deviceNameOf(d: DS2Device | null | undefined): string {
   if (!d) return '';
-  return str(d.saved?.name) || str((d.status as Loose | undefined)?.name) || deviceIdOf(d);
+  return str(d.active?.name) || str(d.status?.name) || deviceIdOf(d);
 }
 
 export function isDeviceOn(d: DS2Device | null | undefined): boolean {
@@ -53,13 +53,10 @@ export function channelsOf(d: DS2Device | null | undefined): Loose[] {
   return Array.isArray(list) ? (list as Loose[]) : [];
 }
 
-export function firstChannelId(d: DS2Device | null | undefined): string {
-  return str(channelsOf(d)[0]?.channelId);
-}
-
 export function channelOf(d: DS2Device | null | undefined, channelId?: string): Loose | null {
-  const list = channelsOf(d);
-  return list.find((c) => str(c.channelId) === channelId) || list[0] || null;
+  if (!channelId) return null;
+  const matches = channelsOf(d).filter((c) => c.channelId === channelId);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function channelSupportsPtz(d: DS2Device | null | undefined, channelId?: string): boolean {
@@ -84,11 +81,12 @@ export function ptzPoseOf(d: DS2Device | null | undefined, channelId?: string): 
   };
 }
 
-/** Device-side GB binding toward the given peer (only falls back to bindings[0] when peerId is omitted). */
+/** Device-side GB binding toward the given peer (ambiguous bindings never resolve). */
 export function bindingFor(d: DS2Device | null | undefined, peerId?: string): Loose | null {
   const status = (d?.status || {}) as Loose;
   const bindings = (Array.isArray(status.bindings) ? status.bindings : Array.isArray(status.uppers) ? status.uppers : []) as Loose[];
-  return (peerId ? bindings.find((b) => str(b.peerId) === peerId) : bindings[0]) || null;
+  const matches = peerId === undefined ? bindings : bindings.filter((b) => b.peerId === peerId);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function bindingIdFor(d: DS2Device | null | undefined, peerId?: string): string {
@@ -168,7 +166,7 @@ export function peerIdOf(p: DS2Peer | null | undefined): string {
 
 function peerField(p: DS2Peer | null | undefined, key: string): string {
   if (!p) return '';
-  return str((p.saved as Loose | undefined)?.[key]) || str((p.status as Loose | undefined)?.[key]);
+  return str(p.active?.[key]) || str(p.status?.[key]);
 }
 
 export function peerNameOf(p: DS2Peer | null | undefined): string {
@@ -199,8 +197,10 @@ export function protocolForPeer(p: DS2Peer | null | undefined): LabProtocol {
  * Orientation follows the backend quick-pair: GB28181 device registers to the upper (device→peer);
  * ONVIF client queries the device (peer→device).
  */
-export function buildLabPair(sceneId: string, protocol: LabProtocol, deviceId: string, peerId: string, channelId?: string): LabPair {
-  const dev: LabTargetRef = { kind: 'DEVICE', id: deviceId, sceneId };
+export function buildLabPair(sceneId: string, protocol: LabProtocol, managed: string | Pick<LabTargetRef, 'kind' | 'id'>, peerId: string, channelId?: string): LabPair {
+  const dev: LabTargetRef = typeof managed === 'string'
+    ? { kind: 'DEVICE', id: managed, sceneId }
+    : { kind: managed.kind, id: managed.id, sceneId };
   const peer: LabTargetRef = { kind: 'PEER', id: peerId, sceneId };
   const pair: LabPair =
     protocol === 'ONVIF'
@@ -210,12 +210,10 @@ export function buildLabPair(sceneId: string, protocol: LabProtocol, deviceId: s
   return pair;
 }
 
-export function pairSide(lab: Pick<DS2Lab, 'pair'> | null | undefined, kind: 'DEVICE' | 'PEER'): string {
-  const pair = lab?.pair;
-  if (!pair) return '';
-  if (pair.initiator?.kind === kind) return str(pair.initiator.id);
-  if (pair.responder?.kind === kind) return str(pair.responder.id);
-  return '';
+export function pairSides(pair: DS2Lab['pair']) {
+  return pair.protocol === 'ONVIF'
+    ? { managed: pair.responder, controller: pair.initiator }
+    : { managed: pair.initiator, controller: pair.responder };
 }
 
 // ---------------------------------------------------------------- request bodies (frozen contract)
@@ -256,12 +254,13 @@ export function defaultQueryType(protocol: LabProtocol): string {
   return protocol === 'ONVIF' ? 'PROFILES' : 'CATALOG';
 }
 
-export function queryBody(type: string, window?: { start: string; end: string } | null) {
+export function queryBody(type: string, window?: { start: string; end: string } | null, profileToken?: string) {
   if (type === 'RECORDINGS') {
     if (!window) throw new Error('录像检索需要设备存储时间窗');
     return { type, window };
   }
-  if (type === 'STREAM_URI') return { type, stream: 'MAIN' };
+  if (type === 'STREAM_URI') return profileToken ? { type, profileToken } : { type, stream: 'MAIN' };
+  if (profileToken && ['PTZ_STATUS', 'PRESETS'].includes(type)) return { type, profileToken };
   return { type };
 }
 
@@ -272,6 +271,7 @@ export function playBody(opts: {
   stream?: 'MAIN' | 'SUB';
   window?: { start: string; end: string } | null;
   observationMs?: number;
+  profileToken?: string;
 }) {
   const type = opts.type || 'LIVE';
   let media: Record<string, unknown>;
@@ -282,7 +282,7 @@ export function playBody(opts: {
   } else if (type === 'TALK' || type === 'BROADCAST') {
     media = { type, audio: 'BUILTIN' };
   } else {
-    media = { type: 'LIVE', stream: opts.stream || 'MAIN' };
+    media = opts.profileToken ? { type: 'LIVE', profileToken: opts.profileToken } : { type: 'LIVE', stream: opts.stream || 'MAIN' };
   }
   return { media, observationMs: opts.observationMs ?? 3000 };
 }

@@ -53,13 +53,14 @@ export function buildLabReuseKey(pair: {
 }
 
 function reuseKeyOf(sceneId: string, pair: DS2Lab['pair']): string {
-  return buildLabReuseKey({
+  const key = buildLabReuseKey({
     sceneId,
     protocol: pair.protocol,
-    initiatorId: pair.initiator?.id,
-    responderId: pair.responder?.id,
+    initiatorId: pair.initiator?.kind + ':' + pair.initiator?.id,
+    responderId: pair.responder?.kind + ':' + pair.responder?.id,
     channelId: pair.channelId,
   });
+  return [key, pair.leaseId, pair.managedRole, pair.profileToken].join('|');
 }
 
 export const useLabStore = defineStore('lab', () => {
@@ -77,13 +78,14 @@ export const useLabStore = defineStore('lab', () => {
   const lastOptions = ref<LabRefreshOptions>({});
   let timelineKey = '';
   let timelineReqSeq = 0;
+  let labsReqSeq = 0;
   const MAX_TIMELINE_EVENTS = 500;
 
   const activeTab = computed(() => tabs.value.find((t) => t.lab.labId === activeLabId.value) || null);
 
   function upsertTab(lab: DS2Lab): LabTabState {
     const reuseKey = reuseKeyOf(lab.sceneId, lab.pair);
-    const existing = tabs.value.find((t) => t.lab.labId === lab.labId || t.reuseKey === reuseKey);
+    const existing = tabs.value.find((t) => t.lab.labId === lab.labId && t.lab.viewId === lab.viewId);
     if (existing) {
       existing.lab = lab;
       existing.reuseKey = reuseKey;
@@ -133,9 +135,11 @@ export const useLabStore = defineStore('lab', () => {
     };
   }
 
-  async function loadSceneLabs(scene: string, opts: LabRefreshOptions = lastOptions.value): Promise<void> {
+  async function loadSceneLabs(scene: string, opts: LabRefreshOptions = lastOptions.value, focus?: string): Promise<void> {
     if (!scene) return;
-    if (scene !== sceneId.value) {
+    const request = ++labsReqSeq;
+    if (scene !== sceneId.value || opts.viewId !== lastOptions.value.viewId) {
+      sessions.value = [];
       tabs.value = [];
       activeLabId.value = '';
       sceneId.value = scene;
@@ -147,21 +151,23 @@ export const useLabStore = defineStore('lab', () => {
     lastOptions.value = opts;
     const [labRes, sessRes] = await Promise.all([
       ds2Api
-        .labs<DS2ListResponse<DS2Lab>>({ pathParams: { sceneId: scene }, query: { viewId: opts.viewId } })
+        .labs<DS2ListResponse<DS2Lab>>({ pathParams: { sceneId: scene }, query: { viewId: opts.viewId, limit: 200 } })
         .catch(() => ({ items: [] as DS2Lab[] })),
       ds2Api
         .sessions<DS2ListResponse<DS2Session>>({ pathParams: { sceneId: scene }, query: { limit: 200 } })
         .catch(() => ({ items: [] as DS2Session[] })),
     ]);
-    const openLabs = (labRes.items || []).filter((lab) => !lab.closedAt);
+    if (request !== labsReqSeq) return;
+    const openLabs = (labRes.items || []).filter((lab) => !lab.closedAt && lab.sceneId === scene
+      && (!opts.viewId || lab.viewId === opts.viewId));
     for (const lab of openLabs) upsertTab(lab);
     // Drop tabs whose lab was closed or belongs to another view.
     const openIds = new Set(openLabs.map((l) => l.labId));
     tabs.value = tabs.value.filter((t) => openIds.has(t.lab.labId));
-    if (!tabs.value.some((t) => t.lab.labId === activeLabId.value)) {
-      activeLabId.value = tabs.value[0]?.lab.labId || '';
-    }
-    sessions.value = sessRes.items || [];
+    const requested = focus ?? activeLabId.value;
+    activeLabId.value = openIds.has(requested) ? requested
+      : (focus === undefined && !requested && tabs.value.length === 1 ? tabs.value[0].lab.labId : '');
+    sessions.value = (sessRes.items || []).filter(s => s.sceneId === scene);
     await loadTimeline(scene, opts);
   }
 
@@ -176,7 +182,7 @@ export const useLabStore = defineStore('lab', () => {
 
   async function openOrReuseLab(scene: string, viewId: string, pair: DS2Lab['pair']): Promise<LabTabState | null> {
     const key = reuseKeyOf(scene, pair);
-    const existing = tabs.value.find((t) => t.reuseKey === key);
+    const existing = tabs.value.find((t) => t.lab.viewId === viewId && t.reuseKey === key);
     if (existing) {
       await selectTab(existing.lab.labId);
       return existing;
@@ -188,15 +194,19 @@ export const useLabStore = defineStore('lab', () => {
     if (op.state && op.state !== 'SUCCEEDED') {
       throw new Error(op.issue?.message || `打开调试标签失败（${op.state}）`);
     }
-    if (op.labId) activeLabId.value = op.labId;
-    await loadSceneLabs(scene, { ...lastOptions.value, viewId });
-    return (op.labId && tabs.value.find((t) => t.lab.labId === op.labId)) || activeTab.value;
+    await focusLab(scene, op.labId, viewId);
+    if (activeTab.value?.reuseKey !== key) {
+      activeLabId.value = '';
+      throw new Error('实验室回读的双方或通道与请求不一致，请重新选择');
+    }
+    return activeTab.value;
   }
 
   /** Activate a lab opened by another operation (quickPair / demo) once it shows up in the listing. */
   async function focusLab(scene: string, labId: string | undefined, viewId: string): Promise<void> {
-    if (labId) activeLabId.value = labId;
-    await loadSceneLabs(scene, { ...lastOptions.value, viewId });
+    if (!labId) throw new Error('操作未返回实验室标识');
+    await loadSceneLabs(scene, { ...lastOptions.value, viewId }, labId);
+    if (activeLabId.value !== labId) throw new Error('未找到当前视图的实验室，请重新选择');
   }
 
   async function closeTab(scene: string, labId: string, viewId: string): Promise<void> {

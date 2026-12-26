@@ -11,7 +11,13 @@ import {
   Zap,
 } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
+import { loadLabDevices, loadLabPeers, loadRelations } from './labData';
+import { capabilityTarget, labAccess, type LabCapability } from './labAccess';
+import {
+  bindingOf, labDirectory, labEntry, legalSides, managedKey, matchesLabLink, matchesProtocol, observation, resolvePair, selectedChannels,
+  type LabSelection,
+} from './labPairing';
 import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
 import { DS2ApiError } from '@/api/client';
@@ -33,29 +39,25 @@ import {
   alarmBody,
   bindingFor,
   bindingIdFor,
-  buildLabPair,
   channelOf,
   channelSupportsPtz,
-  channelsOf,
   compareSessionIds,
   defaultQueryType,
   deviceIdOf,
   deviceNameOf,
   evidenceToTimelineItem,
-  firstChannelId,
   groupTimelineItems,
   historyScopeBody,
   isDeviceOn,
   isExternalPeer,
   isSessionLive,
   manualStepBody,
-  pairSide,
+  pairSides,
   peerIdOf,
   peerNameOf,
   peerRoleForProtocol,
   peerRoleOf,
   playBody,
-  protocolForPeer,
   ptzPoseOf,
   queryBody,
   queryResultFeedback,
@@ -72,6 +74,7 @@ import {
 } from './labContract';
 
 const route = useRoute();
+const router = useRouter();
 const instanceStore = useInstanceStore();
 const sceneStore = useSceneStore();
 const workspaceStore = useWorkspaceStore();
@@ -86,9 +89,10 @@ const busy = ref<string | null>(null);
 const pairModalOpen = ref(false);
 const pairForm = reactive({
   protocol: 'GB28181' as LabProtocol,
-  deviceId: '',
-  channelId: '',
-  peerId: undefined as string | undefined,
+  managedKey: undefined as string | undefined,
+  channelId: undefined as string | undefined,
+  controllerId: undefined as string | undefined,
+  quick: false,
 });
 
 // 1:1 Pointer-dragged split pane ratio (Apple Design direct manipulation)
@@ -142,27 +146,60 @@ function nameOfTarget(target: Record<string, unknown> | undefined): string {
 
 const activeTab = computed(() => labStore.activeTab);
 const activeLabId = computed(() => activeTab.value?.lab.labId || '');
-const activeDeviceId = computed(() => pairSide(activeTab.value?.lab, 'DEVICE'));
-const activePeerId = computed(() => pairSide(activeTab.value?.lab, 'PEER'));
-const activeDevice = computed<DS2Device | null>(() => devicesById.value[activeDeviceId.value] || null);
-const activePeer = computed<DS2Peer | null>(() => peersById.value[activePeerId.value] || null);
-const activeProtocol = computed<LabProtocol>(() => (activeTab.value?.lab.pair.protocol === 'ONVIF' ? 'ONVIF' : 'GB28181'));
-const activeChannelId = computed(() => activeTab.value?.lab.pair.channelId || firstChannelId(activeDevice.value));
+const directory = computed(() => labDirectory(sceneId.value, workspaceStore.devices, peers.value));
+const activePair = computed(() => {
+  const lab = activeTab.value?.lab;
+  if (!lab || lab.sceneId !== sceneId.value || lab.viewId !== instanceStore.viewId || lab.closedAt || lab.leaseId) return;
+  return resolvePair(directory.value, lab.pair);
+});
+const activeDevice = computed(() => activePair.value?.managed.device);
+const activeDeviceId = computed(() => deviceIdOf(activeDevice.value));
+const activePeer = computed(() => activePair.value?.controller);
+const activePeerId = computed(() => peerIdOf(activePeer.value));
+const activeProtocol = computed<LabProtocol>(() => activePair.value?.protocol ?? 'GB28181');
+const activeChannelId = computed(() => activePair.value?.channelId || '');
 const activeChannel = computed(() => channelOf(activeDevice.value, activeChannelId.value));
 const peerIsExternal = computed(() => isExternalPeer(activePeer.value));
-const deviceName = computed(() => deviceNameOf(activeDevice.value) || activeDeviceId.value || '模拟设备');
-const peerName = computed(() => peerNameOf(activePeer.value) || activePeerId.value || '测试端');
+const deviceName = computed(() => activePair.value?.managed.name || '被管对象已失效');
+const peerName = computed(() => peerNameOf(activePeer.value) || '主控端已失效');
+const capabilities = ref<LabCapability[]>([]);
+const access = computed(() => labAccess(activePair.value, capabilities.value));
+
+let capabilityScope = '';
+watch(activePair, async (pair, _, onCleanup) => {
+  const lab = activeTab.value?.lab;
+  const target = lab && pair && capabilityTarget(lab, pair);
+  const scope = target ? JSON.stringify(target) : '';
+  if (scope !== capabilityScope) capabilities.value = [];
+  capabilityScope = scope;
+  if (!target) return;
+  const abort = new AbortController();
+  onCleanup(() => abort.abort());
+  const result = await ds2Api.capabilities<DS2ListResponse<LabCapability>>({
+    query: { ...target, limit: 200 }, signal: abort.signal,
+  }).catch(() => null);
+  if (!abort.signal.aborted) capabilities.value = result?.items || [];
+}, { immediate: true });
+
 const recordingWindow = computed(() => recordingWindowOf(activeDevice.value));
 const supportsPtz = computed(() => channelSupportsPtz(activeDevice.value, activeChannelId.value));
 const supportsAudio = computed(() => {
   const caps = activeChannel.value?.capabilities;
   return Array.isArray(caps) && caps.includes('AUDIO');
 });
+const specialties = computed(() => SPECIALTIES.filter(({ key }) => {
+  if (key === 'REGISTER') return activeProtocol.value === 'GB28181' && !!activeDevice.value;
+  if (key === 'FAULT' || key === 'ALARM') return !!activeDevice.value;
+  if (peerIsExternal.value || !activePair.value) return false;
+  if (key === 'POSITION' || key === 'AUDIO') return activeProtocol.value === 'GB28181';
+  return true;
+}).map(sp => sp.key === 'CATALOG' && activeProtocol.value === 'ONVIF' ? { ...sp, label: '服务查询' } : sp));
 const queryTypes = computed<readonly string[]>(() => (activeProtocol.value === 'ONVIF' ? ONVIF_QUERY_TYPES : GB_QUERY_TYPES));
 
 function tabLabel(tab: LabTabState): string {
-  const dev = nameOfTarget(tab.lab.pair.initiator?.kind === 'DEVICE' ? tab.lab.pair.initiator : tab.lab.pair.responder);
-  const peer = nameOfTarget(tab.lab.pair.initiator?.kind === 'PEER' ? tab.lab.pair.initiator : tab.lab.pair.responder);
+  const sides = pairSides(tab.lab.pair);
+  const dev = nameOfTarget(sides.managed);
+  const peer = nameOfTarget(sides.controller);
   return `${tab.lab.pair.protocol} · ${dev || '设备'} ↔ ${peer || '测试端'}${tab.lab.pair.channelId ? ` · ${tab.lab.pair.channelId}` : ''}`;
 }
 
@@ -220,8 +257,24 @@ function handleReceiverPresent(payload: ClientPresentEvidence & { mode: 'LOCAL' 
   };
 }
 
-const modalDevice = computed(() => workspaceStore.devices.find((d) => deviceIdOf(d) === pairForm.deviceId) || null);
-const modalPeers = computed(() => peers.value.filter((p) => peerRoleOf(p) === peerRoleForProtocol(pairForm.protocol)));
+const modalSelection = computed<LabSelection>(() => ({
+  protocol: pairForm.protocol,
+  managed: directory.value.managed.get(pairForm.managedKey || ''),
+  controller: directory.value.controllers.get(pairForm.controllerId || ''),
+  channelId: pairForm.channelId,
+}));
+const managedOptions = computed(() => [...directory.value.managed.values()].filter(managed =>
+  legalSides({ ...modalSelection.value, managed })));
+const modalPeers = computed(() => [...directory.value.controllers.values()].filter(controller =>
+  legalSides({ ...modalSelection.value, controller })));
+const modalChannels = computed(() => selectedChannels(modalSelection.value));
+const canQuickPair = computed(() => !!modalSelection.value.managed?.device
+  && modalPeers.value.every(isExternalPeer) && !pairForm.controllerId);
+const modalBinding = computed(() => {
+  const { managed, controller, protocol } = modalSelection.value;
+  return protocol === 'GB28181' && managed && controller ? bindingOf(managed, controller) : undefined;
+});
+const entryError = ref('');
 
 // ---------------------------------------------------------------- helpers
 
@@ -261,52 +314,77 @@ async function reloadLabs() {
   if (sceneId.value) await labStore.loadSceneLabs(sceneId.value, refreshOptions());
 }
 
-async function loadPeers() {
-  if (!sceneId.value) return;
-  const pRes = await ds2Api
-    .peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: sceneId.value } })
-    .catch(() => ({ items: [] as DS2Peer[] }));
-  peers.value = pRes.items || [];
+let loadSequence = 0;
+async function refreshTargets() {
+  const scene = sceneId.value;
+  const sequence = ++loadSequence;
+  try {
+    const [devices, endpoints] = await Promise.all([loadLabDevices(scene), loadLabPeers(scene)]);
+    if (sequence !== loadSequence || scene !== sceneId.value) return false;
+    workspaceStore.devices = devices;
+    peers.value = endpoints;
+    return true;
+  } catch (error) {
+    if (sequence === loadSequence && scene === sceneId.value) {
+      peers.value = [];
+      entryError.value = '无法核对配对对象，请重新加载。' + errorText(error);
+    }
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------- bootstrap
 
 async function initLabData() {
-  if (!sceneId.value || v2Unavailable.value) return;
-  await workspaceStore.refresh(sceneId.value);
-  await loadPeers();
-  await reloadLabs();
-
-  const qLabId = String(route.query.labId || '');
-  if (qLabId && labStore.tabs.some((t) => t.lab.labId === qLabId)) {
-    await labStore.selectTab(qLabId);
+  const scene = sceneId.value;
+  const query = route.query;
+  pairModalOpen.value = false;
+  entryError.value = '';
+  if (!scene || v2Unavailable.value) return;
+  peers.value = [];
+  if (!(await refreshTargets())) return;
+  const explicit = ['labId', 'deviceId', 'peerId', 'managedPeerId', 'controllerPeerId', 'channelId', 'relationId', 'protocol', 'openModal']
+    .some(key => key in query);
+  const needsRelations = !query.labId && !query.openModal && (query.relationId ||
+    (!(query.deviceId || query.managedPeerId) && (query.controllerPeerId || query.peerId))
+    || (query.deviceId && !(query.controllerPeerId || query.peerId)));
+  const [relations] = await Promise.all([
+    needsRelations ? loadRelations(scene).catch(() => null) : [],
+    labStore.loadSceneLabs(scene, refreshOptions(), explicit ? '' : undefined),
+  ]);
+  if (scene !== sceneId.value || query !== route.query) return;
+  const invalid = '未找到匹配当前场景、协议和角色的配对，请重新选择';
+  if (!explicit) return;
+  if ('labId' in query) {
+    const tab = labStore.tabs.find(t => t.lab.labId === query.labId);
+    if (!tab || !matchesLabLink(directory.value, query, tab.lab)) {
+      entryError.value = invalid;
+      return;
+    }
+    await labStore.selectTab(tab.lab.labId);
     return;
   }
 
-  const qDeviceId = String(route.query.deviceId || '');
-  const qPeerId = String(route.query.peerId || '');
-  const qProtocol = String(route.query.protocol || '');
-  const qChannelId = String(route.query.channelId || '');
-  const explicit = Boolean(qDeviceId || qPeerId || qChannelId);
-  if (!explicit && labStore.tabs.length > 0) return;
-
-  // Open an observation tab without sending any register or play command (Page Decision 05).
-  const dev = devicesById.value[qDeviceId] || workspaceStore.devices[0];
-  const peer =
-    peersById.value[qPeerId] ||
-    (qProtocol === 'GB28181' || qProtocol === 'ONVIF'
-      ? peers.value.find((p) => peerRoleOf(p) === peerRoleForProtocol(qProtocol as LabProtocol))
-      : undefined) ||
-    peers.value.find((p) => peerRoleOf(p) === 'GB_UPPER' || peerRoleOf(p) === 'ONVIF_CLIENT');
-  if (!dev || !peer) return;
-  const protocol: LabProtocol = qProtocol === 'ONVIF' || qProtocol === 'GB28181' ? qProtocol : protocolForPeer(peer);
-  await run('open', () =>
-    labStore.openOrReuseLab(
-      sceneId.value,
-      instanceStore.viewId,
-      buildLabPair(sceneId.value, protocol, deviceIdOf(dev), peerIdOf(peer), qChannelId || firstChannelId(dev) || undefined),
-    ),
-  );
+  const choice = labEntry(directory.value, relations ? query : { ...query, openModal: '1' }, relations || []);
+  if (!choice) {
+    entryError.value = invalid;
+    return;
+  }
+  if (query.openModal === '1' || !choice.managed || !choice.controller) {
+    if (!query.openModal && query.peerId) {
+      const side = choice.controller ? 'controllerPeerId' : 'managedPeerId';
+      await router.replace({ query: { ...query, peerId: undefined, openModal: '1', [side]: query.peerId } });
+      return;
+    }
+    showPairModal(choice);
+    return;
+  }
+  const pair = observation(scene, choice);
+  if (!pair) {
+    entryError.value = '通道不存在或未获授权，请重新选择';
+    return;
+  }
+  await run('open', () => labStore.openOrReuseLab(scene, instanceStore.viewId, pair));
 }
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -320,15 +398,16 @@ onMounted(() => {
     if (!activeTab.value?.followLatest) return;
     pollTick += 1;
     await labStore.refresh().catch(() => undefined);
-    if (pollTick % 5 === 0) await workspaceStore.refresh(sceneId.value).catch(() => undefined);
+    if (pollTick % 5 === 0) await refreshTargets();
   }, 3000);
 });
 
 onBeforeUnmount(() => {
+  loadSequence++;
   if (pollTimer) clearInterval(pollTimer);
 });
 
-watch(sceneId, initLabData);
+watch([sceneId, () => route.query], initLabData);
 watch(
   () => activeTab.value?.hideHeartbeat,
   (hide, prev) => {
@@ -370,58 +449,61 @@ function onSplitPointerUp(e: PointerEvent) {
 
 // ---------------------------------------------------------------- tabs
 
-function openPairModal() {
-  const dev = activeDevice.value || workspaceStore.devices[0] || null;
-  pairForm.protocol = activeTab.value ? activeProtocol.value : 'GB28181';
-  pairForm.deviceId = deviceIdOf(dev);
-  pairForm.channelId = (activeTab.value && activeChannelId.value) || firstChannelId(dev);
-  pairForm.peerId = undefined;
+function showPairModal(selection: LabSelection) {
+  pairForm.protocol = selection.protocol;
+  pairForm.managedKey = managedKey(selection.managed);
+  pairForm.controllerId = peerIdOf(selection.controller) || undefined;
+  pairForm.quick = false;
+  pairForm.channelId = selection.channelId;
   pairModalOpen.value = true;
 }
 
-watch(
-  () => pairForm.deviceId,
-  () => {
-    const ids = channelsOf(modalDevice.value).map((c) => String(c.channelId));
-    if (!ids.includes(pairForm.channelId)) pairForm.channelId = ids[0] || '';
-  },
-);
-watch(
-  () => pairForm.protocol,
-  () => {
-    if (pairForm.peerId && !modalPeers.value.some((p) => peerIdOf(p) === pairForm.peerId)) pairForm.peerId = undefined;
-  },
-);
+function openPairModal() {
+  showPairModal(activePair.value || { protocol: 'GB28181' });
+}
+
+function changeProtocol(protocol: LabProtocol) {
+  pairForm.protocol = protocol;
+  const { managed, controller } = modalSelection.value;
+  if (managed && !matchesProtocol(managed, protocol)) pairForm.managedKey = undefined;
+  if (controller && peerRoleOf(controller) !== peerRoleForProtocol(protocol)) pairForm.controllerId = undefined;
+  resetChannel();
+}
+
+function resetChannel() {
+  pairForm.channelId = undefined;
+  pairForm.quick = false;
+}
 
 async function handleCreateLabTab() {
-  const dev = modalDevice.value || workspaceStore.devices[0];
-  if (!dev) {
-    message.warning('当前场景暂无设备');
-    return;
-  }
-  const devId = deviceIdOf(dev);
-  const channelId = pairForm.channelId || firstChannelId(dev) || undefined;
-  const peer = pairForm.peerId ? peersById.value[pairForm.peerId] : undefined;
+  const scene = sceneId.value;
+  const view = instanceStore.viewId;
+  const choice = modalSelection.value;
+  const { managed, protocol, channelId } = choice;
+  if (!managed || !legalSides(choice) || (channelId && !modalChannels.value.includes(channelId))) return;
   await run('pair', async () => {
-    if (!peer) {
-      // Quick pair: prepare (or reuse) a local peer for the protocol and open the tab.
+    if (pairForm.quick && canQuickPair.value) {
       const op = requireSucceeded(
         await ds2Client.executeAndWait('quickPair', {
-          pathParams: { sceneId: sceneId.value },
-          body: quickPairBody(sceneId.value, instanceStore.viewId, pairForm.protocol, devId, channelId),
+          pathParams: { sceneId: scene },
+          body: quickPairBody(scene, view, protocol, managed.id, channelId),
         }),
         '快速配对',
       );
-      await loadPeers();
-      await labStore.focusLab(sceneId.value, op.labId, instanceStore.viewId);
-      message.success('已准备本地测试端并打开配对标签');
+      if (scene !== sceneId.value || !(await refreshTargets())) return;
+      await labStore.focusLab(scene, op.labId, view);
+      const opened = activePair.value;
+      if (!opened || opened.protocol !== protocol || managedKey(opened.managed) !== managedKey(managed)
+          || isExternalPeer(opened.controller) || opened.channelId !== channelId) {
+        labStore.activeLabId = '';
+        throw new Error('快速配对回读与所选目标不符，请重新选择');
+      }
     } else {
-      await labStore.openOrReuseLab(
-        sceneId.value,
-        instanceStore.viewId,
-        buildLabPair(sceneId.value, pairForm.protocol, devId, peerIdOf(peer), channelId),
-      );
+      const pair = observation(scene, choice);
+      if (!pair) throw new Error('请明确选择主控端');
+      await labStore.openOrReuseLab(scene, view, pair);
     }
+    entryError.value = '';
     pairModalOpen.value = false;
   });
 }
@@ -434,22 +516,27 @@ async function handleCloseTab(labId: string) {
 
 async function sendQuery(type: string = defaultQueryType(activeProtocol.value)) {
   const tab = activeTab.value;
-  if (!tab) return;
+  if (!tab || !access.value.canQuery(type)) return;
+  const scene = sceneId.value;
   await run(`query:${type}`, async () => {
     const op = await ds2Client.executeAndWait('query', {
       pathParams: { sceneId: sceneId.value, labId: tab.lab.labId },
-      body: queryBody(type, recordingWindow.value),
+      body: queryBody(type, recordingWindow.value, activePair.value?.profileToken),
     });
+    if (sceneId.value !== scene || activeTab.value !== tab) return;
     const res = op.operationId
       ? await ds2Api.queryResult<QueryResultSummary>({
           pathParams: { sceneId: sceneId.value, labId: tab.lab.labId, operationId: op.operationId },
         }).catch(() => null)
       : null;
     await labStore.refresh();
+    if (sceneId.value !== scene || activeTab.value !== tab) return;
     if (!res) {
       throw new Error(op.issue?.message || `协议查询未完成（${op.state}）`);
     }
     queryResult.value = res;
+    profileResultReady.value = type === 'PROFILES' && op.state === 'SUCCEEDED' && res.type === type
+      && res.complete && !res.issue;
     queryOpen.value = true;
     const fb = queryResultFeedback(type, op.state, res);
     if (fb.level === 'error') message.error(fb.message);
@@ -458,13 +545,39 @@ async function sendQuery(type: string = defaultQueryType(activeProtocol.value)) 
   });
 }
 
+const profileResultReady = ref(false);
+watch(activeLabId, () => {
+  queryOpen.value = false;
+  profileResultReady.value = false;
+});
+
+function profilePair(entry: Record<string, unknown>) {
+  const selected = activePair.value;
+  const target = entry.target as Record<string, unknown> | undefined;
+  if (!profileResultReady.value || !selected?.managed.device || selected.protocol !== 'ONVIF'
+      || !access.value.canQuery('PROFILES') || !target || target.kind !== 'CHANNEL'
+      || target.deviceId !== selected.managed.id || target.sceneId !== sceneId.value
+      || typeof target.id !== 'string' || !target.id || typeof entry.profileToken !== 'string' || !entry.profileToken) return;
+  const pair = observation(sceneId.value, { ...selected, channelId: target.id });
+  if (pair) return { ...pair, profileToken: entry.profileToken };
+}
+
+async function chooseProfile(entry: Record<string, unknown>) {
+  const pair = profilePair(entry);
+  if (!pair) return;
+  await run('pair', async () => {
+    await labStore.openOrReuseLab(sceneId.value, instanceStore.viewId, pair);
+    queryOpen.value = false;
+  });
+}
+
 async function startPlay(opts: { type?: PlayMediaKind; stream?: 'MAIN' | 'SUB'; observationMs?: number } = {}) {
   const tab = activeTab.value;
-  if (!tab) return;
+  if (!tab || !access.value.canPlay) return;
   await run(`play:${opts.type || 'LIVE'}`, async () => {
     const op = await ds2Client.executeAndWait('play', {
       pathParams: { sceneId: sceneId.value, labId: tab.lab.labId },
-      body: playBody({ ...opts, window: recordingWindow.value }),
+      body: playBody({ ...opts, window: recordingWindow.value, profileToken: activePair.value?.profileToken }),
     });
     await labStore.refresh();
     if (op.state === 'SUCCEEDED') {
@@ -475,61 +588,60 @@ async function startPlay(opts: { type?: PlayMediaKind; stream?: 'MAIN' | 'SUB'; 
   });
 }
 
-async function injectStreamLossFault(durationSeconds: number): Promise<string> {
+async function injectStreamLossFault(durationSeconds: number) {
   const tab = activeTab.value;
-  if (!tab || !activeDeviceId.value || !activeChannelId.value) throw new Error('当前标签缺少设备或通道');
-  const body = streamLossFaultBody(activeChannelId.value, tab.lab.labId, durationSeconds);
-  const plan = await ds2Client.preview('injectFault', {
-    pathParams: { sceneId: sceneId.value, deviceId: activeDeviceId.value },
-    body,
-  });
+  const selection = activePair.value;
+  if (!tab || !selection?.managed.device || !selection.channelId || !access.value.canFault) {
+    throw new Error('请选择可注入故障的本地通道');
+  }
+  const pathParams = { sceneId: tab.lab.sceneId, deviceId: selection.managed.id };
+  const body = streamLossFaultBody(selection.channelId, tab.lab.labId, durationSeconds);
+  const plan = await ds2Client.preview('injectFault', { pathParams, body });
   if (!plan.executable) throw new Error(plan.issues?.[0]?.message || '故障计划不可执行');
+  if (activePair.value !== selection || !access.value.canFault) throw new Error('配对已变化，请重新预览故障计划');
   const op = requireSucceeded(
-    await ds2Client.executeAndWait('injectFault', {
-      pathParams: { sceneId: sceneId.value, deviceId: activeDeviceId.value },
-      body,
-      planId: plan.planId,
-    }),
+    await ds2Client.executeAndWait('injectFault', { pathParams, body, planId: plan.planId }),
     '注入故障',
   );
-  return op.faultId || '';
+  if (!op.faultId) throw new Error('故障操作未返回故障标识');
+  return { ...pathParams, faultId: op.faultId };
 }
 
-async function recoverFault(faultId: string) {
-  if (!faultId || !activeDeviceId.value) return;
+async function recoverFault(target: { sceneId: string; deviceId: string; faultId: string }) {
   requireSucceeded(
     await ds2Client.executeAndWait('recoverFault', {
-      pathParams: { sceneId: sceneId.value, deviceId: activeDeviceId.value, faultId },
+      pathParams: target,
       body: { action: 'RECOVER' },
     }),
     '恢复故障',
   );
 }
 
-/** Honest first-packet timeout: suppress the channel stream with a short STREAM_LOSS fault, play, then recover. */
+/** Only continue with the original local controller. Cleanup always targets the original device. */
 async function verifyFirstPacketTimeout() {
   const tab = activeTab.value;
-  if (!tab) return;
+  const selection = activePair.value;
+  if (!tab || !selection || !access.value.canVerifyTimeout) return;
   await run('timeout', async () => {
-    const faultId = await injectStreamLossFault(30);
+    const fault = await injectStreamLossFault(30);
     try {
+      if (selection !== activePair.value || !access.value.canVerifyTimeout) return;
       const op = await ds2Client.executeAndWait('play', {
-        pathParams: { sceneId: sceneId.value, labId: tab.lab.labId },
-        body: playBody({ type: 'LIVE', observationMs: 2000 }),
+        pathParams: { sceneId: fault.sceneId, labId: tab.lab.labId },
+        body: playBody({ type: 'LIVE', observationMs: 2000, profileToken: selection.profileToken }),
       });
-      if (op.issue) message.warning(`首包超时已复现：${op.issue.message}`);
-      else message.info('通道断流期间仍收到首包，请核对时间线');
+      message.info(op.issue?.message || '请在时间线核对首包阶段的观测结果');
     } finally {
-      await recoverFault(faultId).catch(() => undefined);
+      await recoverFault(fault);
       await labStore.refresh();
-      await workspaceStore.refresh(sceneId.value);
+      await refreshTargets();
     }
   });
 }
 
 async function stopActiveSession(sessionId?: string) {
   const session = sessionId ? labSessions.value.find((s) => s.sessionId === sessionId) : activeSession.value;
-  if (!session) return;
+  if (!session || !access.value.canStop || session.initiatedBy === 'EXTERNAL_INBOUND') return;
   await run(`stop:${session.sessionId}`, async () => {
     if (latestSession.value?.sessionId === session.sessionId) {
       await receiverPlayerRef.value?.abortActive();
@@ -554,8 +666,8 @@ async function stopActiveSession(sessionId?: string) {
 }
 
 async function stopAllActiveSessions() {
-  const targets = activeSessions.value.map((s) => s.sessionId);
-  if (!targets.length) return;
+  const targets = activeSessions.value.filter(s => s.initiatedBy !== 'EXTERNAL_INBOUND').map(s => s.sessionId);
+  if (!targets.length || !access.value.canStop) return;
   await run('stop:all', async () => {
     await receiverPlayerRef.value?.abortActive();
     for (const sid of targets) {
@@ -627,7 +739,7 @@ async function handleNoteManualStep() {
 
 async function sendRegistration(action: 'REGISTER' | 'UNREGISTER' | 'PAUSE_HEARTBEAT' | 'RESUME_HEARTBEAT') {
   const tab = activeTab.value;
-  if (!tab || !activeDeviceId.value) return;
+  if (!tab || !activeDeviceId.value || !access.value.canRegister) return;
   const bindingId = bindingIdFor(activeDevice.value, activePeerId.value);
   if (!bindingId) {
     message.warning('该设备尚未绑定 GB28181 上级，无法发起注册；请先在「模拟设备」配置中添加上级绑定');
@@ -638,7 +750,7 @@ async function sendRegistration(action: 'REGISTER' | 'UNREGISTER' | 'PAUSE_HEART
       pathParams: { sceneId: sceneId.value, deviceId: activeDeviceId.value, bindingId },
       body: registrationBody(action, tab.lab.labId),
     });
-    await Promise.all([labStore.refresh(), workspaceStore.refresh(sceneId.value)]);
+    await Promise.all([labStore.refresh(), refreshTargets()]);
     const binding = bindingFor(activeDevice.value, activePeerId.value);
     const fb = registrationFeedback(action, op.state, binding, op.issue?.message);
     if (fb.level === 'error') message.error(fb.message);
@@ -649,7 +761,7 @@ async function sendRegistration(action: 'REGISTER' | 'UNREGISTER' | 'PAUSE_HEART
 
 async function triggerAlarm(type: 'MOTION' | 'TAMPER' | 'VIDEO_LOSS' = 'MOTION') {
   const tab = activeTab.value;
-  if (!tab || !activeDeviceId.value || !activeChannelId.value) return;
+  if (!tab || !activeDeviceId.value || !activeChannelId.value || !access.value.canAlarm) return;
   await run(`alarm:${type}`, async () => {
     const op = requireSucceeded(
       await ds2Client.executeAndWait('alarm', {
@@ -674,29 +786,30 @@ async function triggerAlarm(type: 'MOTION' | 'TAMPER' | 'VIDEO_LOSS' = 'MOTION')
 
 async function simulateStreamLoss() {
   const tab = activeTab.value;
-  if (!tab) return;
+  if (!tab || !access.value.canFault) return;
   await run('fault', async () => {
-    const faultId = await injectStreamLossFault(60);
-    if (faultId) tab.faultIds = [...tab.faultIds, faultId];
+    const { faultId } = await injectStreamLossFault(60);
+    tab.faultIds = [...tab.faultIds, faultId];
     await labStore.refresh();
-    await workspaceStore.refresh(sceneId.value);
+    await refreshTargets();
     message.warning('已注入通道断流故障（60 秒后自动恢复，也可点击「恢复断流」）');
   });
 }
 
 async function recoverStreamLoss() {
   const tab = activeTab.value;
-  if (!tab || tab.faultIds.length === 0) return;
+  if (!tab || tab.faultIds.length === 0 || !access.value.canRecover) return;
   await run('recover', async () => {
-    for (const id of tab.faultIds) {
-      await recoverFault(id).catch((e) => {
+    const deviceId = activeDeviceId.value;
+    for (const faultId of tab.faultIds) {
+      await recoverFault({ sceneId: tab.lab.sceneId, deviceId, faultId }).catch((e) => {
         // Already expired faults are fine to drop.
         if (!(e instanceof DS2ApiError) || e.status !== 404) throw e;
       });
     }
     tab.faultIds = [];
     await labStore.refresh();
-    await workspaceStore.refresh(sceneId.value);
+    await refreshTargets();
     message.success('已恢复通道断流故障');
   });
 }
@@ -707,7 +820,7 @@ const activeSubscription = computed(() => (activeLabId.value ? activeSubByLab.va
 
 async function subscribeLabEvents() {
   const tab = activeTab.value;
-  if (!tab) return;
+  if (!tab || !access.value.canSubscribe) return;
   await run('sub:create', async () => {
     const op = requireSucceeded(
       await ds2Client.executeAndWait('subscribe', {
@@ -741,7 +854,7 @@ async function subscribeLabEvents() {
 async function pullLabNotifications() {
   const tab = activeTab.value;
   const sub = activeSubscription.value;
-  if (!tab || !sub) return;
+  if (!tab || !sub || !access.value.canManageSubscription) return;
   await run('sub:pull', async () => {
     const res = await ds2Api.notifications<{ items?: Array<Record<string, unknown>>; total?: number }>({
       pathParams: { sceneId: sceneId.value, subscriptionId: sub.subscriptionId },
@@ -761,7 +874,7 @@ async function pullLabNotifications() {
 async function renewLabSubscription() {
   const tab = activeTab.value;
   const sub = activeSubscription.value;
-  if (!tab || !sub) return;
+  if (!tab || !sub || !access.value.canManageSubscription) return;
   await run('sub:renew', async () => {
     requireSucceeded(
       await ds2Client.executeAndWait('subscriptionControl', {
@@ -778,7 +891,7 @@ async function renewLabSubscription() {
 async function cancelLabSubscription() {
   const tab = activeTab.value;
   const sub = activeSubscription.value;
-  if (!tab || !sub) return;
+  if (!tab || !sub || !access.value.canManageSubscription) return;
   await run('sub:cancel', async () => {
     requireSucceeded(
       await ds2Client.executeAndWait('subscriptionControl', {
@@ -944,6 +1057,7 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
         </div>
       </div>
 
+      <a-alert v-if="entryError" type="warning" show-icon :message="entryError" />
       <div v-if="!activeTab" class="ds-card p-10 text-center space-y-3">
         <div class="text-sm font-medium">尚未打开调试标签</div>
         <div class="ds-caption">点击「新建配对会话」选择协议与双方，或从工作台「立即体验」一键进入。</div>
@@ -959,7 +1073,7 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
         >
           <div class="flex items-center gap-1.5 overflow-x-auto ds-scroll-thin">
             <a-button
-              v-for="sp in SPECIALTIES"
+              v-for="sp in specialties"
               :key="sp.key"
               size="small"
               :type="activeTab.specialty === sp.key ? 'primary' : 'text'"
@@ -970,14 +1084,12 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
           </div>
 
           <div class="flex flex-wrap items-center gap-2 px-1 pb-1 text-xs" data-testid="lab-specialty-actions">
-            <template v-if="activeTab.specialty === 'REGISTER'">
-              <template v-if="activeProtocol === 'GB28181'">
-                <a-button size="small" :loading="busy === 'reg:REGISTER'" @click="sendRegistration('REGISTER')">注册</a-button>
-                <a-button size="small" :loading="busy === 'reg:UNREGISTER'" @click="sendRegistration('UNREGISTER')">注销</a-button>
-                <a-button size="small" :loading="busy === 'reg:PAUSE_HEARTBEAT'" @click="sendRegistration('PAUSE_HEARTBEAT')">暂停心跳</a-button>
-                <a-button size="small" :loading="busy === 'reg:RESUME_HEARTBEAT'" @click="sendRegistration('RESUME_HEARTBEAT')">恢复心跳</a-button>
-              </template>
-              <span v-else class="ds-caption">ONVIF 无注册保活流程，请使用「目录查询」中的设备信息与能力查询。</span>
+            <span v-if="!specialties.some(s => s.key === activeTab?.specialty)" class="ds-caption">{{ access.reason || '请选择调试项' }}</span>
+            <template v-else-if="activeTab.specialty === 'REGISTER'">
+                <a-button size="small" :loading="busy === 'reg:REGISTER'" :disabled="!access.canRegister" @click="sendRegistration('REGISTER')">注册</a-button>
+                <a-button size="small" :loading="busy === 'reg:UNREGISTER'" :disabled="!access.canRegister" @click="sendRegistration('UNREGISTER')">注销</a-button>
+                <a-button size="small" :loading="busy === 'reg:PAUSE_HEARTBEAT'" :disabled="!access.canRegister" @click="sendRegistration('PAUSE_HEARTBEAT')">暂停心跳</a-button>
+                <a-button size="small" :loading="busy === 'reg:RESUME_HEARTBEAT'" :disabled="!access.canRegister" @click="sendRegistration('RESUME_HEARTBEAT')">恢复心跳</a-button>
             </template>
 
             <template v-else-if="activeTab.specialty === 'CATALOG'">
@@ -986,23 +1098,23 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
                 :key="t"
                 size="small"
                 :loading="busy === `query:${t}`"
-                @click="sendQuery(t)"
+                :disabled="!access.canQuery(t)" @click="sendQuery(t)"
               >
                 {{ QUERY_LABELS[t] || t }}
               </a-button>
             </template>
 
             <template v-else-if="activeTab.specialty === 'LIVE'">
-              <a-button size="small" type="primary" :loading="busy === 'play:LIVE'" @click="startPlay({ stream: 'MAIN' })">主码流点播</a-button>
-              <a-button size="small" @click="startPlay({ stream: 'SUB' })">子码流点播</a-button>
-              <a-button size="small" :loading="busy === 'timeout'" @click="verifyFirstPacketTimeout">验证首包超时</a-button>
-              <a-button v-if="activeSession" size="small" danger :loading="busy === 'stop'" @click="stopActiveSession">停播释放</a-button>
+              <a-button size="small" type="primary" :loading="busy === 'play:LIVE'" :disabled="!access.canPlay" @click="startPlay({ stream: 'MAIN' })">{{ activeProtocol === 'ONVIF' ? '点播所选配置' : '主码流点播' }}</a-button>
+              <a-button v-if="activeProtocol === 'GB28181'" size="small" :disabled="!access.canPlay" @click="startPlay({ stream: 'SUB' })">子码流点播</a-button>
+              <a-button v-if="!peerIsExternal" size="small" :loading="busy === 'timeout'" :disabled="!access.canVerifyTimeout" @click="verifyFirstPacketTimeout">验证首包超时</a-button>
+              <a-button v-if="activeSession && access.canStop && activeSession.initiatedBy !== 'EXTERNAL_INBOUND'" size="small" danger :loading="busy === 'stop'" @click="stopActiveSession()">停播释放</a-button>
             </template>
 
             <template v-else-if="activeTab.specialty === 'PTZ'">
               <template v-if="supportsPtz">
-                <a-button size="small" :loading="busy === 'query:PTZ_STATUS'" @click="sendQuery('PTZ_STATUS')">云台状态</a-button>
-                <a-button size="small" :loading="busy === 'query:PRESETS'" @click="sendQuery('PRESETS')">预置位</a-button>
+                <a-button v-if="activeProtocol === 'ONVIF'" size="small" :loading="busy === 'query:PTZ_STATUS'" :disabled="!access.canQuery('PTZ_STATUS')" @click="sendQuery('PTZ_STATUS')">云台状态</a-button>
+                <a-button size="small" :loading="busy === 'query:PRESETS'" :disabled="!access.canQuery('PRESETS')" @click="sendQuery('PRESETS')">预置位</a-button>
               </template>
               <span v-else class="ds-caption">当前通道不支持云台控制（AC-45：已禁用云台命令发送）</span>
             </template>
@@ -1012,31 +1124,31 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
                 <span class="ds-caption ds-mono">
                   {{ activeProtocol === 'ONVIF' ? 'Profile G 录像窗' : '时间窗' }} {{ recordingWindow.start }} ~ {{ recordingWindow.end }}
                 </span>
-                <a-button size="small" :loading="busy === 'query:RECORDINGS'" @click="sendQuery('RECORDINGS')">录像检索</a-button>
-                <a-button size="small" type="primary" :loading="busy === 'play:REPLAY'" @click="startPlay({ type: 'REPLAY' })">录像回放</a-button>
-                <a-button size="small" :loading="busy === 'play:DOWNLOAD'" @click="startPlay({ type: 'DOWNLOAD' })">录像下载</a-button>
+                <a-button size="small" :loading="busy === 'query:RECORDINGS'" :disabled="!access.canQuery('RECORDINGS')" @click="sendQuery('RECORDINGS')">录像检索</a-button>
+                <a-button size="small" type="primary" :loading="busy === 'play:REPLAY'" :disabled="!access.canPlay" @click="startPlay({ type: 'REPLAY' })">录像回放</a-button>
+                <a-button size="small" :loading="busy === 'play:DOWNLOAD'" :disabled="!access.canPlay" @click="startPlay({ type: 'DOWNLOAD' })">录像下载</a-button>
               </template>
               <span v-else class="ds-caption">设备未开启模拟存储或无可用录像时间窗</span>
             </template>
 
             <template v-else-if="activeTab.specialty === 'ALARM'">
-              <a-button size="small" :loading="busy === 'alarm:MOTION'" @click="triggerAlarm('MOTION')">移动侦测</a-button>
-              <a-button size="small" :loading="busy === 'alarm:TAMPER'" @click="triggerAlarm('TAMPER')">遮挡报警</a-button>
-              <a-button size="small" :loading="busy === 'alarm:VIDEO_LOSS'" @click="triggerAlarm('VIDEO_LOSS')">视频丢失</a-button>
-              <template v-if="activeProtocol === 'ONVIF'">
-                <a-button size="small" @click="sendQuery('EVENTS')">事件能力</a-button>
-                <a-button v-if="!activeSubscription" size="small" type="primary" ghost :loading="busy === 'sub:create'" @click="subscribeLabEvents">订阅事件</a-button>
+              <a-button size="small" :loading="busy === 'alarm:MOTION'" :disabled="!access.canAlarm" @click="triggerAlarm('MOTION')">移动侦测</a-button>
+              <a-button size="small" :loading="busy === 'alarm:TAMPER'" :disabled="!access.canAlarm" @click="triggerAlarm('TAMPER')">遮挡报警</a-button>
+              <a-button size="small" :loading="busy === 'alarm:VIDEO_LOSS'" :disabled="!access.canAlarm" @click="triggerAlarm('VIDEO_LOSS')">视频丢失</a-button>
+              <template v-if="activeProtocol === 'ONVIF' && !peerIsExternal">
+                <a-button size="small" :disabled="!access.canQuery('EVENTS')" @click="sendQuery('EVENTS')">事件能力</a-button>
+                <a-button v-if="!activeSubscription" size="small" type="primary" ghost :loading="busy === 'sub:create'" :disabled="!access.canSubscribe" @click="subscribeLabEvents">订阅事件</a-button>
                 <template v-else>
                   <a-tag color="blue" class="m-0 ds-mono text-[11px]">{{ activeSubscription.subscriptionId }} · 已拉 {{ activeSubscription.pulledCount ?? 0 }}</a-tag>
-                  <a-button size="small" type="primary" :loading="busy === 'sub:pull'" @click="pullLabNotifications">拉取通知</a-button>
-                  <a-button size="small" :loading="busy === 'sub:renew'" @click="renewLabSubscription">续订</a-button>
-                  <a-button size="small" danger ghost :loading="busy === 'sub:cancel'" @click="cancelLabSubscription">退订</a-button>
+                  <a-button size="small" type="primary" :loading="busy === 'sub:pull'" :disabled="!access.canManageSubscription" @click="pullLabNotifications">拉取通知</a-button>
+                  <a-button size="small" :loading="busy === 'sub:renew'" :disabled="!access.canManageSubscription" @click="renewLabSubscription">续订</a-button>
+                  <a-button size="small" danger ghost :loading="busy === 'sub:cancel'" :disabled="!access.canManageSubscription" @click="cancelLabSubscription">退订</a-button>
                 </template>
               </template>
             </template>
 
             <template v-else-if="activeTab.specialty === 'POSITION'">
-              <a-button v-if="activeProtocol === 'GB28181'" size="small" :loading="busy === 'query:POSITION'" @click="sendQuery('POSITION')">查询移动位置</a-button>
+              <a-button v-if="activeProtocol === 'GB28181'" size="small" :loading="busy === 'query:POSITION'" :disabled="!access.canQuery('POSITION')" @click="sendQuery('POSITION')">查询移动位置</a-button>
               <span v-else class="ds-caption">ONVIF 不提供移动位置查询</span>
             </template>
 
@@ -1045,18 +1157,18 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
                 <span class="ds-caption">不属于当前能力要求：capabilities.yaml 无 ONVIF 语音/backchannel 项，且锁定 onvif-client/server:0.1.4 未提供音频对讲 API。</span>
               </template>
               <template v-else-if="supportsAudio">
-                <a-button size="small" :loading="busy === 'play:TALK'" @click="startPlay({ type: 'TALK' })">语音对讲</a-button>
-                <a-button size="small" :loading="busy === 'play:BROADCAST'" @click="startPlay({ type: 'BROADCAST' })">语音广播</a-button>
-                <a-button v-if="activeSession" size="small" danger @click="stopActiveSession()">结束会话</a-button>
+                <a-button size="small" :loading="busy === 'play:TALK'" :disabled="!access.canPlay" @click="startPlay({ type: 'TALK' })">语音对讲</a-button>
+                <a-button size="small" :loading="busy === 'play:BROADCAST'" :disabled="!access.canPlay" @click="startPlay({ type: 'BROADCAST' })">语音广播</a-button>
+                <a-button v-if="activeSession && access.canStop && activeSession.initiatedBy !== 'EXTERNAL_INBOUND'" size="small" danger @click="stopActiveSession()">结束会话</a-button>
                 <span class="ds-caption">loopback 使用合成 8kHz PCMA RTP 环回（非真实麦克风/扬声器）。</span>
               </template>
               <span v-else class="ds-caption">当前通道未声明音频能力</span>
             </template>
 
             <template v-else-if="activeTab.specialty === 'FAULT'">
-              <a-button size="small" danger ghost :loading="busy === 'fault'" @click="simulateStreamLoss">注入通道断流</a-button>
-              <a-button size="small" :disabled="activeTab.faultIds.length === 0" :loading="busy === 'recover'" @click="recoverStreamLoss">恢复断流</a-button>
-              <a-button size="small" :loading="busy === 'timeout'" @click="verifyFirstPacketTimeout">验证首包超时</a-button>
+              <a-button size="small" danger ghost :loading="busy === 'fault'" :disabled="!access.canFault" @click="simulateStreamLoss">注入通道断流</a-button>
+              <a-button size="small" :disabled="activeTab.faultIds.length === 0 || !access.canRecover" :loading="busy === 'recover'" @click="recoverStreamLoss">恢复断流</a-button>
+              <a-button v-if="!peerIsExternal" size="small" :loading="busy === 'timeout'" :disabled="!access.canVerifyTimeout" @click="verifyFirstPacketTimeout">验证首包超时</a-button>
             </template>
           </div>
         </div>
@@ -1087,13 +1199,16 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
                 <div class="font-semibold text-sm">设备侧 · {{ deviceName }}</div>
                 <div class="ds-caption ds-mono">
                   通道: {{ activeChannelId || '-' }} · 协议: {{ activeProtocol }}
-                  · {{ isDeviceOn(activeDevice) ? '运行中' : '未运行' }}
+                  · {{ activeDevice ? (isDeviceOn(activeDevice) ? '运行中' : '未运行') : activePair?.managed.peer?.active.role }}
                 </div>
               </div>
-              <a-tag color="blue" class="m-0">本端受控</a-tag>
+              <a-tag v-if="activePair" color="blue" class="m-0">
+                {{ isExternalPeer(activePair.managed.peer) ? '外部只读' : '本地模拟' }}
+              </a-tag>
             </div>
 
             <PreviewPlayer
+              v-if="access.canPreview"
               :scene-id="sceneId"
               :lab-id="activeLabId"
               :device-id="activeDeviceId"
@@ -1104,19 +1219,19 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
               compact
             />
 
-            <div class="flex flex-wrap gap-2">
+            <div v-if="activeDevice" class="flex flex-wrap gap-2">
               <a-button
                 v-if="activeProtocol === 'GB28181'"
                 size="small"
                 :loading="busy === 'reg:REGISTER'"
-                @click="sendRegistration('REGISTER')"
+                :disabled="!access.canRegister" @click="sendRegistration('REGISTER')"
               >
                 发送注册
               </a-button>
-              <a-button size="small" :loading="busy === 'alarm:MOTION'" @click="triggerAlarm('MOTION')">触发报警</a-button>
-              <a-button size="small" danger ghost :loading="busy === 'fault'" @click="simulateStreamLoss">模拟断流</a-button>
+              <a-button size="small" :loading="busy === 'alarm:MOTION'" :disabled="!access.canAlarm" @click="triggerAlarm('MOTION')">触发报警</a-button>
+              <a-button size="small" danger ghost :loading="busy === 'fault'" :disabled="!access.canFault" @click="simulateStreamLoss">模拟断流</a-button>
               <a-button
-                v-if="activeTab.faultIds.length"
+                v-if="activeTab.faultIds.length && access.canRecover"
                 size="small"
                 :loading="busy === 'recover'"
                 @click="recoverStreamLoss"
@@ -1127,14 +1242,15 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
             </div>
 
             <PtzControlPanel
-              v-if="activeTab.mode === 'SPECIALTY' && activeTab.specialty === 'PTZ' && activeDeviceId && supportsPtz"
+              v-if="activeTab.mode === 'SPECIALTY' && activeTab.specialty === 'PTZ' && activeDeviceId && supportsPtz && !peerIsExternal"
+              :disabled="!access.canPtz"
               :scene-id="sceneId"
               :device-id="activeDeviceId"
               :channel-id="activeChannelId"
               :lab-id="activeLabId"
               :protocol="activeProtocol"
               :ptz-state="ptzPoseOf(activeDevice, activeChannelId)"
-              @updated="workspaceStore.refresh(sceneId)"
+              @updated="refreshTargets"
             />
           </div>
 
@@ -1170,7 +1286,9 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
             </div>
 
             <!-- Honest Receiver Preview (NEVER falls back to local device source image - AC-44/72) -->
+            <div v-if="access.reason" class="ds-caption" role="status">{{ access.reason }}</div>
             <PreviewPlayer
+              v-if="!peerIsExternal && access.canPreview"
               ref="receiverPlayerRef"
               :scene-id="sceneId"
               :lab-id="activeLabId"
@@ -1204,32 +1322,32 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
               <a-tag
                 v-for="s in activeSessions"
                 :key="s.sessionId"
-                closable
+                :closable="access.canStop && s.initiatedBy !== 'EXTERNAL_INBOUND'"
                 class="m-0 ds-mono"
                 @close.prevent="stopActiveSession(s.sessionId)"
               >
                 {{ s.sessionId }} · {{ s.type }}{{ s.stream ? `/${s.stream}` : '' }}
               </a-tag>
-              <a-button v-if="activeSessions.length > 1" size="small" danger type="link" class="px-1 h-auto text-[11px]" @click="stopAllActiveSessions">
+              <a-button v-if="access.canStop && activeSessions.length > 1 && activeSessions.every(s => s.initiatedBy !== 'EXTERNAL_INBOUND')" size="small" danger type="link" class="px-1 h-auto text-[11px]" @click="stopAllActiveSessions">
                 全部释放
               </a-button>
             </div>
 
-            <div class="flex flex-wrap gap-2">
-              <a-button size="small" :loading="busy?.startsWith('query:')" @click="sendQuery()">
+            <div v-if="activePair && !peerIsExternal" class="flex flex-wrap gap-2">
+              <a-button size="small" :loading="busy?.startsWith('query:')" :disabled="!access.canQuery(defaultQueryType(activeProtocol))" @click="sendQuery()">
                 <Search class="w-3.5 h-3.5 inline mr-1" />
                 {{ activeProtocol === 'ONVIF' ? '媒体配置查询' : '目录/能力查询' }}
               </a-button>
-              <a-button size="small" type="primary" data-testid="lab-play-btn" :loading="busy === 'play:LIVE'" @click="startPlay()">
+              <a-button size="small" type="primary" data-testid="lab-play-btn" :loading="busy === 'play:LIVE'" :disabled="!access.canPlay" @click="startPlay()">
                 <Play class="w-3.5 h-3.5 inline mr-1" />
                 发起点播
               </a-button>
-              <a-button size="small" :loading="busy === 'timeout'" @click="verifyFirstPacketTimeout">
+              <a-button v-if="!peerIsExternal" size="small" :loading="busy === 'timeout'" :disabled="!access.canVerifyTimeout" @click="verifyFirstPacketTimeout">
                 <Zap class="w-3.5 h-3.5 inline mr-1" />
                 验证首包超时
               </a-button>
               <a-button
-                v-if="activeSession"
+                v-if="activeSession && access.canStop && activeSession.initiatedBy !== 'EXTERNAL_INBOUND'"
                 size="small"
                 danger
                 data-testid="lab-stop-session-btn"
@@ -1277,34 +1395,40 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
         ok-text="进入调试"
         cancel-text="取消"
         :confirm-loading="busy === 'pair'"
+        :ok-button-props="{ disabled: !modalSelection.managed || !(modalSelection.controller || (canQuickPair && pairForm.quick))
+          || (!!pairForm.channelId && !modalChannels.includes(pairForm.channelId)) }"
         @ok="handleCreateLabTab"
       >
         <a-form layout="vertical">
           <a-form-item label="协议">
-            <a-radio-group v-model:value="pairForm.protocol">
+            <a-radio-group :value="pairForm.protocol" @update:value="changeProtocol">
               <a-radio value="GB28181">GB28181</a-radio>
               <a-radio value="ONVIF">ONVIF</a-radio>
             </a-radio-group>
           </a-form-item>
-          <a-form-item label="模拟设备">
-            <a-select v-model:value="pairForm.deviceId" placeholder="选择设备">
-              <a-select-option v-for="d in workspaceStore.devices" :key="deviceIdOf(d)" :value="deviceIdOf(d)">
-                {{ deviceNameOf(d) }}
+          <a-form-item label="被管对象">
+            <div v-if="!managedOptions.length" class="ds-caption">暂无符合当前协议和来源条件的被管对象，请检查设备或下级配置。</div>
+            <a-select v-model:value="pairForm.managedKey" allow-clear placeholder="选择设备或下级" @change="resetChannel">
+              <a-select-option v-for="target in managedOptions" :key="managedKey(target)" :value="managedKey(target)">
+                {{ target.name }}（{{ isExternalPeer(target.peer) ? '外部' : '本地' }} · {{ target.peer ? peerRoleOf(target.peer) : '设备' }}）
               </a-select-option>
             </a-select>
           </a-form-item>
-          <a-form-item label="通道">
-            <a-select v-model:value="pairForm.channelId" placeholder="选择通道">
-              <a-select-option v-for="c in channelsOf(modalDevice)" :key="String(c.channelId)" :value="String(c.channelId)">
-                {{ c.channelId }}
-              </a-select-option>
-            </a-select>
-          </a-form-item>
-          <a-form-item :label="`测试端（${peerRoleForProtocol(pairForm.protocol)}；留空将自动准备本地测试端并配对）`">
-            <a-select v-model:value="pairForm.peerId" allow-clear placeholder="留空 = 创建或复用本地测试端并配对">
+          <a-form-item :label="pairForm.protocol === 'ONVIF' ? '主控端 · ONVIF 客户端' : '主控端 · 国标上级'">
+            <a-select v-model:value="pairForm.controllerId" allow-clear placeholder="选择主控端" @change="resetChannel">
               <a-select-option v-for="p in modalPeers" :key="peerIdOf(p)" :value="peerIdOf(p)">
                 {{ peerNameOf(p) }}（{{ isExternalPeer(p) ? '外部' : '本地' }} · {{ peerRoleOf(p) }}）
               </a-select-option>
+            </a-select>
+            <a-checkbox v-if="canQuickPair" v-model:checked="pairForm.quick">准备本地主控端并配对</a-checkbox>
+            <div v-if="!modalPeers.length" class="ds-caption">暂无匹配的主控端，可到<router-link to="/peers">测试端</router-link>准备本地对端。</div>
+            <div v-if="modalSelection.managed && pairForm.protocol === 'GB28181' && !isExternalPeer(modalSelection.managed.peer)" class="ds-caption">
+              {{ modalBinding ? '当前绑定 · ' + modalBinding.state : '请选择已绑定的上级，未绑定时只能观察' }}
+            </div>
+          </a-form-item>
+          <a-form-item label="通道（可选）">
+            <a-select v-model:value="pairForm.channelId" allow-clear placeholder="暂不选择，仅观察或查询设备" :disabled="!modalChannels.length">
+              <a-select-option v-for="id in modalChannels" :key="id" :value="id">{{ id }}</a-select-option>
             </a-select>
           </a-form-item>
         </a-form>
@@ -1354,6 +1478,7 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
             <div class="font-medium">{{ String(entry.name || '-') }}</div>
             <div v-if="entry.uri" class="ds-mono break-all text-[11px] text-[var(--ds-primary)]">URI: {{ entry.uri }}</div>
             <div v-if="entry.profileToken" class="ds-mono text-[11px]">profileToken: {{ entry.profileToken }}</div>
+            <a-button v-if="profilePair(entry)" size="small" @click="chooseProfile(entry)">选择此配置</a-button>
             <div v-if="Array.isArray(entry.fields) && entry.fields.length" class="flex flex-wrap gap-1.5">
               <a-tag v-for="(f, fi) in entry.fields as Array<{ key?: string; value?: string }>" :key="fi" class="m-0 ds-mono text-[11px]">
                 {{ f.key }}={{ f.value }}

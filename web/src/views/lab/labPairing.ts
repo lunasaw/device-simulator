@@ -1,0 +1,226 @@
+import type { LocationQuery } from 'vue-router';
+import type { DS2Device, DS2Lab, DS2Peer, DS2Relation, DS2Target, DS2UpperBindingConfig } from '@/api/types';
+import {
+  buildLabPair, channelOf, channelsOf, deviceIdOf, deviceNameOf, isExternalPeer, pairSides,
+  peerIdOf, peerNameOf, peerRoleForProtocol, peerRoleOf, protocolForPeer, type LabProtocol,
+} from './labContract';
+
+type Managed = { id: string; name: string } & (
+  | { kind: 'DEVICE'; device: DS2Device; peer?: never }
+  | { kind: 'PEER'; peer: DS2Peer; device?: never }
+);
+export type LabSelection = {
+  protocol: LabProtocol;
+  managed?: Managed;
+  controller?: DS2Peer;
+  channelId?: string;
+};
+
+export function managedKey(target?: DS2Target | Managed) {
+  return target ? target.kind + ':' + target.id : undefined;
+}
+
+function validPeer(p: DS2Peer, scene: string) {
+  const { role, source } = p.active || {};
+  return (p.status.sceneId ?? p.sceneId) === scene && peerIdOf(p)
+    && (source === 'LOCAL' || source === 'EXTERNAL')
+    && (!p.status.role || p.status.role === role) && (!p.status.source || p.status.source === source)
+    && (['GB_UPPER', 'GB_LOWER', 'ONVIF_CLIENT'].includes(String(role))
+      || (source === 'EXTERNAL' && (role === 'GB_DEVICE' || role === 'ONVIF_DEVICE')));
+}
+
+export function labDirectory(scene: string, devices: DS2Device[], peers: DS2Peer[]) {
+  const managed = new Map<string, Managed>();
+  const controllers = new Map<string, DS2Peer>();
+  const seen = new Set<string>();
+  for (const device of devices) {
+    const id = deviceIdOf(device);
+    if (!id || (device.status.sceneId ?? device.sceneId) !== scene || !device.active?.protocols) continue;
+    const key = 'DEVICE:' + id;
+    if (seen.has(key)) managed.delete(key);
+    else managed.set(key, { kind: 'DEVICE', id, name: deviceNameOf(device), device });
+    seen.add(key);
+  }
+  for (const peer of peers) {
+    if (!validPeer(peer, scene)) continue;
+    const id = peerIdOf(peer);
+    const key = 'PEER:' + id;
+    if (seen.has(key)) {
+      managed.delete(key);
+      controllers.delete(id);
+    } else if (peerRoleOf(peer) === peerRoleForProtocol(protocolForPeer(peer))) {
+      controllers.set(id, peer);
+    } else {
+      managed.set(key, { kind: 'PEER', id, name: peerNameOf(peer), peer });
+    }
+    seen.add(key);
+  }
+  return { scene, managed, controllers };
+}
+type Directory = ReturnType<typeof labDirectory>;
+
+export function matchesProtocol(target: Managed, protocol: LabProtocol) {
+  return target.device ? target.device.active.protocols.includes(protocol) : protocolForPeer(target.peer) === protocol;
+}
+
+export function legalSides({ managed, controller, protocol }: LabSelection) {
+  if (managed && !matchesProtocol(managed, protocol)) return false;
+  if (!controller) return true;
+  if (peerRoleOf(controller) !== peerRoleForProtocol(protocol)) return false;
+  if (managed?.peer && isExternalPeer(managed.peer)) {
+    const upperId = managed.peer.active.upperPeerId;
+    return !isExternalPeer(controller) && (!upperId || upperId === peerIdOf(controller));
+  }
+  return true;
+}
+
+type Grant = { channelId: string };
+type Binding = { bindingId: string; generation: number; peerId: string; state: string; sharedChannels: Grant[]; upperGeneration?: number };
+function upperConfig(target: Managed, id: string) {
+  const list = (target.device || target.peer).active.uppers as DS2UpperBindingConfig[] | undefined;
+  const matches = list?.filter(b => b.peerId === id);
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
+export function bindingOf(managed: Managed, controller: DS2Peer) {
+  const id = peerIdOf(controller);
+  const upper = upperConfig(managed, id);
+  if (!upper) return;
+  const status = (managed.device || managed.peer).status;
+  const bindings = (status.bindings ?? status.uppers) as Binding[] | undefined;
+  const matches = bindings?.filter(b => b.peerId === id);
+  if (matches?.length !== 1 || !matches[0].bindingId) return;
+  const binding = matches[0];
+  if (upper.bindingId && binding.bindingId !== upper.bindingId) return;
+  if (managed.device && binding.generation !== managed.device.status.generation) return;
+  if (binding.upperGeneration != null && binding.upperGeneration !== controller.status.generation) return;
+  return binding;
+}
+
+export function selectedChannels({ managed, protocol, controller }: LabSelection): string[] {
+  if (!managed) return [];
+  let ids: string[];
+  if (managed.device) {
+    const device = managed.device;
+    ids = channelsOf(device).map(c => String(c.channelId)).filter(id =>
+      channelOf(device, id) && device.active.channels.some(c => c.channelId === id && c.enabled !== false));
+  } else {
+    // A saved external reference is not a verified catalog or Profile mapping.
+    if (isExternalPeer(managed.peer)) return [];
+    const sources = managed.peer.active.sharedSources as Grant[] | undefined;
+    ids = sources?.map(c => c.channelId) ?? [];
+  }
+  if (!controller || protocol === 'ONVIF') return ids;
+  const binding = bindingOf(managed, controller);
+  const grants = upperConfig(managed, peerIdOf(controller))?.grants;
+  return ids.filter(id => binding?.sharedChannels?.some(c => c.channelId === id)
+    && (grants === undefined || grants.some(c => c.channelId === id)));
+}
+
+export function resolvePair(dir: Directory, pair: DS2Lab['pair']) {
+  const { protocol, channelId } = pair;
+  if (protocol !== 'GB28181' && protocol !== 'ONVIF') return;
+  const sides = pairSides(pair);
+  if (sides.managed?.sceneId !== dir.scene || sides.controller?.sceneId !== dir.scene
+      || sides.controller.kind !== 'PEER' || pair.leaseId || pair.managedRole) return;
+  const managed = dir.managed.get(managedKey(sides.managed)!);
+  const controller = dir.controllers.get(sides.controller.id || '');
+  if (!managed || !controller || !legalSides({ managed, controller, protocol })) return;
+  const profileToken = protocol === 'ONVIF' && typeof pair.profileToken === 'string' ? pair.profileToken : undefined;
+  return { managed, controller, protocol: protocol as LabProtocol, channelId, profileToken };
+}
+
+export function observation(scene: string, selection: LabSelection) {
+  const { protocol, managed, controller, channelId } = selection;
+  if (!managed || !controller || !legalSides(selection)) return;
+  if (channelId && !selectedChannels(selection).includes(channelId)) return;
+  return buildLabPair(scene, protocol, managed, peerIdOf(controller), channelId);
+}
+
+// A single endpoint may only inherit a unique actual association. A relation's
+// channel is not an operator selection, and unrelated local peers are not bindings.
+function associations(dir: Directory, choice: LabSelection, relations: DS2Relation[], fixedProtocol?: string) {
+  const candidates = new Map<string, LabSelection>();
+  function consider(managed: Managed, controller: DS2Peer) {
+    const protocol = protocolForPeer(controller);
+    if (fixedProtocol && fixedProtocol !== protocol) return;
+    if ((choice.managed && choice.managed !== managed) || (choice.controller && choice.controller !== controller)) return;
+    const option = { ...choice, managed, controller, protocol };
+    if (!legalSides(option)) return;
+    if (protocol === 'GB28181' && !isExternalPeer(managed.peer)) {
+      const binding = bindingOf(managed, controller);
+      if (!binding || binding.state === 'EXPIRED') return;
+    }
+    candidates.set(managedKey(managed) + '|' + peerIdOf(controller), option);
+  }
+  for (const target of choice.managed ? [choice.managed] : dir.managed.values()) {
+    const uppers = (target.device || target.peer).active.uppers as DS2UpperBindingConfig[] | undefined;
+    for (const upper of uppers || []) {
+      const controller = dir.controllers.get(upper.peerId);
+      if (controller && peerRoleOf(controller) === 'GB_UPPER') consider(target, controller);
+    }
+  }
+  for (const relation of relations) {
+    if (!relation.eligible || relation.state !== 'READY' || relation.leaseId || !relation.pair.protocol) continue;
+    const pair = resolvePair(dir, relation.pair as DS2Lab['pair']);
+    if (pair) consider(pair.managed, pair.controller);
+  }
+  return candidates.size === 1 ? candidates.values().next().value : undefined;
+}
+
+export function matchesLabLink(dir: Directory, query: LocationQuery, lab: DS2Lab) {
+  const selected = resolvePair(dir, lab.pair);
+  if (!selected || lab.leaseId) return false;
+  const { managed, controller, protocol, channelId, profileToken } = selected;
+  const expected: Record<string, unknown> = {
+    sceneId: dir.scene, protocol, channelId, profileToken, relationId: lab.relationId,
+    deviceId: managed.device && managed.id, managedPeerId: managed.peer && managed.id,
+    controllerPeerId: peerIdOf(controller), leaseId: undefined,
+  };
+  if ('peerId' in query && query.peerId !== expected.controllerPeerId && query.peerId !== expected.managedPeerId) return false;
+  return Object.keys(expected).every(k => !(k in query) || query[k] === expected[k]);
+}
+
+export function labEntry(dir: Directory, query: LocationQuery, relations: DS2Relation[]) {
+  const keys = ['sceneId', 'labId', 'relationId', 'deviceId', 'peerId', 'controllerPeerId', 'managedPeerId', 'channelId', 'protocol'];
+  if (keys.some(k => k in query && (typeof query[k] !== 'string' || !query[k]))
+      || (query.sceneId && query.sceneId !== dir.scene) || 'leaseId' in query || 'profileToken' in query) return;
+  const { deviceId, peerId, managedPeerId, controllerPeerId, channelId, protocol, relationId } = query as Record<string, string>;
+  if (protocol !== undefined && protocol !== 'GB28181' && protocol !== 'ONVIF') return;
+  let managedId = managedPeerId;
+  let controllerId = controllerPeerId;
+  if (peerId) {
+    if (dir.controllers.has(peerId)) {
+      if (controllerId && controllerId !== peerId) return;
+      controllerId = peerId;
+    } else {
+      if (managedId && managedId !== peerId) return;
+      managedId = peerId;
+    }
+  }
+  if (managedId && deviceId) return;
+  const managed = deviceId ? dir.managed.get('DEVICE:' + deviceId) : managedId ? dir.managed.get('PEER:' + managedId) : undefined;
+  const controller = controllerId ? dir.controllers.get(controllerId) : undefined;
+  if (((deviceId || managedId) && !managed) || (controllerId && !controller)) return;
+  const endpoint = controller || managed?.peer;
+  const choice: LabSelection = {
+    protocol: protocol === 'ONVIF' || protocol === 'GB28181' ? protocol
+      : endpoint ? protocolForPeer(endpoint)
+      : managed && !matchesProtocol(managed, 'GB28181') ? 'ONVIF' : 'GB28181',
+    managed, controller, channelId,
+  };
+  if (!legalSides(choice) || (channelId && !managed && !relationId)) return;
+  if (relationId) {
+    const rows = relations.filter(r => r.relationId === relationId);
+    const row = rows[0];
+    if (rows.length !== 1 || !row.eligible || row.state === 'EXPIRED' || row.leaseId) return;
+    const matched = resolvePair(dir, row.pair as DS2Lab['pair']);
+    if (!matched || (managed && matched.managed !== managed) || (controller && matched.controller !== controller)
+        || (protocol && protocol !== matched.protocol) || (channelId && matched.channelId && matched.channelId !== channelId)) return;
+    return { ...matched, channelId };
+  }
+  if (!query.openModal && Boolean(managed) !== Boolean(controller)) {
+    return associations(dir, choice, relations, protocol) || choice;
+  }
+  return choice;
+}
