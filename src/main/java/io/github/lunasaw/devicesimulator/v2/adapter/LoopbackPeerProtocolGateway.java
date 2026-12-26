@@ -460,6 +460,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
         final String peerId;
         final String serverId;
+        final String bindIp;
         final String advertisedIp;
         final int sipPort;
         final Launch launch;
@@ -565,6 +566,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             int requestedPort, ObjectNode config, Launch launch, long generation) {
             this.peerId = peerId;
             this.serverId = serverId;
+            this.bindIp = bindIp;
             this.advertisedIp = advertisedIp;
             this.launch = launch;
             this.generation = generation;
@@ -599,7 +601,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         LoopbackProtocolRegistry.PeerEndpoint endpoint() {
-            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_UPPER", advertisedIp, sipPort, serverId, launch.secret(), generation);
+            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_UPPER", bindIp, advertisedIp, sipPort, serverId, launch.secret(), generation);
         }
 
         int registeredCount() { return registrations.registeredCount(); }
@@ -1026,14 +1028,37 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         public InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
                                        long ssrc, String transport, String mediaType, int timeoutMs,
                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
-            // The local media controller is addressed by a GB code only. It cannot target external leases.
+            return inviteTarget(null, deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
+        }
+
+        @Override
+        public InviteHandle inviteLease(String leaseId, String deviceGbId, String channelGbId, int localRtpPort,
+                                        long ssrc, String transport, String mediaType, int timeoutMs,
+                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            return inviteTarget(leaseId, deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
+        }
+
+        private InviteHandle inviteTarget(String leaseId, String deviceGbId, String channelGbId, int localRtpPort,
+                                          long ssrc, String transport, String mediaType, int timeoutMs,
+                                          java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             var device = deviceGbId == null ? null : registry.findGbDeviceByGbId(deviceGbId, peerId);
-            RegisteredClient rc = device == null ? null : registeredAt(deviceGbId, device.bindIp(), device.sipPort());
+            RegisteredClient rc;
+            if (device != null) {
+                rc = registeredAt(deviceGbId, device.bindIp(), device.sipPort());
+                if (rc != null && leaseId != null && !leaseId.equals(rc.leaseId())) rc = null;
+            } else if (leaseId != null && !leaseId.isBlank()) {
+                rc = registrations.routeByLease(leaseId);
+                if (rc != null && deviceGbId != null && !deviceGbId.isBlank() && !deviceGbId.equals(rc.deviceGbId())) rc = null;
+            } else {
+                rc = deviceGbId == null ? null : registrations.route(deviceGbId);
+            }
             if (rc == null) {
                 return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "目标国标设备未在本地上级注册或不可达");
             }
-            return sendInvite(rc, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace,
-                    () -> device.equals(registry.gbDevice(device.deviceId())));
+            java.util.function.BooleanSupplier stillValid = device != null
+                    ? () -> device.equals(registry.gbDevice(device.deviceId()))
+                    : () -> true;
+            return sendInvite(rc, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace, stillValid);
         }
 
         @Override

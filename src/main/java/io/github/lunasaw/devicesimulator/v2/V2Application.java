@@ -262,6 +262,41 @@ public final class V2Application implements AutoCloseable {
             public boolean isFaultActive(String deviceId, String channelId, String faultType) {
                 return physical.isFaultActiveByDeviceId(deviceId, channelId, faultType);
             }
+
+            @Override
+            public void onInboundInvite(DeviceProtocolGateway.InboundInviteEvent event) {
+                labs.onInboundInvite(event, ops);
+            }
+
+            @Override
+            public void onInboundAck(DeviceProtocolGateway.InboundAckEvent event) {
+                labs.onInboundAck(event, ops);
+            }
+
+            @Override
+            public void onInboundSenderProgress(DeviceProtocolGateway.InboundSenderStats stats) {
+                labs.onInboundSenderProgress(stats, ops);
+            }
+
+            @Override
+            public void onInboundCancel(DeviceProtocolGateway.InboundCancelEvent event) {
+                labs.onInboundCancel(event, ops);
+            }
+
+            @Override
+            public void onInboundBye(DeviceProtocolGateway.InboundByeEvent event) {
+                labs.onInboundBye(event, ops);
+            }
+
+            @Override
+            public void onInboundMessage(DeviceProtocolGateway.InboundMessageEvent event) {
+                labs.onInboundMessage(event);
+            }
+
+            @Override
+            public void onInboundSubscribe(DeviceProtocolGateway.InboundSubscribeEvent event) {
+                labs.onInboundSubscribe(event);
+            }
         });
         if (adapterBundle.registry() != null) {
             adapterBundle.registry().setPeerConfigLookup(peers::peerActiveConfigById);

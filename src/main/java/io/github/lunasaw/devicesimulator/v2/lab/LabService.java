@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.v2.lab;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.SyntheticMediaCodec;
@@ -24,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Protocol Lab: multi-tab pairing, external view state, queries, remote control, 5-stage media sessions, subscriptions, captures & read-only extract. */
@@ -60,8 +62,37 @@ public final class LabService {
 
     private record RecordedAction(
             String operationId, String action, String at, ObjectNode actor, ObjectNode target,
-            String owner, List<ObjectNode> params, List<ObjectNode> observed, List<String> suggestions,
+            String owner, String client, List<ObjectNode> params, List<ObjectNode> observed, List<String> suggestions,
             String sessionId, List<String> evidenceIds, String intent
+    ) {}
+
+    private record InboundDialogState(
+            String sessionId,
+            String operationId,
+            String requestId,
+            String sceneId,
+            String deviceId,
+            String peerId,
+            String bindingId,
+            String channelId,
+            String channelGbId,
+            String dialogKey,
+            long deviceGeneration,
+            String uniqueLabId,
+            boolean signalOnly,
+            String mediaType,
+            String stream,
+            String correlation,
+            List<String> evidenceIds
+    ) {}
+
+    private record InboundRecordedAction(
+            String sceneId,
+            String deviceId,
+            String peerId,
+            String channelId,
+            String channelGbId,
+            RecordedAction action
     ) {}
 
     private final InstanceRuntime runtime;
@@ -92,6 +123,9 @@ public final class LabService {
     private final Map<String, ObjectNode> queryResults = new ConcurrentHashMap<>();
     private final ProtocolOwnership ownership = new ProtocolOwnership();
     private final Map<String, ObjectNode> sessions = new ConcurrentHashMap<>();
+    private final Map<String, InboundDialogState> inboundByDialog = new ConcurrentHashMap<>();
+    private final Map<String, InboundDialogState> inboundBySession = new ConcurrentHashMap<>();
+    private final List<InboundRecordedAction> inboundActions = new CopyOnWriteArrayList<>();
     private final Set<String> mediaReleased = ConcurrentHashMap.newKeySet();
     private final Map<String, ObjectNode> subscriptions = new ConcurrentHashMap<>();
     private final Map<String, SubscriptionLink> subscriptionLinks = new ConcurrentHashMap<>();
@@ -127,6 +161,7 @@ public final class LabService {
         this.timeline = timeline;
         this.files = files;
         this.mediaGw = mediaGw == null ? MediaSessionGateway.defaultLocalGateway() : mediaGw;
+        this.timeline.setInboundLabMatcher(this::matchesInboundEvent);
         this.previews.setReceiverDecodedPredicate(this::isSessionDecoded);
         this.previews.setSourceGuard(this::guardPreview);
     }
@@ -140,6 +175,9 @@ public final class LabService {
         queryResults.clear();
         ownership.clear();
         sessions.clear();
+        inboundByDialog.clear();
+        inboundBySession.clear();
+        inboundActions.clear();
         mediaReleased.clear();
         subscriptions.clear();
         notificationsBySub.clear();
@@ -268,7 +306,7 @@ public final class LabService {
         for (LabRecord l : labs.values()) {
             if (!sceneId.equals(l.sceneId)) continue;
             if (viewId != null && !viewId.equals(l.viewId)) continue;
-            if (sessionId != null && !l.sessionIds.contains(sessionId)) continue;
+            if (sessionId != null && !l.sessionIds.contains(sessionId) && !labHasInboundSession(l, sessionId)) continue;
             out.add(toLabView(l));
         }
         out.sort((a, b) -> comparePrefixedId(a.path("labId").asText(), b.path("labId").asText()));
@@ -641,8 +679,13 @@ public final class LabService {
                 throw denied;
             }
             try {
+                String remoteGbId = route.binding() != null ? route.binding().path("gbId").asText(null) : null;
+                if (remoteGbId == null && route.pair().registration() != null) {
+                    remoteGbId = route.pair().registration().path("deviceGbId").asText(null);
+                }
                 var obs = mediaGw.startSession(new MediaSessionGateway.SessionContext(
-                        sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs, receiverObservable));
+                        sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs,
+                        receiverObservable, remoteGbId, route.sharedCode(), scope.lease()));
                 ownership.check(sessionId);
                 sess.put("state", obs.sessionState()).put("receiverObservation", obs.receiverObservation());
                 obs.stages().forEach(st -> stArr.add(st.deepCopy()));
@@ -805,14 +848,17 @@ public final class LabService {
         if (sceneId != null) scenes.requireExists(sceneId);
         List<ObjectNode> out = new ArrayList<>();
         for (ObjectNode s : sessions.values()) {
-            if (sceneId != null && !sceneId.equals(s.path("sceneId").asText())) continue;
-            JsonNode target = s.path("target");
+            ObjectNode copy;
+            synchronized (s) { copy = s.deepCopy(); }
+            if (sceneId != null && !sceneId.equals(copy.path("sceneId").asText())) continue;
+            JsonNode target = copy.path("target");
             String owner = "DEVICE".equals(target.path("kind").asText())
                     ? target.path("id").asText(null) : target.path("deviceId").asText(null);
             if (deviceId != null && !deviceId.equals(owner)) continue;
-            if (labId != null && !labId.equals(s.path("labId").asText())) continue;
-            if (state != null && !state.equals(s.path("state").asText())) continue;
-            out.add(s.deepCopy());
+            if (labId != null && !labId.equals(copy.path("labId").asText())
+                    && !labMatchesInboundSession(labId, copy)) continue;
+            if (state != null && !state.equals(copy.path("state").asText())) continue;
+            out.add(copy);
         }
         out.sort((a, b) -> comparePrefixedId(a.path("sessionId").asText(), b.path("sessionId").asText()));
         return out;
@@ -912,6 +958,28 @@ public final class LabService {
                 return new Release(true, false, session.get("cleanup") instanceof ObjectNode old
                         ? old.deepCopy() : localRelease(false));
             }
+            InboundDialogState inbound = inboundBySession.get(sessionId);
+            if (inbound != null) {
+                inboundByDialog.remove(inbound.dialogKey(), inbound);
+                devices.deviceGateway().stopInboundDialog(inbound.deviceId(), inbound.dialogKey(), inbound.deviceGeneration());
+                ObjectNode cleanup = session.get("cleanup") instanceof ObjectNode old
+                        ? old.deepCopy() : localRelease(true);
+                cleanup.put("local", "RELEASED");
+                if (!cleanup.has("remaining")) cleanup.putArray("remaining");
+                boolean previewsDone = true;
+                try {
+                    previews.releaseForSession(sceneId, sessionId);
+                } catch (RuntimeException failure) {
+                    previewsDone = false;
+                    cleanup.put("local", "FAILED");
+                }
+                session.set("cleanup", cleanup.deepCopy());
+                if (previewsDone) {
+                    session.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+                    ownership.end(sessionId);
+                }
+                return new Release(previewsDone, true, cleanup);
+            }
             boolean local = "LOCAL".equals(session.path("source").asText());
             session.put("state", "STOPPING");
             ObjectNode cleanup;
@@ -921,9 +989,7 @@ public final class LabService {
                         ? old.deepCopy().put("local", "RELEASED") : localRelease(!local);
             } else {
                 try {
-                    boolean external = "EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())
-                            || session.has("labId") && Optional.ofNullable(labs.get(session.path("labId").asText()))
-                            .map(l -> !"NOT_APPLICABLE".equals(l.externalView)).orElse(false);
+                    boolean external = "EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText());
                     ObjectNode observed = mediaGw.stopSession(sessionId, external);
                     cleanup = observed == null ? localRelease(true) : observed.deepCopy();
                 } catch (RuntimeException failure) {
@@ -1385,12 +1451,35 @@ public final class LabService {
             for (JsonNode id : body.path("operationIds")) selectedOpIds.add(id.asText());
         }
 
+        List<RecordedAction> combined = new ArrayList<>(l.recordedActions);
+        Set<String> existingOps = new HashSet<>();
+        for (RecordedAction ra : combined) {
+            if (ra.operationId() != null) existingOps.add(ra.operationId());
+        }
+        for (InboundRecordedAction ira : inboundActions) {
+            if (!sceneId.equals(ira.sceneId())) continue;
+            if (!labMatchesInbound(l, ira.deviceId(), ira.peerId(), ira.channelId(), ira.channelGbId())) continue;
+            if (ira.action().operationId() != null && !existingOps.add(ira.action().operationId())) continue;
+            combined.add(ira.action());
+        }
+        combined.sort(Comparator.comparing(RecordedAction::at)
+                .thenComparing(a -> a.operationId() == null ? "" : a.operationId()));
+
         List<RecordedAction> matched = new ArrayList<>();
         Set<String> foundIds = new HashSet<>();
-        for (RecordedAction ra : l.recordedActions) {
-            if (selectedOpIds == null || selectedOpIds.contains(ra.operationId())) {
+        Set<String> explicitEvidenceIds = new LinkedHashSet<>();
+        for (RecordedAction ra : combined) {
+            if (selectedOpIds == null || (ra.operationId() != null && selectedOpIds.contains(ra.operationId()))) {
                 matched.add(ra);
-                foundIds.add(ra.operationId());
+                if (ra.operationId() != null) foundIds.add(ra.operationId());
+                if (ra.sessionId() != null && inboundBySession.containsKey(ra.sessionId())) {
+                    var dlg = inboundBySession.get(ra.sessionId());
+                    synchronized (dlg.evidenceIds()) {
+                        explicitEvidenceIds.addAll(dlg.evidenceIds());
+                    }
+                } else {
+                    explicitEvidenceIds.addAll(ra.evidenceIds());
+                }
             }
         }
         List<String> missing = new ArrayList<>();
@@ -1412,27 +1501,44 @@ public final class LabService {
             ObjectNode step = StrictJson.obj()
                     .put("seq", ++seq)
                     .put("action", ra.action())
-                    .put("operationId", ra.operationId())
                     .put("owner", ra.owner())
                     .put("at", ra.at());
+            if (ra.operationId() != null) step.put("operationId", ra.operationId());
+            if (ra.client() != null) step.put("client", ra.client());
             step.set("actor", ra.actor().deepCopy());
             step.set("target", ra.target().deepCopy());
             ArrayNode pArr = step.putArray("parameters");
             ra.params().forEach(p -> pArr.add(p.deepCopy()));
             ArrayNode oArr = step.putArray("observed");
-            ra.observed().forEach(o -> oArr.add(o.deepCopy()));
+            List<ObjectNode> liveObserved = ra.observed();
+            List<String> liveEvIds = ra.evidenceIds();
+            if (ra.sessionId() != null && inboundBySession.containsKey(ra.sessionId())) {
+                ObjectNode liveSess = sessions.get(ra.sessionId());
+                if (liveSess != null) {
+                    List<ObjectNode> currentStages = new ArrayList<>();
+                    synchronized (liveSess) {
+                        for (JsonNode st : liveSess.path("stages")) currentStages.add((ObjectNode) st.deepCopy());
+                    }
+                    if (!currentStages.isEmpty()) liveObserved = currentStages;
+                }
+                var dlg = inboundBySession.get(ra.sessionId());
+                synchronized (dlg.evidenceIds()) {
+                    liveEvIds = List.copyOf(dlg.evidenceIds());
+                }
+            }
+            liveObserved.forEach(o -> oArr.add(o.deepCopy()));
             ArrayNode sArr = step.putArray("suggestions");
             ra.suggestions().forEach(sArr::add);
             if (ra.sessionId() != null) step.put("sessionId", ra.sessionId());
             ArrayNode eArr = step.putArray("evidenceIds");
-            ra.evidenceIds().forEach(eArr::add);
+            liveEvIds.forEach(eArr::add);
             if (ra.intent() != null) step.put("intent", ra.intent());
             steps.add(step);
         }
         ArrayNode mArr = out.putArray("missingIds");
         missing.forEach(mArr::add);
         ArrayNode evArr = out.putArray("evidence");
-        timeline.evidenceForOperationIds(sceneId, foundIds).forEach(evArr::add);
+        timeline.evidenceForOperationOrIds(sceneId, foundIds, explicitEvidenceIds).forEach(evArr::add);
         return out;
     }
 
@@ -1450,17 +1556,38 @@ public final class LabService {
         });
     }
 
+    private static boolean isSessionActive(ObjectNode s) {
+        synchronized (s) {
+            String st = s.path("state").asText();
+            if ("RELEASED".equals(st)) return false;
+            return !("FAILED".equals(st) && "RELEASED".equals(s.at("/cleanup/local").asText()));
+        }
+    }
+
     public List<String> activeSessionIdsForScene(String sceneId) {
-        return sessions.values().stream()
-                .filter(s -> sceneId.equals(s.path("sceneId").asText()) && !"RELEASED".equals(s.path("state").asText()))
-                .map(s -> s.path("sessionId").asText()).toList();
+        List<String> out = new ArrayList<>();
+        for (ObjectNode s : sessions.values()) {
+            synchronized (s) {
+                if (sceneId.equals(s.path("sceneId").asText()) && isSessionActive(s)) {
+                    out.add(s.path("sessionId").asText());
+                }
+            }
+        }
+        return out;
     }
 
     public List<String> activeSessionIdsForDevice(String deviceId) {
-        return sessions.values().stream()
-                .filter(s -> !"RELEASED".equals(s.path("state").asText())
-                        && (deviceId.equals(s.path("target").path("deviceId").asText()) || deviceId.equals(s.path("target").path("id").asText())))
-                .map(s -> s.path("sessionId").asText()).toList();
+        List<String> out = new ArrayList<>();
+        for (ObjectNode s : sessions.values()) {
+            synchronized (s) {
+                if (isSessionActive(s)
+                        && (deviceId.equals(s.path("target").path("deviceId").asText())
+                        || deviceId.equals(s.path("target").path("id").asText()))) {
+                    out.add(s.path("sessionId").asText());
+                }
+            }
+        }
+        return out;
     }
 
     public int countActiveStreams(String sceneId) {
@@ -1468,19 +1595,25 @@ public final class LabService {
     }
 
     public List<String> allActiveSessionIds() {
-        return sessions.values().stream()
-                .filter(s -> !"RELEASED".equals(s.path("state").asText()))
-                .map(s -> s.path("sessionId").asText()).toList();
+        List<String> out = new ArrayList<>();
+        for (ObjectNode s : sessions.values()) {
+            synchronized (s) {
+                if (isSessionActive(s)) out.add(s.path("sessionId").asText());
+            }
+        }
+        return out;
     }
 
     public List<ObjectNode> listAllSessions(String deviceId) {
         List<ObjectNode> out = new ArrayList<>();
         for (ObjectNode s : sessions.values()) {
-            JsonNode target = s.path("target");
+            ObjectNode copy;
+            synchronized (s) { copy = s.deepCopy(); }
+            JsonNode target = copy.path("target");
             String owner = "DEVICE".equals(target.path("kind").asText())
                     ? target.path("id").asText(null) : target.path("deviceId").asText(null);
             if (deviceId != null && !deviceId.equals(owner)) continue;
-            out.add(s.deepCopy());
+            out.add(copy);
         }
         return out;
     }
@@ -1499,11 +1632,505 @@ public final class LabService {
 
     public void stopSceneSessions(String sceneId) {
         for (ObjectNode s : sessions.values()) {
-            if (sceneId.equals(s.path("sceneId").asText()) && !"RELEASED".equals(s.path("state").asText())) {
-                String sid = s.path("sessionId").asText();
-                release(sceneId, sid, s);
+            String sid = null;
+            synchronized (s) {
+                if (sceneId.equals(s.path("sceneId").asText()) && isSessionActive(s)) {
+                    sid = s.path("sessionId").asText();
+                }
+            }
+            if (sid != null) release(sceneId, sid, s);
+        }
+    }
+
+    // ==================== External Inbound SIP Operations & Sessions (P2-01, §6.2) ====================
+
+    public void onInboundInvite(DeviceProtocolGateway.InboundInviteEvent event, OperationEngine ops) {
+        if (event == null || !event.externalUpper()) return;
+        if (inboundByDialog.containsKey(event.dialogKey())) return;
+        String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        if (sceneId == null) return;
+
+        List<LabRecord> matching = matchingOpenLabs(sceneId, event.deviceId(), event.peerId(),
+                event.channelId(), event.channelGbId());
+        String uniqueLabId = matching.size() == 1 ? matching.get(0).labId : null;
+        String sessionId = "M" + sessSeq.incrementAndGet();
+        String correlation = "inb-" + sessionId;
+
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", event.peerId()).put("sceneId", sceneId);
+        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId())
+                .put("sceneId", sceneId).put("deviceId", event.deviceId());
+        List<ObjectNode> initialStages = inboundNegotiatingStages(event.signalOnly());
+
+        Map<String, String> namedIds = new LinkedHashMap<>();
+        namedIds.put("sceneId", sceneId);
+        namedIds.put("deviceId", event.deviceId());
+        namedIds.put("peerId", event.peerId());
+        namedIds.put("sessionId", sessionId);
+        if (uniqueLabId != null) namedIds.put("labId", uniqueLabId);
+
+        ObjectNode op = ops.recordInboundOperation("inboundInvite", "EXTERNAL_INBOUND", "BUILTIN",
+                "RUNNING", "NONE", List.of(target), initialStages, List.of(), null, null, namedIds);
+        String opId = op.path("operationId").asText();
+        String reqId = op.path("requestId").asText();
+
+        ObjectNode sess = StrictJson.obj()
+                .put("runId", runtime.runId())
+                .put("sessionId", sessionId)
+                .put("operationId", opId)
+                .put("sceneId", sceneId)
+                .put("generation", Math.max(1L, event.deviceGeneration()))
+                .put("initiatedBy", "EXTERNAL_INBOUND")
+                .put("mediaEngine", "BUILTIN")
+                .put("type", event.mediaType())
+                .put("state", "NEGOTIATING")
+                .put("startedAt", StrictJson.nowUtc())
+                .put("protocol", "GB28181")
+                .put("transport", event.transport())
+                .put("ssrc", String.format("%010d", event.ssrc()))
+                .put("source", "PROTOCOL")
+                .put("peerId", event.peerId())
+                .put("bindingId", event.bindingId())
+                .put("direction", inboundDirection(event.mediaType()))
+                .put("receiverObservation", event.signalOnly() ? "NOT_APPLICABLE" : "UNAVAILABLE");
+        if (uniqueLabId != null) sess.put("labId", uniqueLabId);
+        if (event.stream() != null && !event.stream().isBlank()) sess.put("stream", event.stream());
+        sess.set("target", target.deepCopy());
+        ArrayNode stArr = sess.putArray("stages");
+        initialStages.forEach(s -> stArr.add(s.deepCopy()));
+
+        List<String> evIds = new ArrayList<>();
+        InboundDialogState state = new InboundDialogState(
+                sessionId, opId, reqId, sceneId, event.deviceId(), event.peerId(), event.bindingId(),
+                event.channelId(), event.channelGbId(), event.dialogKey(), event.deviceGeneration(),
+                uniqueLabId, event.signalOnly(), event.mediaType(), event.stream(), correlation, evIds);
+
+        var scope = new ProtocolOwnership.Scope(sceneId, "GB28181", event.deviceId(), event.peerId(),
+                event.channelId(), null, event.bindingId(), event.deviceGeneration(), 0L, event.channelGbId());
+        ownership.begin(sessionId, scope);
+        sessions.put(sessionId, sess);
+        inboundByDialog.put(event.dialogKey(), state);
+        inboundBySession.put(sessionId, state);
+
+        List<ObjectNode> fields = new ArrayList<>();
+        fields.add(StrictJson.obj().put("key", "channelGbId").put("value", event.channelGbId()));
+        fields.add(StrictJson.obj().put("key", "mediaType").put("value", event.mediaType()));
+        fields.add(StrictJson.obj().put("key", "ssrc").put("value", String.format("%010d", event.ssrc())));
+        String evId = timeline.append(sceneId, actor, target, "RECEIVED", "SIP",
+                "Inbound INVITE (" + event.mediaType() + (event.stream() != null ? " " + event.stream() : "") + ")",
+                "SIGNAL", opId, uniqueLabId, sessionId, event.bindingId(), null, null,
+                correlation, event.rawRedacted(), 0L, fields,
+                new TimelineService.Context(null, null, event.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        synchronized (evIds) { evIds.add(evId); }
+
+        List<ObjectNode> params = new ArrayList<>();
+        params.add(StrictJson.obj().put("key", "/media/type").put("value", event.mediaType()).put("type", "STRING").put("location", "BODY"));
+        if (event.stream() != null) {
+            params.add(StrictJson.obj().put("key", "/media/stream").put("value", event.stream()).put("type", "STRING").put("location", "BODY"));
+        }
+        params.add(StrictJson.obj().put("key", "/transport").put("value", event.transport()).put("type", "STRING").put("location", "BODY"));
+
+        RecordedAction recorded = new RecordedAction(opId, "inboundInvite", StrictJson.nowUtc(),
+                actor.deepCopy(), target.deepCopy(), "PLATFORM", "EXTERNAL", params, initialStages,
+                List.of("核对外部入站会话的本地发送统计与接收侧 UNCONFIRMED 边界"),
+                sessionId, List.of(evId), null);
+        inboundActions.add(new InboundRecordedAction(sceneId, event.deviceId(), event.peerId(),
+                event.channelId(), event.channelGbId(), recorded));
+
+        synchronized (this) {
+            if (uniqueLabId != null && labs.containsKey(uniqueLabId)) {
+                labs.get(uniqueLabId).sessionIds.add(sessionId);
+            }
+            for (LabRecord l : matching) {
+                for (String cid : l.captureIds) {
+                    ObjectNode cap = captures.get(cid);
+                    if (cap != null && "RECORDING".equals(cap.path("state").asText())) {
+                        ArrayNode ids = (ArrayNode) cap.path("operationIds");
+                        boolean exists = false;
+                        for (JsonNode id : ids) if (opId.equals(id.asText())) { exists = true; break; }
+                        if (!exists) {
+                            ids.add(opId);
+                            cap.put("operationCount", ids.size());
+                        }
+                    }
+                }
             }
         }
+    }
+
+    public void onInboundAck(DeviceProtocolGateway.InboundAckEvent event, OperationEngine ops) {
+        if (event == null || !event.externalUpper()) return;
+        InboundDialogState dlg = inboundByDialog.get(event.dialogKey());
+        if (dlg == null || dlg.deviceGeneration() != event.deviceGeneration()) return;
+        ObjectNode sess = sessions.get(dlg.sessionId());
+        if (sess == null) return;
+
+        List<ObjectNode> stages;
+        ObjectNode opIssue = null;
+        String opState;
+        synchronized (sess) {
+            if (!"NEGOTIATING".equals(sess.path("state").asText())) return;
+            sess.put("state", "ACTIVE");
+            if (dlg.signalOnly()) {
+                stages = inboundSignalOnlyActiveStages();
+                opState = "SUCCEEDED";
+            } else {
+                opIssue = StrictJson.obj().put("code", "OBSERVATION_MISSING")
+                        .put("message", "外部主控接收侧不可观测").put("phase", "FIRST_PACKET")
+                        .put("retryable", true).put("next", "在外部平台侧独立核实首包、解码与呈现");
+                stages = inboundActiveStages(false, opIssue);
+                opState = "UNCONFIRMED";
+                sess.set("issue", opIssue.deepCopy());
+                sess.remove("receiver");
+                sess.put("receiverObservation", "UNAVAILABLE");
+            }
+            ArrayNode stArr = sess.putArray("stages");
+            stages.forEach(s -> stArr.add(s.deepCopy()));
+        }
+
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
+        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
+                .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+        String evId = timeline.append(dlg.sceneId(), actor, target, "RECEIVED", "SIP",
+                "Inbound ACK -> ACTIVE", "SIGNAL", dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(),
+                dlg.bindingId(), null, null, dlg.correlation(), event.rawRedacted(), 0L, List.of(),
+                new TimelineService.Context(null, null, dlg.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        synchronized (dlg.evidenceIds()) { dlg.evidenceIds().add(evId); }
+
+        ObjectNode res = StrictJson.obj().put("state", opState).put("effect", "APPLIED");
+        res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", dlg.sessionId()).put("sceneId", dlg.sceneId()));
+        ops.updateInboundOperation(dlg.operationId(), opState, "APPLIED", stages, List.of(res),
+                opIssue, opIssue == null, null, Map.of());
+    }
+
+    public void onInboundSenderProgress(DeviceProtocolGateway.InboundSenderStats stats, OperationEngine ops) {
+        if (stats == null || stats.sentPackets() <= 0 || stats.sentBytes() <= 0) return;
+        InboundDialogState dlg = inboundByDialog.get(stats.dialogKey());
+        if (dlg == null || dlg.deviceGeneration() != stats.deviceGeneration()) return;
+        ObjectNode sess = sessions.get(dlg.sessionId());
+        if (sess == null) return;
+
+        boolean firstSend;
+        List<ObjectNode> stages = null;
+        ObjectNode opIssue = null;
+        synchronized (sess) {
+            if (!"ACTIVE".equals(sess.path("state").asText())) return;
+            firstSend = !sess.has("sender");
+            long kbps = (long) (stats.sentBytes() * 8.0 / Math.max(1L, stats.elapsedMs()));
+            sess.set("sender", StrictJson.obj()
+                    .put("packets", stats.sentPackets())
+                    .put("bytes", stats.sentBytes())
+                    .put("kbps", kbps));
+            sess.remove("receiver");
+            sess.put("receiverObservation", "UNAVAILABLE");
+            if (firstSend) {
+                opIssue = StrictJson.obj().put("code", "OBSERVATION_MISSING")
+                        .put("message", "外部主控接收侧不可观测").put("phase", "FIRST_PACKET")
+                        .put("retryable", true).put("next", "在外部平台侧独立核实首包、解码与呈现");
+                stages = inboundActiveStages(true, opIssue);
+                ArrayNode stArr = sess.putArray("stages");
+                stages.forEach(s -> stArr.add(s.deepCopy()));
+                sess.set("issue", opIssue.deepCopy());
+            }
+        }
+        if (firstSend) {
+            ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
+                    .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+            ObjectNode peer = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
+            String evId = timeline.append(dlg.sceneId(), target, peer, "SENT", "RTP",
+                    "Outbound PS/RTP (" + stats.sentPackets() + " packets)", "SEND",
+                    dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(), dlg.bindingId(), null, null,
+                    dlg.correlation(), null, stats.elapsedMs(),
+                    List.of(StrictJson.obj().put("key", "packets").put("value", String.valueOf(stats.sentPackets())),
+                            StrictJson.obj().put("key", "bytes").put("value", String.valueOf(stats.sentBytes()))),
+                    new TimelineService.Context(null, null, dlg.deviceGeneration(), 0L, null,
+                            "EXTERNAL_INBOUND", null, null));
+            synchronized (dlg.evidenceIds()) { dlg.evidenceIds().add(evId); }
+
+            ObjectNode res = StrictJson.obj().put("state", "UNCONFIRMED").put("effect", "APPLIED");
+            res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", dlg.sessionId()).put("sceneId", dlg.sceneId()));
+            ops.updateInboundOperation(dlg.operationId(), "UNCONFIRMED", "APPLIED", stages, List.of(res),
+                    opIssue, false, null, Map.of());
+        }
+    }
+
+    public void onInboundCancel(DeviceProtocolGateway.InboundCancelEvent event, OperationEngine ops) {
+        if (event == null || !event.externalUpper()) return;
+        InboundDialogState dlg = inboundByDialog.remove(event.dialogKey());
+        if (dlg == null || dlg.deviceGeneration() != event.deviceGeneration()) return;
+        ObjectNode sess = sessions.get(dlg.sessionId());
+        if (sess == null) return;
+
+        boolean timeout = "ACK_TIMEOUT".equals(event.reason());
+        ObjectNode cleanup = StrictJson.obj()
+                .put("local", "RELEASED")
+                .put("remote", timeout ? "UNCONFIRMED" : "CONFIRMED")
+                .put("restored", "NOT_NEEDED");
+        cleanup.putArray("remaining");
+        ObjectNode issue = timeout
+                ? StrictJson.obj().put("code", "TIMEOUT").put("message", "入站 INVITE 等待 ACK 超时，已释放预留资源")
+                        .put("phase", "SIGNAL").put("retryable", true).put("next", "核对外部上级 ACK 链路")
+                : null;
+        List<ObjectNode> stages = inboundCancelledStages(dlg.signalOnly(), timeout, issue);
+
+        synchronized (sess) {
+            if (!"NEGOTIATING".equals(sess.path("state").asText())) return;
+            sess.put("state", timeout ? "FAILED" : "RELEASED");
+            sess.put("endedAt", StrictJson.nowUtc());
+            sess.set("cleanup", cleanup.deepCopy());
+            ArrayNode stArr = sess.putArray("stages");
+            stages.forEach(s -> stArr.add(s.deepCopy()));
+            if (issue != null) sess.set("issue", issue.deepCopy());
+            ownership.end(dlg.sessionId());
+        }
+
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
+        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
+                .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+        String evId = timeline.append(dlg.sceneId(), actor, target, timeout ? "LOCAL" : "RECEIVED", "SIP",
+                timeout ? "Inbound INVITE ACK timeout -> FAILED" : "Inbound CANCEL -> RELEASED", "RELEASE",
+                dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(), dlg.bindingId(), null, null,
+                dlg.correlation(), event.rawRedacted(), 0L, List.of(),
+                new TimelineService.Context(null, null, dlg.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        synchronized (dlg.evidenceIds()) { dlg.evidenceIds().add(evId); }
+
+        String opState = timeout ? "FAILED" : "CANCELLED";
+        ObjectNode res = StrictJson.obj().put("state", opState).put("effect", "NONE");
+        res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", dlg.sessionId()).put("sceneId", dlg.sceneId()));
+        ops.updateInboundOperation(dlg.operationId(), opState, "NONE", stages, List.of(res),
+                issue, issue == null, cleanup, Map.of());
+    }
+
+    public void onInboundBye(DeviceProtocolGateway.InboundByeEvent event, OperationEngine ops) {
+        if (event == null || !event.externalUpper()) return;
+        InboundDialogState dlg = inboundByDialog.remove(event.dialogKey());
+        if (dlg == null || dlg.deviceGeneration() != event.deviceGeneration()) return;
+        ObjectNode sess = sessions.get(dlg.sessionId());
+        if (sess == null) return;
+
+        ObjectNode cleanup = StrictJson.obj()
+                .put("local", "RELEASED")
+                .put("remote", event.remoteInitiated() ? "CONFIRMED" : "UNCONFIRMED")
+                .put("restored", "NOT_NEEDED");
+        cleanup.putArray("remaining");
+
+        boolean wasNegotiating;
+        synchronized (sess) {
+            if ("RELEASED".equals(sess.path("state").asText())) return;
+            wasNegotiating = "NEGOTIATING".equals(sess.path("state").asText());
+            if (event.sentPackets() > 0 && event.sentBytes() > 0) {
+                long kbps = (long) (event.sentBytes() * 8.0 / Math.max(1L, event.elapsedMs()));
+                sess.set("sender", StrictJson.obj()
+                        .put("packets", event.sentPackets())
+                        .put("bytes", event.sentBytes())
+                        .put("kbps", kbps));
+                for (JsonNode st : sess.path("stages")) {
+                    if ("SEND".equals(st.path("phase").asText()) && "WAITING".equals(st.path("state").asText())) {
+                        ((ObjectNode) st).put("state", "SUCCEEDED");
+                    }
+                }
+            }
+            try { previews.releaseForSession(dlg.sceneId(), dlg.sessionId()); } catch (RuntimeException ignored) {}
+            sess.set("cleanup", cleanup.deepCopy());
+            sess.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+            ownership.end(dlg.sessionId());
+        }
+
+        ObjectNode peer = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
+        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", dlg.channelId())
+                .put("sceneId", dlg.sceneId()).put("deviceId", dlg.deviceId());
+        String evId = timeline.append(dlg.sceneId(),
+                event.remoteInitiated() ? peer : target,
+                event.remoteInitiated() ? target : peer,
+                event.remoteInitiated() ? "RECEIVED" : "LOCAL", "SIP",
+                "Inbound " + event.reason() + " -> RELEASED", "RELEASE",
+                dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(), dlg.bindingId(), null, null,
+                dlg.correlation(), event.rawRedacted(), 0L, List.of(),
+                new TimelineService.Context(null, null, dlg.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        synchronized (dlg.evidenceIds()) { dlg.evidenceIds().add(evId); }
+
+        ops.updateInboundOperation(dlg.operationId(), wasNegotiating ? "CANCELLED" : null, null,
+                null, null, null, false, cleanup, Map.of());
+    }
+
+    public void onInboundMessage(DeviceProtocolGateway.InboundMessageEvent event) {
+        if (event == null || !event.externalUpper()) return;
+        String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        if (sceneId == null) return;
+        List<LabRecord> matching = matchingOpenLabs(sceneId, event.deviceId(), event.peerId(),
+                event.channelId(), event.targetGbId());
+        String uniqueLabId = matching.size() == 1 ? matching.get(0).labId : null;
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", event.peerId()).put("sceneId", sceneId);
+        ObjectNode recipient = event.channelId() != null
+                ? StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId()).put("sceneId", sceneId).put("deviceId", event.deviceId())
+                : StrictJson.obj().put("kind", "DEVICE").put("id", event.deviceId()).put("sceneId", sceneId);
+        String phase = "Control".equals(event.root()) ? "APPLY" : "BUSINESS";
+        List<ObjectNode> fields = new ArrayList<>();
+        if (event.cmdType() != null && !event.cmdType().isBlank()) {
+            fields.add(StrictJson.obj().put("key", "cmdType").put("value", event.cmdType()));
+        }
+        if (event.sn() != null && !event.sn().isBlank()) {
+            fields.add(StrictJson.obj().put("key", "sn").put("value", event.sn()));
+        }
+        if (event.targetGbId() != null && !event.targetGbId().isBlank()) {
+            fields.add(StrictJson.obj().put("key", "targetGbId").put("value", event.targetGbId()));
+        }
+        fields.add(StrictJson.obj().put("key", "sipStatus").put("value", String.valueOf(event.sipStatus())));
+        String evId = timeline.append(sceneId, actor, recipient, "RECEIVED", "SIP",
+                "Inbound " + event.root() + " " + event.cmdType() + " (SIP " + event.sipStatus() + ")",
+                phase, null, uniqueLabId, null, event.bindingId(), null, null,
+                "inb-msg-" + event.cmdType() + "-" + event.sn(), event.rawRedacted(), 0L, fields,
+                new TimelineService.Context(null, null, event.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        if (event.sipStatus() >= 200 && event.sipStatus() < 300) {
+            RecordedAction recorded = new RecordedAction(null,
+                    "Control".equals(event.root()) ? "inboundControl" : "inboundQuery",
+                    StrictJson.nowUtc(), actor.deepCopy(), recipient.deepCopy(), "PLATFORM", "EXTERNAL",
+                    List.of(StrictJson.obj().put("key", "/cmdType").put("value", event.cmdType())
+                            .put("type", "STRING").put("location", "BODY")),
+                    List.of(StrictJson.obj().put("phase", phase).put("state", "SUCCEEDED")),
+                    List.of("核对设备侧实际收到的外部平台命令与响应"), null, List.of(evId), null);
+            inboundActions.add(new InboundRecordedAction(sceneId, event.deviceId(), event.peerId(),
+                    event.channelId(), event.targetGbId(), recorded));
+        }
+    }
+
+    public void onInboundSubscribe(DeviceProtocolGateway.InboundSubscribeEvent event) {
+        if (event == null || !event.externalUpper()) return;
+        String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        if (sceneId == null) return;
+        List<LabRecord> matching = matchingOpenLabs(sceneId, event.deviceId(), event.peerId(), null, null);
+        String uniqueLabId = matching.size() == 1 ? matching.get(0).labId : null;
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", event.peerId()).put("sceneId", sceneId);
+        ObjectNode recipient = StrictJson.obj().put("kind", "DEVICE").put("id", event.deviceId()).put("sceneId", sceneId);
+        List<ObjectNode> fields = List.of(
+                StrictJson.obj().put("key", "event").put("value", event.eventType()),
+                StrictJson.obj().put("key", "expires").put("value", String.valueOf(event.expiresSeconds())),
+                StrictJson.obj().put("key", "sipStatus").put("value", String.valueOf(event.sipStatus())));
+        timeline.append(sceneId, actor, recipient, "RECEIVED", "SIP",
+                "Inbound SUBSCRIBE (" + event.eventType() + ") -> " + event.sipStatus(),
+                "REQUEST", null, uniqueLabId, null, event.bindingId(), null, null,
+                "inb-sub-" + event.callId(), event.rawRedacted(), 0L, fields,
+                new TimelineService.Context(null, null, event.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+    }
+
+    private synchronized List<LabRecord> matchingOpenLabs(String sceneId, String deviceId, String peerId,
+                                                          String channelId, String channelGbId) {
+        List<LabRecord> out = new ArrayList<>();
+        for (LabRecord l : labs.values()) {
+            if (l.closedAt != null || !sceneId.equals(l.sceneId)) continue;
+            if (labMatchesInbound(l, deviceId, peerId, channelId, channelGbId)) out.add(l);
+        }
+        return out;
+    }
+
+    private static boolean labMatchesInbound(LabRecord l, String deviceId, String peerId,
+                                             String channelId, String channelGbId) {
+        if (!"GB28181".equals(l.pair.path("protocol").asText())) return false;
+        if (!RelationIndex.matches(l.pair, "DEVICE", deviceId)) return false;
+        if (!RelationIndex.matches(l.pair, "PEER", peerId)) return false;
+        if (l.pair.has("channelId") && channelId != null && !channelId.isBlank()) {
+            String labCh = l.pair.path("channelId").asText();
+            if (!labCh.equals(channelId) && (channelGbId == null || !labCh.equals(channelGbId))) return false;
+        }
+        return true;
+    }
+
+    private boolean labMatchesInboundSession(String labId, ObjectNode session) {
+        if (!"EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())) return false;
+        LabRecord l = labs.get(labId);
+        if (l == null || !session.path("sceneId").asText().equals(l.sceneId)) return false;
+        String devId = session.at("/target/deviceId").asText(null);
+        String peerId = session.path("peerId").asText(null);
+        String chId = session.at("/target/id").asText(null);
+        InboundDialogState dlg = inboundBySession.get(session.path("sessionId").asText());
+        return labMatchesInbound(l, devId, peerId, chId, dlg == null ? null : dlg.channelGbId());
+    }
+
+    private boolean labHasInboundSession(LabRecord l, String sessionId) {
+        ObjectNode s = sessions.get(sessionId);
+        if (s == null) return false;
+        ObjectNode copy;
+        synchronized (s) { copy = s.deepCopy(); }
+        if (!"EXTERNAL_INBOUND".equals(copy.path("initiatedBy").asText())) return false;
+        if (!copy.path("sceneId").asText().equals(l.sceneId)) return false;
+        InboundDialogState dlg = inboundBySession.get(sessionId);
+        return labMatchesInbound(l, copy.at("/target/deviceId").asText(null), copy.path("peerId").asText(null),
+                copy.at("/target/id").asText(null), dlg == null ? null : dlg.channelGbId());
+    }
+
+    private boolean matchesInboundEvent(String labId, ObjectNode ev) {
+        LabRecord l = labs.get(labId);
+        if (l == null || !ev.path("sceneId").asText().equals(l.sceneId)) return false;
+        String sid = ev.path("sessionId").asText(null);
+        if (sid != null && inboundBySession.containsKey(sid)) {
+            InboundDialogState dlg = inboundBySession.get(sid);
+            return labMatchesInbound(l, dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
+        }
+        String devId = null, peerId = null, chId = null;
+        for (String side : List.of("actor", "recipient")) {
+            JsonNode t = ev.path(side);
+            String kind = t.path("kind").asText();
+            if ("PEER".equals(kind)) peerId = t.path("id").asText(null);
+            else if ("DEVICE".equals(kind)) devId = t.path("id").asText(null);
+            else if ("CHANNEL".equals(kind)) {
+                devId = t.path("deviceId").asText(null);
+                chId = t.path("id").asText(null);
+            }
+        }
+        return devId != null && peerId != null && labMatchesInbound(l, devId, peerId, chId, null);
+    }
+
+    private static String inboundDirection(String mediaType) {
+        if ("BROADCAST".equals(mediaType)) return "PEER_TO_DEVICE";
+        if ("TALK".equals(mediaType)) return "DUPLEX";
+        return "DEVICE_TO_PEER";
+    }
+
+    private static List<ObjectNode> inboundNegotiatingStages(boolean signalOnly) {
+        String media = signalOnly ? "SKIPPED" : "NOT_STARTED";
+        return List.of(
+                StrictJson.obj().put("phase", "SIGNAL").put("state", "WAITING"),
+                StrictJson.obj().put("phase", "SEND").put("state", media),
+                StrictJson.obj().put("phase", "FIRST_PACKET").put("state", media),
+                StrictJson.obj().put("phase", "DECODE").put("state", media),
+                StrictJson.obj().put("phase", "PRESENT").put("state", media));
+    }
+
+    private static List<ObjectNode> inboundSignalOnlyActiveStages() {
+        return List.of(
+                StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED"),
+                StrictJson.obj().put("phase", "SEND").put("state", "SKIPPED"),
+                StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SKIPPED"),
+                StrictJson.obj().put("phase", "DECODE").put("state", "SKIPPED"),
+                StrictJson.obj().put("phase", "PRESENT").put("state", "SKIPPED"));
+    }
+
+    private static List<ObjectNode> inboundActiveStages(boolean sentPackets, ObjectNode firstPacketIssue) {
+        ObjectNode fp = StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "UNCONFIRMED");
+        if (firstPacketIssue != null) fp.set("issue", firstPacketIssue.deepCopy());
+        return List.of(
+                StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED"),
+                StrictJson.obj().put("phase", "SEND").put("state", sentPackets ? "SUCCEEDED" : "WAITING"),
+                fp,
+                StrictJson.obj().put("phase", "DECODE").put("state", "UNCONFIRMED"),
+                StrictJson.obj().put("phase", "PRESENT").put("state", "UNCONFIRMED"));
+    }
+
+    private static List<ObjectNode> inboundCancelledStages(boolean signalOnly, boolean timeout, ObjectNode issue) {
+        String media = signalOnly ? "SKIPPED" : "NOT_STARTED";
+        ObjectNode sig = StrictJson.obj().put("phase", "SIGNAL").put("state", timeout ? "TIMEOUT" : "FAILED");
+        if (issue != null) sig.set("issue", issue.deepCopy());
+        return List.of(
+                sig,
+                StrictJson.obj().put("phase", "SEND").put("state", media),
+                StrictJson.obj().put("phase", "FIRST_PACKET").put("state", media),
+                StrictJson.obj().put("phase", "DECODE").put("state", media),
+                StrictJson.obj().put("phase", "PRESENT").put("state", media));
     }
 
     /** Records an external lab-scoped action (such as device-side registration) into history & active captures. */
@@ -1521,7 +2148,7 @@ public final class LabService {
                                            String owner, List<ObjectNode> params, List<ObjectNode> observed,
                                            List<String> suggestions, String sessionId, List<String> evIds, String intent) {
         l.recordedActions.add(new RecordedAction(opId, action, StrictJson.nowUtc(), actor.deepCopy(), target.deepCopy(),
-                owner, params, observed, suggestions, sessionId, evIds, intent));
+                owner, null, params, observed, suggestions, sessionId, evIds, intent));
         for (String cid : l.captureIds) {
             ObjectNode cap = captures.get(cid);
             if (cap != null && "RECORDING".equals(cap.path("state").asText())) {
@@ -1548,7 +2175,16 @@ public final class LabService {
                 .put("externalView", l.externalView);
         out.set("pair", l.pair.deepCopy());
         out.put("relationId", RelationIndex.identity(l.pair));
-        ArrayNode sArr = out.putArray("sessionIds"); l.sessionIds.forEach(sArr::add);
+        Set<String> allSessionIds = new LinkedHashSet<>(l.sessionIds);
+        for (InboundDialogState dlg : inboundBySession.values()) {
+            if (l.sceneId.equals(dlg.sceneId())
+                    && labMatchesInbound(l, dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId())) {
+                allSessionIds.add(dlg.sessionId());
+            }
+        }
+        List<String> sortedSessionIds = new ArrayList<>(allSessionIds);
+        sortedSessionIds.sort(LabService::comparePrefixedId);
+        ArrayNode sArr = out.putArray("sessionIds"); sortedSessionIds.forEach(sArr::add);
         out.putArray("activeFaultIds");
         ArrayNode cArr = out.putArray("captureIds"); l.captureIds.forEach(cArr::add);
         ArrayNode pArr = out.putArray("previewIds"); previews.previewIdsForLab(l.sceneId, l.labId).forEach(pArr::add);

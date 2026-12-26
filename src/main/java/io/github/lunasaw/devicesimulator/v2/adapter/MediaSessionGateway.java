@@ -159,8 +159,18 @@ public interface MediaSessionGateway {
             String transport,
             ObjectNode mediaInput,
             int observationMs,
-            boolean receiverObservable
-    ) {}
+            boolean receiverObservable,
+            String remoteGbId,
+            String channelGbId,
+            String leaseId
+    ) {
+        public SessionContext(String sceneId, String labId, String sessionId, String protocol,
+                              String deviceId, String channelId, String peerId, String transport,
+                              ObjectNode mediaInput, int observationMs, boolean receiverObservable) {
+            this(sceneId, labId, sessionId, protocol, deviceId, channelId, peerId, transport,
+                    mediaInput, observationMs, receiverObservable, null, null, null);
+        }
+    }
 
     Observation observe(String sessionId, String protocol, ObjectNode mediaInput, int observationMs, boolean receiverObservable);
 

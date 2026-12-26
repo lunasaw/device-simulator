@@ -132,7 +132,11 @@ public final class OperationEngine implements AutoCloseable {
             entry.terminal.countDown();
             byRequest.put(reqId, entry);
             byOpId.put(opId, entry);
-            if (opId.startsWith("op-")) {
+            if (opId.startsWith("op-in-")) {
+                try {
+                    maxSeq = Math.max(maxSeq, Long.parseLong(opId.substring(6)));
+                } catch (NumberFormatException ignored) {}
+            } else if (opId.startsWith("op-")) {
                 try {
                     maxSeq = Math.max(maxSeq, Long.parseLong(opId.substring(3)));
                 } catch (NumberFormatException ignored) {}
@@ -147,6 +151,98 @@ public final class OperationEngine implements AutoCloseable {
         LedgerEntry existing = byRequest.get(requestId);
         if (existing != null) {
             throw V2Exception.idempotencyConflict("该 Idempotency-Key 已被 EXECUTE 占用，不能用于 PREVIEW", existing.operationId);
+        }
+    }
+
+    /**
+     * Records a system-generated inbound protocol operation (e.g. external SIP INVITE) with a distinct
+     * internal requestId so it is retrievable via operation/byRequest without colliding with HTTP Idempotency-Key.
+     */
+    public ObjectNode recordInboundOperation(String action, String initiatedBy, String mediaEngine,
+                                             String state, String effect, List<ObjectNode> targets,
+                                             List<ObjectNode> stages, List<ObjectNode> results,
+                                             ObjectNode issue, ObjectNode cleanup, Map<String, String> namedIds) {
+        synchronized (ledgerLock) {
+            long n = seq.incrementAndGet();
+            String opId = "op-in-" + n;
+            String reqId = "in-req-" + n;
+            while (byRequest.containsKey(reqId)) {
+                reqId = "in-req-" + seq.incrementAndGet();
+            }
+            String now = StrictJson.nowUtc();
+            ObjectNode op = StrictJson.obj()
+                    .put("runId", runId)
+                    .put("operationId", opId)
+                    .put("requestId", reqId)
+                    .put("action", action)
+                    .put("state", state)
+                    .put("effect", effect)
+                    .put("acceptedAt", now);
+            if (initiatedBy != null && !initiatedBy.isBlank()) op.put("initiatedBy", initiatedBy);
+            if (mediaEngine != null && !mediaEngine.isBlank()) op.put("mediaEngine", mediaEngine);
+            if (!"ACCEPTED".equals(state) && !"RUNNING".equals(state)) {
+                op.put("finishedAt", now);
+            }
+            ArrayNode targetArr = op.putArray("targets");
+            if (targets != null) for (ObjectNode t : targets) targetArr.add(Redaction.clean(t));
+            ArrayNode stageArr = op.putArray("stages");
+            if (stages != null) for (ObjectNode s : stages) stageArr.add(Redaction.clean(s));
+            ArrayNode resultArr = op.putArray("results");
+            if (results != null) for (ObjectNode r : results) resultArr.add(Redaction.clean(r));
+            if (issue != null) op.set("issue", Redaction.clean(issue));
+            if (cleanup != null) op.set("cleanup", Redaction.clean(cleanup));
+            if (namedIds != null) {
+                for (var kv : namedIds.entrySet()) {
+                    if (kv.getValue() != null) op.put(kv.getKey(), kv.getValue());
+                }
+            }
+            op = Redaction.clean(op);
+            LedgerEntry entry = new LedgerEntry(reqId, "inbound:" + opId, opId, op);
+            if (!"ACCEPTED".equals(state) && !"RUNNING".equals(state)) {
+                entry.terminal.countDown();
+            }
+            byRequest.put(reqId, entry);
+            byOpId.put(opId, entry);
+            persistLocked();
+            return op.deepCopy();
+        }
+    }
+
+    /** Updates an existing inbound operation as dialog state, sender evidence, or cleanup progresses. */
+    public ObjectNode updateInboundOperation(String operationId, String state, String effect,
+                                             List<ObjectNode> stages, List<ObjectNode> results,
+                                             ObjectNode issue, boolean clearIssue, ObjectNode cleanup,
+                                             Map<String, String> namedIds) {
+        LedgerEntry entry = byOpId.get(operationId);
+        if (entry == null) return null;
+        synchronized (ledgerLock) {
+            ObjectNode op = entry.operation.deepCopy();
+            if (state != null) op.put("state", state);
+            if (effect != null) op.put("effect", effect);
+            if (stages != null) {
+                ArrayNode sArr = op.putArray("stages");
+                for (ObjectNode s : stages) sArr.add(Redaction.clean(s));
+            }
+            if (results != null) {
+                ArrayNode rArr = op.putArray("results");
+                for (ObjectNode r : results) rArr.add(Redaction.clean(r));
+            }
+            if (clearIssue) op.remove("issue");
+            if (issue != null) op.set("issue", Redaction.clean(issue));
+            if (cleanup != null) op.set("cleanup", Redaction.clean(cleanup));
+            if (namedIds != null) {
+                for (var kv : namedIds.entrySet()) {
+                    if (kv.getValue() != null) op.put(kv.getKey(), kv.getValue());
+                }
+            }
+            String curState = op.path("state").asText();
+            if (!"ACCEPTED".equals(curState) && !"RUNNING".equals(curState)) {
+                if (!op.has("finishedAt")) op.put("finishedAt", StrictJson.nowUtc());
+                entry.terminal.countDown();
+            }
+            entry.operation = Redaction.clean(op);
+            persistLocked();
+            return entry.operation.deepCopy();
         }
     }
 

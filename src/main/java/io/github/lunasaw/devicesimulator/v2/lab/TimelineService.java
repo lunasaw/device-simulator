@@ -34,10 +34,15 @@ public final class TimelineService {
     private final Map<String, SceneLog> byScene = new ConcurrentHashMap<>();
     private final Map<String, ObjectNode> byEvidenceId = new ConcurrentHashMap<>();
     private final AtomicLong evSeq = new AtomicLong();
+    private volatile java.util.function.BiPredicate<String, ObjectNode> inboundLabMatcher = (labId, ev) -> false;
 
     public TimelineService(String runId, SceneService scenes) {
         this.runId = runId;
         this.scenes = scenes;
+    }
+
+    public void setInboundLabMatcher(java.util.function.BiPredicate<String, ObjectNode> matcher) {
+        this.inboundLabMatcher = matcher == null ? (labId, ev) -> false : matcher;
     }
 
     public void clearAll() {
@@ -248,7 +253,12 @@ public final class TimelineService {
             long seq = ev.path("seq").asLong();
             if (seq <= after) continue;
             scannedUpTo = seq;
-            if (labId != null && !labId.equals(ev.path("labId").asText())) continue;
+            if (labId != null && !labId.equals(ev.path("labId").asText())) {
+                if (!"EXTERNAL_INBOUND".equals(ev.path("initiatedBy").asText())
+                        || !inboundLabMatcher.test(labId, ev)) {
+                    continue;
+                }
+            }
             if (operationId != null && !operationId.equals(ev.path("operationId").asText())) continue;
             if (sessionId != null && !sessionId.equals(ev.path("sessionId").asText())) continue;
             if (protocol != null && !protocol.equals(ev.path("protocol").asText())) continue;
@@ -283,14 +293,22 @@ public final class TimelineService {
     }
 
     public List<ObjectNode> evidenceForOperationIds(String sceneId, Collection<String> opIds) {
+        return evidenceForOperationOrIds(sceneId, opIds, List.of());
+    }
+
+    public List<ObjectNode> evidenceForOperationOrIds(String sceneId, Collection<String> opIds, Collection<String> evidenceIds) {
         SceneLog log = byScene.get(sceneId);
         if (log == null) return List.of();
-        Set<String> set = new HashSet<>(opIds);
+        Set<String> opSet = new HashSet<>(opIds);
+        Set<String> evSet = new HashSet<>(evidenceIds);
         List<ObjectNode> out = new ArrayList<>();
         log.lock.lock();
         try {
             for (ObjectNode ev : log.ring) {
-                if (set.contains(ev.path("operationId").asText())) out.add(ev.deepCopy());
+                if (opSet.contains(ev.path("operationId").asText())
+                        || evSet.contains(ev.path("evidenceId").asText())) {
+                    out.add(ev.deepCopy());
+                }
             }
         } finally {
             log.lock.unlock();

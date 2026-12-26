@@ -91,11 +91,21 @@ public final class LoopbackProtocolRegistry {
             String peerId,
             String role,
             String bindIp,
+            String advertisedIp,
             int sipPort,
             String serverId,
             @com.fasterxml.jackson.annotation.JsonIgnore String password,
             long generation
     ) {
+        public PeerEndpoint {
+            advertisedIp = (advertisedIp == null || advertisedIp.isBlank()) ? bindIp : advertisedIp;
+        }
+
+        public PeerEndpoint(String peerId, String role, String bindIp, int sipPort,
+                            String serverId, String password, long generation) {
+            this(peerId, role, bindIp, bindIp, sipPort, serverId, password, generation);
+        }
+
         @Override public String toString() {
             return "PeerEndpoint[" + peerId + ", generation=" + generation + "]";
         }
@@ -207,6 +217,11 @@ public final class LoopbackProtocolRegistry {
         }
         default LeaseClient registeredClientByLease(String leaseId) {
             return null;
+        }
+        default InviteHandle inviteLease(String leaseId, String deviceGbId, String channelGbId, int localRtpPort,
+                                         long ssrc, String transport, String mediaType, int timeoutMs,
+                                         java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            return inviteLive(deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
         }
         boolean sendBye(String dialogId, int timeoutMs);
         default boolean sendBye(String dialogId, int timeoutMs,
