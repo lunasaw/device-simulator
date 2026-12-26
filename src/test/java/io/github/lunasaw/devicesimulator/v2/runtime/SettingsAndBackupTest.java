@@ -84,6 +84,80 @@ class SettingsAndBackupTest {
     }
 
     @Test
+    void staleRevisionReturnsSavedVsCandidateRedactedDiffEvenAfterImmediateApply(@TempDir Path dir) throws Exception {
+        V2FileStore store = new V2FileStore(dir);
+        InstanceRuntime runtime = new InstanceRuntime(store, "run-1", new Properties());
+        PlanEngine plans = new PlanEngine("run-1");
+        SettingsService settings = new SettingsService(store, runtime, plans, cfg -> {});
+
+        try (OperationEngine ops = new OperationEngine(store, runtime.instanceId(), runtime.runId())) {
+            // Prior writer saves with apply=NOW -> active == saved, revision == 2.
+            ObjectNode initial = settings.getState();
+            ObjectNode v2Cfg = (ObjectNode) initial.path("saved").deepCopy();
+            v2Cfg.put("maxDevices", 80).put("logDays", 14);
+            ObjectNode v2Body = StrictJson.obj().set("config", v2Cfg);
+            v2Body.put("apply", "NOW");
+            String v2Plan = settings.previewConfigure(1L, v2Body, "fp-v2").path("planId").asText();
+            ObjectNode v2Done = ops.awaitTerminal(
+                    settings.executeConfigure(ops, "req-v2", "fp-v2", 1L, v2Plan, v2Body).path("operationId").asText(), 3000);
+            assertThat(v2Done.path("state").asText()).isEqualTo("SUCCEEDED");
+            assertThat(settings.getState().path("applyState").asText()).isEqualTo("ACTIVE");
+
+            // Stale caller based on rev 1 submits maxDevices=90 plus a sensitive field -> 412 with redacted diff vs saved.
+            ObjectNode staleCfg = (ObjectNode) initial.path("saved").deepCopy();
+            staleCfg.put("maxDevices", 90).put("password", "top-secret-value");
+            ObjectNode staleBody = StrictJson.obj().set("config", staleCfg);
+            staleBody.put("apply", "NOW");
+
+            assertThatThrownBy(() -> settings.previewConfigure(1L, staleBody, "fp-stale-prev"))
+                    .isInstanceOf(V2Exception.class)
+                    .satisfies(ex -> {
+                        V2Exception v2e = (V2Exception) ex;
+                        assertThat(v2e.httpStatus).isEqualTo(412);
+                        assertThat(v2e.code).isEqualTo("STALE_REVISION");
+                        JsonNode changes = v2e.toErrorBody(runtime.runId(), "req-x", StrictJson.nowUtc()).path("error").path("changes");
+                        assertThat(changes).isNotEmpty();
+                        assertThat(changes).anySatisfy(c -> {
+                            assertThat(c.path("path").asText()).isEqualTo("/maxDevices");
+                            assertThat(c.path("before").asText()).isEqualTo("80");
+                            assertThat(c.path("after").asText()).isEqualTo("90");
+                        });
+                        assertThat(changes).anySatisfy(c -> {
+                            assertThat(c.path("path").asText()).isEqualTo("/password");
+                            assertThat(c.path("after").asText()).isEqualTo("***");
+                        });
+                        assertThat(changes.toString()).doesNotContain("top-secret-value");
+                    });
+
+            assertThatThrownBy(() -> settings.executeConfigure(ops, "req-stale-exec", "fp-stale-exec", 1L, "plan-old", staleBody))
+                    .isInstanceOf(V2Exception.class)
+                    .satisfies(ex -> {
+                        V2Exception v2e = (V2Exception) ex;
+                        assertThat(v2e.httpStatus).isEqualTo(412);
+                        assertThat(v2e.code).isEqualTo("STALE_REVISION");
+                        JsonNode changes = v2e.toErrorBody(runtime.runId(), "req-y", StrictJson.nowUtc()).path("error").path("changes");
+                        assertThat(changes).anySatisfy(c -> {
+                            assertThat(c.path("path").asText()).isEqualTo("/maxDevices");
+                            assertThat(c.path("before").asText()).isEqualTo("80");
+                            assertThat(c.path("after").asText()).isEqualTo("90");
+                        });
+                    });
+
+            // Malformed stale body (missing/non-object config) still preserves 412 STALE_REVISION.
+            ObjectNode malformed = StrictJson.obj().put("config", "not-an-object").put("apply", "NOW");
+            assertThatThrownBy(() -> settings.previewConfigure(1L, malformed, "fp-malformed"))
+                    .isInstanceOf(V2Exception.class)
+                    .extracting("httpStatus", "code").containsExactly(412, "STALE_REVISION");
+
+            // Stale applySettings still raises 412 STALE_REVISION (no candidate config -> active vs saved fallback).
+            ObjectNode staleApply = StrictJson.obj().put("revision", 1).put("action", "APPLY");
+            assertThatThrownBy(() -> settings.previewApply(1L, staleApply, "fp-stale-apply"))
+                    .isInstanceOf(V2Exception.class)
+                    .extracting("httpStatus", "code").containsExactly(412, "STALE_REVISION");
+        }
+    }
+
+    @Test
     void enforcesBackupRestoreStalePlanAndAtomicRollback(@TempDir Path dir) throws Exception {
         V2FileStore store = new V2FileStore(dir);
         InstanceRuntime runtime = new InstanceRuntime(store, "run-1", new Properties());

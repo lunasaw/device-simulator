@@ -44,18 +44,131 @@ const viewPref = computed<WorkbenchViewPref>({
 // Page Decision 01 & 17: layout depends ONLY on configured device count (NVR = 1 device)
 const configuredCount = computed(() => workspaceStore.devices.length);
 const effectiveLayout = computed(() => resolveWorkbenchLayout(viewPref.value, configuredCount.value));
+// Same guard as ProtocolLabView: the console-only entry has no /sim/v2 mount, so v2 writes can only 404.
+const v2Unavailable = computed(() => instanceStore.entryMode === 'console' && !instanceStore.offlineMock);
+
+// Real DS2 contract (DeviceService.toDeviceView / models.py) uses power=ON|OFF|STARTING|STOPPING|LOST|FAILED,
+// status.deviceId, status.bindings, status.onvif and per-channel activeStreams. Legacy mock fixtures use
+// power=RUNNING|STOPPED, top-level deviceId, status.uppers, status.onvifState and status.activeStreams.
+interface UpperBindingView {
+  bindingId: string;
+  peerId: string;
+  peerName?: string;
+  state: string;
+  issue?: DS2Device['status']['issue'];
+}
+
+function deviceIdOf(d: DS2Device): string {
+  return d.status?.deviceId || d.deviceId || '';
+}
+
+function powerOf(d: DS2Device): string {
+  return String(d.status?.power || 'OFF');
+}
+
+function isDeviceRunning(d: DS2Device): boolean {
+  const p = powerOf(d);
+  return p === 'ON' || p === 'RUNNING';
+}
+
+function powerLabel(d: DS2Device): string {
+  switch (powerOf(d)) {
+    case 'ON':
+    case 'RUNNING':
+      return '运行中';
+    case 'STARTING':
+      return '启动中';
+    case 'STOPPING':
+      return '停止中';
+    case 'LOST':
+      return '已失联';
+    case 'FAILED':
+      return '启动失败';
+    default:
+      return '已关机';
+  }
+}
+
+function powerTagColor(d: DS2Device): string {
+  switch (powerOf(d)) {
+    case 'ON':
+    case 'RUNNING':
+      return 'green';
+    case 'STARTING':
+      return 'blue';
+    case 'STOPPING':
+      return 'orange';
+    case 'LOST':
+    case 'FAILED':
+      return 'red';
+    default:
+      return 'default';
+  }
+}
+
+function upperBindingsOf(d: DS2Device): UpperBindingView[] {
+  const status = d.status as Record<string, unknown> | undefined;
+  const list = Array.isArray(status?.bindings)
+    ? status.bindings
+    : Array.isArray(status?.uppers)
+      ? status.uppers
+      : [];
+  return list as UpperBindingView[];
+}
+
+function onvifStateOf(d: DS2Device): string {
+  const status = d.status as Record<string, unknown> | undefined;
+  if (typeof status?.onvif === 'string') return status.onvif;
+  if (typeof status?.onvifState === 'string') return status.onvifState;
+  return 'STOPPED';
+}
+
+function onvifLabel(state: string): string {
+  switch (state) {
+    case 'READY':
+      return '就绪';
+    case 'STARTING':
+      return '启动中';
+    case 'STOPPING':
+      return '停止中';
+    case 'FAILED':
+      return '启动失败';
+    default:
+      return '未启动';
+  }
+}
+
+function activeStreamsOf(d: DS2Device): number {
+  if (typeof d.status?.activeStreams === 'number') return d.status.activeStreams;
+  return (d.status?.channels || []).reduce((sum, ch) => sum + (ch.activeStreams || 0), 0);
+}
+
+function channelNameOf(d: DS2Device, channelId?: string): string | undefined {
+  if (!channelId) return undefined;
+  const statusCh = (d.status?.channels || []).find((c) => c.channelId === channelId);
+  if (statusCh?.name) return statusCh.name;
+  const savedCh = (d.saved?.channels || []).find((c) => c.channelId === channelId);
+  return savedCh?.name || channelId;
+}
+
+function isChannelOnline(d: DS2Device, channelId?: string): boolean {
+  if (!isDeviceRunning(d)) return false;
+  if (!channelId) return true;
+  const ch = (d.status?.channels || []).find((c) => c.channelId === channelId);
+  return ch ? ch.online !== false : true;
+}
 
 const filteredDevices = computed(() => {
   const f = filters.value;
   const kw = f.keyword.trim().toLowerCase();
   return workspaceStore.devices.filter((d) => {
-    if (kw && !d.saved.name.toLowerCase().includes(kw) && !(d.deviceId || '').toLowerCase().includes(kw)) {
+    if (kw && !d.saved.name.toLowerCase().includes(kw) && !deviceIdOf(d).toLowerCase().includes(kw)) {
       return false;
     }
     if (f.groupId && !(d.saved.groupIds || []).includes(f.groupId)) return false;
     if (f.protocol && !(d.saved.protocols || []).includes(f.protocol)) return false;
-    if (f.statusFilter === 'RUNNING' && d.status.power !== 'RUNNING') return false;
-    if (f.statusFilter === 'STOPPED' && d.status.power === 'RUNNING') return false;
+    if (f.statusFilter === 'RUNNING' && !isDeviceRunning(d)) return false;
+    if (f.statusFilter === 'STOPPED' && isDeviceRunning(d)) return false;
     if (f.statusFilter === 'ALERT' && !hasDeviceAlert(d)) return false;
     return true;
   });
@@ -70,7 +183,7 @@ const singleDevice = computed(() => workspaceStore.devices[0] || null);
 const singleChannelId = ref('');
 
 watch(
-  () => singleDevice.value?.deviceId,
+  () => (singleDevice.value ? deviceIdOf(singleDevice.value) : ''),
   () => {
     singleChannelId.value = singleDevice.value?.status.channels?.[0]?.channelId || '';
   },
@@ -91,14 +204,16 @@ watch(
 
 function hasDeviceAlert(d: DS2Device): boolean {
   if (d.status.issue) return true;
-  if ((d.status.uppers || []).some((u) => u.state === 'REJECTED' || u.state === 'EXPIRED' || u.issue)) return true;
+  const p = powerOf(d);
+  if (p === 'LOST' || p === 'FAILED') return true;
+  if (upperBindingsOf(d).some((u) => u.state === 'REJECTED' || u.state === 'EXPIRED' || u.issue)) return true;
   if ((d.status.channels || []).some((c) => !c.online || c.issue)) return true;
   return false;
 }
 
 function summarizeDeviceStatus(d: DS2Device): string {
-  const parts: string[] = [d.status.power === 'RUNNING' ? '运行中' : '已关机'];
-  for (const u of d.status.uppers || []) {
+  const parts: string[] = [powerLabel(d)];
+  for (const u of upperBindingsOf(d)) {
     const label =
       u.state === 'REGISTERED'
         ? '已注册'
@@ -109,20 +224,21 @@ function summarizeDeviceStatus(d: DS2Device): string {
             : u.state;
     parts.push(`${u.peerName || u.peerId}${label}`);
   }
-  if (d.saved.protocols.includes('ONVIF')) {
-    parts.push(`ONVIF ${d.status.onvifState === 'READY' ? '就绪' : '未启动'}`);
+  if ((d.saved.protocols || []).includes('ONVIF')) {
+    parts.push(`ONVIF ${onvifLabel(onvifStateOf(d))}`);
   }
-  parts.push(`出流 ${d.status.activeStreams || 0} 路`);
+  parts.push(`出流 ${activeStreamsOf(d)} 路`);
   return parts.join(' · ');
 }
 
 async function togglePower(d: DS2Device) {
-  if (!d.deviceId) return;
-  busyDeviceId.value = d.deviceId;
+  const devId = deviceIdOf(d);
+  if (!devId) return;
+  busyDeviceId.value = devId;
   try {
-    const action = d.status.power === 'RUNNING' ? 'STOP' : 'START';
+    const action = isDeviceRunning(d) ? 'STOP' : 'START';
     await ds2Client.executeAndWait('power', {
-      pathParams: { sceneId: sceneId.value, deviceId: d.deviceId },
+      pathParams: { sceneId: sceneId.value, deviceId: devId },
       body: { action },
     });
     await workspaceStore.refresh(sceneId.value);
@@ -135,10 +251,11 @@ async function togglePower(d: DS2Device) {
 }
 
 async function retryUpperRegistration(d: DS2Device, bindingId: string) {
-  if (!d.deviceId) return;
+  const devId = deviceIdOf(d);
+  if (!devId) return;
   try {
     await ds2Client.executeAndWait('registration', {
-      pathParams: { sceneId: sceneId.value, deviceId: d.deviceId, bindingId },
+      pathParams: { sceneId: sceneId.value, deviceId: devId, bindingId },
       body: { action: 'REGISTER' },
     });
     message.success('已重新发起该上级注册（其他正常连接保持不变）');
@@ -165,20 +282,21 @@ function jumpToRuntimeConflict(alert: DS2WorkspaceAlert) {
 }
 
 function openDeviceDetail(d: DS2Device) {
-  router.push({ path: '/devices', query: { deviceId: d.deviceId } });
+  router.push({ path: '/devices', query: { deviceId: deviceIdOf(d) } });
 }
 
 function openDeviceLab(d: DS2Device) {
   router.push({
     path: '/lab',
     query: {
-      deviceId: d.deviceId,
+      deviceId: deviceIdOf(d),
       channelId: d.status.channels?.[0]?.channelId,
     },
   });
 }
 
 async function startQuickTemplateDemo(protocol: 'GB28181' | 'ONVIF') {
+  if (v2Unavailable.value) return;
   try {
     const res = await sceneStore.startDemo(protocol, instanceStore.viewId);
     router.push({ path: '/lab', query: res.labId ? { labId: res.labId } : undefined });
@@ -222,12 +340,26 @@ const listColumns = [
           <RefreshCw class="w-3.5 h-3.5 inline mr-1" />
           刷新
         </a-button>
-        <a-button type="primary" data-testid="workbench-create-device" @click="createDrawerOpen = true">
+        <a-button
+          type="primary"
+          data-testid="workbench-create-device"
+          :disabled="v2Unavailable"
+          @click="createDrawerOpen = true"
+        >
           <Plus class="w-4 h-4 inline mr-1" />
           创建设备
         </a-button>
       </div>
     </div>
+
+    <a-alert
+      v-if="v2Unavailable"
+      type="warning"
+      show-icon
+      message="统一控制台未挂载设备实例接口，立即体验与创建设备不可用"
+      description="立即体验和创建设备依赖设备实例的 /sim/v2 控制接口。请在以 --web 启动的设备实例控制台中使用（README 示例为 http://127.0.0.1:19760/）。本控制台提供单设备演示与压测入口。"
+      data-testid="workbench-v2-unavailable"
+    />
 
     <!-- Page Decision 15: Global/Cross-Scene Conflict Alerts Affecting Current Scene -->
     <div v-if="workspaceStore.workspace?.alerts?.length" class="space-y-2">
@@ -314,15 +446,26 @@ const listColumns = [
         </p>
       </div>
       <div class="flex flex-wrap justify-center gap-3">
-        <a-button type="primary" size="large" @click="startQuickTemplateDemo('GB28181')">
+        <a-button
+          type="primary"
+          size="large"
+          data-testid="workbench-demo-gb"
+          :disabled="v2Unavailable"
+          @click="startQuickTemplateDemo('GB28181')"
+        >
           <Play class="w-4 h-4 inline mr-1" />
           立即体验 GB28181
         </a-button>
-        <a-button size="large" @click="startQuickTemplateDemo('ONVIF')">
+        <a-button
+          size="large"
+          data-testid="workbench-demo-onvif"
+          :disabled="v2Unavailable"
+          @click="startQuickTemplateDemo('ONVIF')"
+        >
           <Play class="w-4 h-4 inline mr-1" />
           立即体验 ONVIF
         </a-button>
-        <a-button size="large" @click="createDrawerOpen = true">
+        <a-button size="large" :disabled="v2Unavailable" @click="createDrawerOpen = true">
           <Plus class="w-4 h-4 inline mr-1" />
           创建设备
         </a-button>
@@ -341,8 +484,8 @@ const listColumns = [
           <div>
             <div class="flex items-center gap-2">
               <span class="font-semibold text-base">{{ singleDevice.saved.name }}</span>
-              <a-tag :color="singleDevice.status.power === 'RUNNING' ? 'green' : 'default'">
-                {{ singleDevice.status.power === 'RUNNING' ? '运行中' : '已关机' }}
+              <a-tag :color="powerTagColor(singleDevice)" data-testid="workbench-single-power-tag">
+                {{ powerLabel(singleDevice) }}
               </a-tag>
             </div>
             <div class="ds-caption mt-0.5">{{ summarizeDeviceStatus(singleDevice) }}</div>
@@ -358,19 +501,20 @@ const listColumns = [
               :key="ch.channelId"
               :value="ch.channelId"
             >
-              {{ ch.name || ch.channelId }}
+              {{ channelNameOf(singleDevice, ch.channelId) }}
             </a-select-option>
           </a-select>
         </div>
 
         <PreviewPlayer
           :scene-id="sceneId"
-          :device-id="singleDevice.deviceId"
+          :device-id="deviceIdOf(singleDevice)"
           :device-name="singleDevice.saved.name"
           :channel-id="singleChannelId"
+          :channel-name="channelNameOf(singleDevice, singleChannelId)"
           mode="LOCAL"
-          :online="singleDevice.status.power === 'RUNNING'"
-          :auto-play="singleDevice.status.power === 'RUNNING'"
+          :online="isChannelOnline(singleDevice, singleChannelId)"
+          :auto-play="isChannelOnline(singleDevice, singleChannelId)"
         />
       </div>
 
@@ -378,12 +522,13 @@ const listColumns = [
         <div class="ds-section-title">快捷控制与连接状态</div>
         <div class="flex flex-wrap gap-2">
           <a-button
-            :type="singleDevice.status.power === 'RUNNING' ? 'default' : 'primary'"
-            :loading="busyDeviceId === singleDevice.deviceId"
+            :type="isDeviceRunning(singleDevice) ? 'default' : 'primary'"
+            :loading="busyDeviceId === deviceIdOf(singleDevice)"
+            data-testid="workbench-single-power-btn"
             @click="togglePower(singleDevice)"
           >
             <Power class="w-3.5 h-3.5 inline mr-1" />
-            {{ singleDevice.status.power === 'RUNNING' ? '关机' : '开机' }}
+            {{ isDeviceRunning(singleDevice) ? '关机' : '开机' }}
           </a-button>
           <a-button type="primary" ghost @click="openDeviceLab(singleDevice)">
             <FlaskConical class="w-3.5 h-3.5 inline mr-1" />
@@ -398,7 +543,7 @@ const listColumns = [
         <div class="space-y-2">
           <div class="text-xs font-medium text-[var(--ds-text-muted)]">国标上级连接</div>
           <div
-            v-for="u in singleDevice.status.uppers || []"
+            v-for="u in upperBindingsOf(singleDevice)"
             :key="u.bindingId"
             class="p-2.5 rounded-lg border border-[var(--ds-border)] flex items-center justify-between gap-2"
           >
@@ -434,7 +579,7 @@ const listColumns = [
     >
       <div
         v-for="d in filteredDevices"
-        :key="d.deviceId"
+        :key="deviceIdOf(d)"
         class="ds-card ds-card-interactive p-3.5 flex flex-col gap-3"
         :class="hasDeviceAlert(d) ? 'border-amber-500/60' : ''"
       >
@@ -446,27 +591,27 @@ const listColumns = [
             </div>
             <div class="ds-caption truncate mt-0.5">{{ summarizeDeviceStatus(d) }}</div>
           </div>
-          <a-tag :color="d.status.power === 'RUNNING' ? 'green' : 'default'" class="m-0 shrink-0">
-            {{ d.saved.kind }}
+          <a-tag :color="powerTagColor(d)" class="m-0 shrink-0">
+            {{ d.saved.kind }} · {{ powerLabel(d) }}
           </a-tag>
         </div>
 
         <!-- Page Decision 16: Cards default to static preview; clicking plays ONLY this card -->
         <PreviewPlayer
           :scene-id="sceneId"
-          :device-id="d.deviceId"
+          :device-id="deviceIdOf(d)"
           :device-name="d.saved.name"
           :channel-id="d.status.channels?.[0]?.channelId"
-          :channel-name="d.status.channels?.[0]?.name"
+          :channel-name="channelNameOf(d, d.status.channels?.[0]?.channelId)"
           mode="LOCAL"
-          :online="d.status.power === 'RUNNING'"
-          :auto-play="Boolean(playingCardIds[d.deviceId || ''])"
+          :online="isChannelOnline(d, d.status.channels?.[0]?.channelId)"
+          :auto-play="Boolean(playingCardIds[deviceIdOf(d)])"
           compact
         />
 
         <!-- Failed upper bindings surface retry right beside the failed peer (AC-25) -->
         <div
-          v-for="u in (d.status.uppers || []).filter((x) => x.state === 'REJECTED' || x.issue)"
+          v-for="u in upperBindingsOf(d).filter((x) => x.state === 'REJECTED' || x.issue)"
           :key="u.bindingId"
           class="px-2.5 py-1.5 rounded-lg bg-red-500/10 text-xs flex items-center justify-between gap-2"
         >
@@ -480,8 +625,8 @@ const listColumns = [
 
         <div class="flex items-center justify-between gap-2 pt-1 border-t border-[var(--ds-border)]">
           <div class="flex items-center gap-1.5">
-            <a-button size="small" :loading="busyDeviceId === d.deviceId" @click="togglePower(d)">
-              {{ d.status.power === 'RUNNING' ? '关机' : '开机' }}
+            <a-button size="small" :loading="busyDeviceId === deviceIdOf(d)" @click="togglePower(d)">
+              {{ isDeviceRunning(d) ? '关机' : '开机' }}
             </a-button>
             <a-button size="small" type="primary" ghost @click="openDeviceLab(d)">协议调试</a-button>
           </div>
@@ -495,7 +640,7 @@ const listColumns = [
       <a-table
         :data-source="filteredDevices"
         :columns="listColumns"
-        :row-key="(r: DS2Device) => r.deviceId || r.saved.name"
+        :row-key="(r: DS2Device) => deviceIdOf(r) || r.saved.name"
         :pagination="{ pageSize: 20, showSizeChanger: false }"
         size="middle"
         :scroll="{ x: 780 }"
@@ -506,7 +651,7 @@ const listColumns = [
               <AlertTriangle v-if="hasDeviceAlert(record)" class="w-3.5 h-3.5 text-amber-500 shrink-0" />
               <a class="font-medium" @click="openDeviceDetail(record)">{{ record.saved.name }}</a>
             </div>
-            <div class="ds-caption ds-mono">{{ record.saved.identity?.gbId || record.deviceId }}</div>
+            <div class="ds-caption ds-mono">{{ record.saved.identity?.gbId || deviceIdOf(record) }}</div>
           </template>
           <template v-else-if="column.key === 'kind'">
             <a-tag>{{ record.saved.kind }}</a-tag>
@@ -514,7 +659,7 @@ const listColumns = [
           <template v-else-if="column.key === 'status'">
             <div class="text-xs">{{ summarizeDeviceStatus(record) }}</div>
             <div
-              v-for="u in (record.status.uppers || []).filter((x: any) => x.state === 'REJECTED' || x.issue)"
+              v-for="u in upperBindingsOf(record).filter((x) => x.state === 'REJECTED' || x.issue)"
               :key="u.bindingId"
               class="text-xs text-red-600 mt-0.5 flex items-center gap-2"
             >
@@ -531,8 +676,8 @@ const listColumns = [
           </template>
           <template v-else-if="column.key === 'actions'">
             <div class="flex items-center gap-1">
-              <a-button size="small" @click="togglePower(record)">
-                {{ record.status.power === 'RUNNING' ? '关机' : '开机' }}
+              <a-button size="small" :loading="busyDeviceId === deviceIdOf(record)" @click="togglePower(record)">
+                {{ isDeviceRunning(record) ? '关机' : '开机' }}
               </a-button>
               <a-button size="small" type="primary" ghost @click="openDeviceLab(record)">调试</a-button>
               <a-button size="small" type="link" @click="openDeviceDetail(record)">详情</a-button>

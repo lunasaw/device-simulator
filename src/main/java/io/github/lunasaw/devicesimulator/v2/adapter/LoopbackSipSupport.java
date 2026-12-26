@@ -74,6 +74,27 @@ final class LoopbackSipSupport {
         return msg.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Renders a real encoded SIP message while redacting Digest auth headers (no secrets, nonces, or hashes). */
+    static String redactSipMessage(Message msg) {
+        if (msg == null) return "";
+        String raw = new String(encodeSip(msg), StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder(Math.min(raw.length(), 4096));
+        for (String line : raw.split("\\r?\\n")) {
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("authorization:")
+                    || lower.startsWith("www-authenticate:")
+                    || lower.startsWith("proxy-authorization:")
+                    || lower.startsWith("proxy-authenticate:")) {
+                int colon = line.indexOf(':');
+                out.append(line, 0, colon + 1).append(" [REDACTED]");
+            } else {
+                out.append(line);
+            }
+            out.append('\n');
+        }
+        return out.toString().stripTrailing();
+    }
+
     static void assignSequenceAndBranch(Request req, long seq) throws Exception {
         ((CSeqHeader) req.getHeader(CSeqHeader.NAME)).setSeqNumber(seq);
         ViaHeader via = (ViaHeader) req.getHeader(ViaHeader.NAME);
@@ -296,7 +317,7 @@ final class LoopbackSipSupport {
     }
 
     /** Lightweight real SDP parser for loopback INVITE/200 OK exchanges. */
-    record SimpleSdp(String host, int port, int payloadType, long ssrc, String mediaType, String sessionName, String transport) {}
+    record SimpleSdp(String host, int port, int payloadType, long ssrc, String mediaType, String sessionName, String transport, int bandwidthKbps) {}
 
     static SimpleSdp parseSimpleSdp(String sdp) {
         if (sdp == null || sdp.isBlank()) throw new IllegalArgumentException("Empty SDP");
@@ -307,11 +328,14 @@ final class LoopbackSipSupport {
         String mediaType = "video";
         String sessionName = "Play";
         String transport = "UDP";
+        int bandwidthKbps = 0;
         for (String rawLine : sdp.split("\\r?\\n")) {
             String line = rawLine.trim();
             if (line.startsWith("c=IN IP4 ")) host = line.substring(9).trim();
             else if (line.startsWith("s=")) sessionName = line.substring(2).trim();
-            else if (line.startsWith("m=")) {
+            else if (line.startsWith("b=AS:")) {
+                try { bandwidthKbps = Integer.parseInt(line.substring(5).trim()); } catch (NumberFormatException ignored) {}
+            } else if (line.startsWith("m=")) {
                 String[] parts = line.substring(2).trim().split("\\s+");
                 if (parts.length >= 4) {
                     mediaType = parts[0];
@@ -324,7 +348,7 @@ final class LoopbackSipSupport {
                 if (!y.isEmpty()) ssrc = Long.parseLong(y);
             }
         }
-        return new SimpleSdp(host, port, pt, ssrc, mediaType, sessionName, transport);
+        return new SimpleSdp(host, port, pt, ssrc, mediaType, sessionName, transport, bandwidthKbps);
     }
 
     /** Live RTSP/1.0 client connection supporting TCP interleaved or UDP RTP receive & H.264 decode. */

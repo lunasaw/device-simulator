@@ -81,11 +81,25 @@ function handleOk() {
         </ul>
       </div>
 
-      <div v-if="plan.issues?.length" class="space-y-1">
+      <div v-if="plan.issues?.length" class="space-y-1" data-testid="plan-issues-list">
         <div class="text-xs font-medium text-[var(--ds-danger)]">校验问题</div>
         <ul class="m-0 pl-4 text-xs text-[var(--ds-danger)] space-y-1">
           <li v-for="(iss, i) in plan.issues" :key="i">
-            {{ iss.field ? `[${iss.field}] ` : '' }}{{ iss.message || iss.code }}
+            <span v-if="iss.code" class="ds-mono font-medium">{{ iss.code }}</span>
+            <span v-if="iss.field" class="ds-mono">{{ iss.code ? ' ' : '' }}[{{ iss.field }}]</span>
+            <template v-if="iss.message">
+              {{ iss.code || iss.field ? '：' : '' }}{{ iss.message }}
+            </template>
+            <template v-else-if="!iss.code">校验未通过</template>
+            <template v-if="Array.isArray(iss.changes) && iss.changes.length">
+              <div v-for="(ch, ci) in iss.changes" :key="ci" class="ds-mono text-[11px] opacity-90 pl-2">
+                <template v-if="ch.after">值: {{ ch.after }}</template>
+                <template v-if="ch.owner">
+                  {{ ch.after ? ' · ' : '' }}占用: {{ ch.owner.kind }}
+                  {{ ch.owner.sceneId ? `${ch.owner.sceneId}/` : '' }}{{ ch.owner.id }}
+                </template>
+              </div>
+            </template>
           </li>
         </ul>
       </div>
@@ -96,6 +110,8 @@ function handleOk() {
           {{ c.summary || c.field || JSON.stringify(c) }}
         </div>
       </div>
+
+      <slot name="details" :plan="plan" />
 
       <div v-if="confirmWord" class="pt-1">
         <div class="text-xs mb-1">

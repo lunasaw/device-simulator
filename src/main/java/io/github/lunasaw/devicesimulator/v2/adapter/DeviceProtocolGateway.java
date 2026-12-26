@@ -9,6 +9,22 @@ import java.util.List;
 public interface DeviceProtocolGateway {
     record RegistrationResult(String state, String heartbeat, ObjectNode issue) {}
 
+    /** Rich registration outcome carrying real wire observation without leaking credentials/nonces. */
+    record RegistrationEvidence(
+            String state,
+            String heartbeat,
+            ObjectNode issue,
+            String observation,
+            Integer sipStatus,
+            Integer expiresSeconds,
+            Boolean upperObserved,
+            String rawRedacted
+    ) {
+        public static RegistrationEvidence fromBasic(RegistrationResult r) {
+            return new RegistrationEvidence(r.state(), r.heartbeat(), r.issue(), "LOCAL", null, null, null, null);
+        }
+    }
+
     /** Read/write bridge back to V2 DeviceService and PhysicalStateService so both protocols share one physical state. */
     interface DeviceStateBridge {
         ObjectNode deviceView(String deviceId);
@@ -27,10 +43,34 @@ public interface DeviceProtocolGateway {
     void unregisterBinding(String deviceId, String bindingId, long generation);
     List<ObjectNode> probeOnvifRtspSource(String nvrId, String channelId, String ipcId, long generation);
 
+    default RegistrationEvidence registerBindingDetailed(String deviceId, String bindingId, ObjectNode upper, long generation) {
+        return RegistrationEvidence.fromBasic(registerBinding(deviceId, bindingId, upper, generation));
+    }
+    default RegistrationEvidence unregisterBindingDetailed(String deviceId, String bindingId, long generation) {
+        unregisterBinding(deviceId, bindingId, generation);
+        return new RegistrationEvidence("MANUAL_OFF", "NONE", null, "LOCAL", null, 0, null, null);
+    }
+
     default void attachStateBridge(DeviceStateBridge bridge) {}
     default void setBindingHeartbeatPaused(String deviceId, String bindingId, boolean paused, long generation) {}
+    /** Real alarm delivery evidence carrying redacted SIP transcript without leaking credentials/nonces. */
+    record AlarmDeliveryEvidence(
+            String peerId,
+            String bindingId,
+            String protocol,
+            String state,
+            Integer sipStatus,
+            long elapsedMs,
+            String rawRedacted,
+            String sentAt
+    ) {}
+
     default List<ObjectNode> deliverAlarm(String sceneId, String deviceId, String channelId,
                                           ObjectNode alarm, List<ObjectNode> registeredBindings) {
+        return null;
+    }
+    default List<AlarmDeliveryEvidence> deliverAlarmDetailed(String sceneId, String deviceId, String channelId,
+                                                             ObjectNode alarm, List<ObjectNode> registeredBindings) {
         return null;
     }
     default void onPhysicalChange(String deviceId, String kind, String channelId, ObjectNode detail) {}

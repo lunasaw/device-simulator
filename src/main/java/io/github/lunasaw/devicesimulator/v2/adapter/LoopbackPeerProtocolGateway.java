@@ -84,9 +84,13 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     serverId = String.format("3402000000200%07d", peerNumberSeq.getAndIncrement());
                 }
                 String password = registry.resolveGbPassword(activeConfig.path("credentialRef").asText("gb-local-default"), null);
-                int requestedPort = activeConfig.path("network").has("sipPort")
-                        ? activeConfig.path("network").path("sipPort").asInt() : 0;
-                LocalGbUpperRuntime up = new LocalGbUpperRuntime(peerId, serverId, "127.0.0.1", requestedPort, password, generation);
+                JsonNode net = activeConfig.path("network");
+                String bindIp = net.path("bindIp").asText("").strip();
+                if (bindIp.isBlank()) bindIp = "127.0.0.1";
+                registry.policy().validateBindAddress(bindIp, "/network/bindIp");
+                String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, net);
+                int requestedPort = net.has("sipPort") ? net.path("sipPort").asInt() : 0;
+                LocalGbUpperRuntime up = new LocalGbUpperRuntime(peerId, serverId, bindIp, advertisedIp, requestedPort, password, generation);
                 upperRuntimes.put(peerId, up);
                 registry.registerPeer(up.endpoint(), up);
             }
@@ -95,7 +99,12 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 if (!lowerId.matches("[0-9]{20}")) {
                     lowerId = String.format("3402000000201%07d", peerNumberSeq.getAndIncrement());
                 }
-                LocalGbLowerRuntime lo = new LocalGbLowerRuntime(peerId, lowerId, "127.0.0.1", activeConfig, generation);
+                JsonNode net = activeConfig.path("network");
+                String bindIp = net.path("bindIp").asText("").strip();
+                if (bindIp.isBlank()) bindIp = "127.0.0.1";
+                registry.policy().validateBindAddress(bindIp, "/network/bindIp");
+                String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, net);
+                LocalGbLowerRuntime lo = new LocalGbLowerRuntime(peerId, lowerId, bindIp, advertisedIp, activeConfig, generation);
                 lowerRuntimes.put(peerId, lo);
                 registry.registerPeer(lo.endpoint(), null);
             }
@@ -109,6 +118,15 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 // External or passive peer role
             }
         }
+    }
+
+    @Override
+    public Integer boundSipPort(String peerId) {
+        LocalGbUpperRuntime up = upperRuntimes.get(peerId);
+        if (up != null) return up.sipPort;
+        LocalGbLowerRuntime lo = lowerRuntimes.get(peerId);
+        if (lo != null) return lo.sipPort;
+        return null;
     }
 
     @Override
@@ -154,17 +172,28 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     @Override
     public List<ObjectNode> queryPeer(String sceneId, String peerId, String deviceId, String channelId,
                                       String protocol, String queryType, ObjectNode queryBody) {
+        QueryOutcome outcome = queryPeerDetailed(sceneId, peerId, deviceId, channelId, protocol, queryType, queryBody);
+        return outcome == null ? null : outcome.entries();
+    }
+
+    @Override
+    public QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
+                                          String protocol, String queryType, ObjectNode queryBody) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
             if (up == null) return null;
             String targetGbId = resolveGbId(deviceId);
-            if (targetGbId == null) return null;
-            return up.executeQuery(sceneId, deviceId, targetGbId, channelId, queryType, queryBody);
+            if (targetGbId == null) {
+                return QueryOutcome.failed("UNREACHABLE",
+                        "目标国标设备未启动或无国标编码，无法执行 " + queryType + " 查询",
+                        true, "先启动设备并确认设备已向当前本地上级注册");
+            }
+            return up.executeQueryDetailed(sceneId, deviceId, targetGbId, channelId, queryType, queryBody);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
             if (oc == null) return null;
-            return oc.executeQuery(sceneId, deviceId, channelId, queryType);
+            return oc.executeQueryDetailed(sceneId, deviceId, channelId, queryType, queryBody);
         }
         return null;
     }
@@ -201,6 +230,34 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return true;
         }
         return false;
+    }
+
+    @Override
+    public SubscriptionHandle subscribeOnvifEvents(String sceneId, String peerId, String deviceId, int leaseSeconds) {
+        LocalOnvifClientRuntime oc = onvifClients.get(peerId);
+        if (oc == null) return new SubscriptionHandle(null, null, "UNREACHABLE", "本地 ONVIF 客户端未启动");
+        return oc.subscribeEvents(deviceId, leaseSeconds);
+    }
+
+    @Override
+    public List<EventNotificationRecord> pullOnvifEvents(String peerId, String deviceId, String subscriptionRef, int timeoutMs) {
+        LocalOnvifClientRuntime oc = onvifClients.get(peerId);
+        if (oc == null) return List.of();
+        return oc.pullEvents(subscriptionRef, timeoutMs);
+    }
+
+    @Override
+    public SubscriptionHandle renewOnvifEvents(String peerId, String deviceId, String subscriptionRef, int leaseSeconds) {
+        LocalOnvifClientRuntime oc = onvifClients.get(peerId);
+        if (oc == null) return new SubscriptionHandle(null, null, "UNREACHABLE", "本地 ONVIF 客户端未启动");
+        return oc.renewEvents(subscriptionRef, leaseSeconds);
+    }
+
+    @Override
+    public boolean unsubscribeOnvifEvents(String peerId, String deviceId, String subscriptionRef) {
+        LocalOnvifClientRuntime oc = onvifClients.get(peerId);
+        if (oc == null) return false;
+        return oc.unsubscribeEvents(subscriptionRef);
     }
 
     private String resolveGbId(String deviceId) {
@@ -259,6 +316,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         final String peerId;
         final String serverId;
         final String bindIp;
+        final String advertisedIp;
         final int sipPort;
         final String password;
         final long generation;
@@ -274,18 +332,22 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         private final AtomicInteger receivedAlarms = new AtomicInteger();
         private final Thread rxThread;
 
-        LocalGbUpperRuntime(String peerId, String serverId, String bindIp, int requestedPort, String password, long generation) {
+        LocalGbUpperRuntime(String peerId, String serverId, String bindIp, String advertisedIp,
+                            int requestedPort, String password, long generation) {
             this.peerId = peerId;
             this.serverId = serverId;
             this.bindIp = bindIp;
+            this.advertisedIp = advertisedIp;
             this.password = password;
             this.generation = generation;
             try {
-                this.socket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName(bindIp), requestedPort));
+                java.nio.channels.DatagramChannel ch = java.nio.channels.DatagramChannel.open(java.net.StandardProtocolFamily.INET);
+                this.socket = ch.socket();
+                this.socket.bind(new InetSocketAddress(InetAddress.getByName(bindIp), requestedPort));
                 this.socket.setReceiveBufferSize(512 * 1024);
                 registry.onSocketOpened();
             } catch (IOException ex) {
-                throw new IllegalStateException("GB_UPPER UDP bind failed: " + ex.getMessage(), ex);
+                throw new IllegalStateException("GB_UPPER UDP bind failed on " + bindIp + ":" + requestedPort + ": " + ex.getMessage(), ex);
             }
             this.sipPort = socket.getLocalPort();
             this.rxThread = new Thread(this::receiveLoop, "v2-gb-upper-" + peerId);
@@ -294,7 +356,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         LoopbackProtocolRegistry.PeerEndpoint endpoint() {
-            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_UPPER", bindIp, sipPort, serverId, password, generation);
+            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_UPPER", advertisedIp, sipPort, serverId, password, generation);
         }
 
         int registeredCount() { return registrations.size(); }
@@ -406,18 +468,30 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             }
         }
 
-        List<ObjectNode> executeQuery(String sceneId, String deviceId, String targetGbId, String channelId,
-                                      String queryType, ObjectNode queryBody) {
-            RegisteredClient rc = resolveTargetEndpoint(deviceId, targetGbId);
-            if (rc == null) return null;
+        QueryOutcome executeQueryDetailed(String sceneId, String deviceId, String targetGbId, String channelId,
+                                          String queryType, ObjectNode queryBody) {
+            RegisteredClient rc = registrations.get(targetGbId);
+            if (rc == null) {
+                return QueryOutcome.failed("UNREACHABLE",
+                        "目标国标设备尚未向当前本地上级注册，无法查询 " + queryType,
+                        true, "先在设备配置中绑定该上级并完成注册，再重试查询");
+            }
             String cmdType = switch (queryType) {
                 case "CATALOG" -> "Catalog";
                 case "DEVICE_INFO" -> "DeviceInfo";
-                case "DEVICE_STATUS" -> "DeviceStatus";
+                case "STATUS", "DEVICE_STATUS" -> "DeviceStatus";
                 case "RECORDINGS" -> "RecordInfo";
-                case "PTZ_STATUS" -> "PTZPosition";
-                default -> "DeviceInfo";
+                case "PRESETS" -> "PresetQuery";
+                case "POSITION" -> "MobilePosition";
+                default -> null;
             };
+            if (cmdType == null) {
+                String msg = "PTZ_STATUS".equals(queryType)
+                        ? "GB/T 28181 标准未定义云台实时姿态查询（无 PTZPosition 协议报文），不以设备状态冒充；请使用「预置位」查询或在设备侧查看姿态"
+                        : "当前本地 GB28181 上级暂不支持查询类型: " + queryType;
+                return QueryOutcome.failed("UNSUPPORTED", msg, false,
+                        "请改用 CATALOG、DEVICE_INFO、STATUS、PRESETS、POSITION 或 RECORDINGS");
+            }
             String sn = String.valueOf(snSeq.incrementAndGet());
             String extra = "";
             if ("RecordInfo".equals(cmdType) && queryBody != null && queryBody.has("window")) {
@@ -429,9 +503,28 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             pendingXmlBySn.put(sn, respFut);
             try {
                 Response tx = sendMessage(rc, targetGbId, xml);
-                if (tx == null || tx.getStatusCode() >= 300) return List.of();
+                if (tx == null) {
+                    return QueryOutcome.failed("TIMEOUT",
+                            "SIP QUERY " + cmdType + " 无应答超时",
+                            true, "确认设备在线且已注册到当前本地上级");
+                }
+                if (tx.getStatusCode() >= 300) {
+                    String code = tx.getStatusCode() == 403 ? "NOT_SHARED" : "REJECTED";
+                    return QueryOutcome.failed(code,
+                            "设备拒绝 " + cmdType + " 查询 (SIP " + tx.getStatusCode() + ")",
+                            false, "核对设备上级绑定与通道授权后重试");
+                }
                 LoopbackSipSupport.ParsedXml parsed = respFut.get(SIP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                if (parsed == null) return List.of();
+                if (parsed == null) {
+                    return QueryOutcome.failed("TIMEOUT",
+                            "等待设备 " + cmdType + " 业务响应超时",
+                            true, "确认设备已绑定当前上级且处于在线状态后重试");
+                }
+                if ("ERROR".equalsIgnoreCase(parsed.fields().getOrDefault("Result", ""))) {
+                    return QueryOutcome.failed("REJECTED",
+                            "设备返回 " + cmdType + " 查询错误结果",
+                            false, "检查设备状态及查询参数后重试");
+                }
                 List<ObjectNode> entries = new ArrayList<>();
                 if ("Catalog".equals(cmdType)) {
                     for (Map<String, String> item : parsed.items()) {
@@ -444,6 +537,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", chName)
                                 .put("sceneId", sceneId).put("deviceId", deviceId));
                         entries.add(e);
+                    }
+                    if (!parsed.fields().containsKey("SumNum") && entries.isEmpty()) {
+                        return QueryOutcome.failed("UNCONFIRMED",
+                                "设备 Catalog 响应缺少 SumNum 与目录列表",
+                                true, "检查设备侧 Catalog XML 响应报文");
                     }
                 } else if ("RecordInfo".equals(cmdType)) {
                     for (Map<String, String> item : parsed.items()) {
@@ -461,6 +559,67 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         e.set("segment", seg);
                         entries.add(e);
                     }
+                } else if ("PresetQuery".equals(cmdType)) {
+                    for (Map<String, String> item : parsed.items()) {
+                        String pid = item.getOrDefault("PresetID", "");
+                        String pname = item.getOrDefault("PresetName", pid.isBlank() ? "Preset" : pid);
+                        ObjectNode e = StrictJson.obj().put("name", pname);
+                        e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
+                                .put("sceneId", sceneId).put("deviceId", deviceId));
+                        var fArr = e.putArray("fields");
+                        if (!pid.isBlank()) fArr.add(StrictJson.obj().put("key", "presetId").put("value", pid));
+                        if (!pname.isBlank()) fArr.add(StrictJson.obj().put("key", "presetName").put("value", pname));
+                        entries.add(e);
+                    }
+                    if (!parsed.fields().containsKey("SumNum") && entries.isEmpty()) {
+                        return QueryOutcome.failed("UNCONFIRMED",
+                                "设备 PresetQuery 响应缺少 SumNum 与预置位列表",
+                                true, "检查设备侧 PresetQuery XML 响应报文");
+                    }
+                } else if ("MobilePosition".equals(cmdType)) {
+                    String lonRaw = parsed.fields().get("Longitude");
+                    String latRaw = parsed.fields().get("Latitude");
+                    if (lonRaw == null || latRaw == null) {
+                        return QueryOutcome.failed("UNSUPPORTED",
+                                "设备未返回有效经纬度位置（非移动位置设备或无 GPS 数据）",
+                                false, "为设备配置移动轨迹/位置后再查询 POSITION");
+                    }
+                    double lon = Double.parseDouble(lonRaw);
+                    double lat = Double.parseDouble(latRaw);
+                    ObjectNode pos = StrictJson.obj().put("longitude", lon).put("latitude", lat);
+                    String altRaw = parsed.fields().get("Altitude");
+                    if (altRaw != null) pos.put("altitudeM", Double.parseDouble(altRaw));
+                    ObjectNode e = StrictJson.obj().put("name", deviceId + " position");
+                    e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                    e.set("position", pos);
+                    var fArr = e.putArray("fields");
+                    fArr.add(StrictJson.obj().put("key", "longitude").put("value", lonRaw));
+                    fArr.add(StrictJson.obj().put("key", "latitude").put("value", latRaw));
+                    if (altRaw != null) fArr.add(StrictJson.obj().put("key", "altitudeM").put("value", altRaw));
+                    entries.add(e);
+                } else if ("DeviceInfo".equals(cmdType)) {
+                    ObjectNode e = StrictJson.obj()
+                            .put("name", parsed.fields().getOrDefault("DeviceName", deviceId))
+                            .put("online", true);
+                    e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                    var fArr = e.putArray("fields");
+                    for (String k : List.of("DeviceName", "Manufacturer", "Model", "Firmware", "Channel")) {
+                        String v = parsed.fields().get(k);
+                        if (v != null && !v.isBlank()) fArr.add(StrictJson.obj().put("key", k).put("value", v));
+                    }
+                    entries.add(e);
+                } else if ("DeviceStatus".equals(cmdType)) {
+                    String onlineVal = parsed.fields().getOrDefault("Online", "ONLINE");
+                    ObjectNode e = StrictJson.obj()
+                            .put("name", deviceId)
+                            .put("online", !"OFFLINE".equalsIgnoreCase(onlineVal));
+                    e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                    var fArr = e.putArray("fields");
+                    for (String k : List.of("Online", "Status", "DeviceTime")) {
+                        String v = parsed.fields().get(k);
+                        if (v != null && !v.isBlank()) fArr.add(StrictJson.obj().put("key", k).put("value", v));
+                    }
+                    entries.add(e);
                 } else {
                     ObjectNode e = StrictJson.obj()
                             .put("name", parsed.fields().getOrDefault("DeviceName", deviceId))
@@ -468,9 +627,15 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
                     entries.add(e);
                 }
-                return entries;
+                return QueryOutcome.ok(entries);
+            } catch (java.util.concurrent.TimeoutException ex) {
+                return QueryOutcome.failed("TIMEOUT",
+                        "等待设备 " + cmdType + " 业务响应超时（" + SIP_TIMEOUT_MS + "ms）",
+                        true, "确认设备已绑定并注册到当前本地上级后重试");
             } catch (Exception ex) {
-                return List.of();
+                return QueryOutcome.failed("UNREACHABLE",
+                        "执行 " + cmdType + " 查询失败: " + ex.getMessage(),
+                        true, "检查设备与本地上级链路后重试");
             } finally {
                 pendingXmlBySn.remove(sn, respFut);
             }
@@ -500,33 +665,68 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         @Override
         public InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
                                        long ssrc, String transport, String mediaType, int timeoutMs) {
+            return inviteLive(deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, null);
+        }
+
+        @Override
+        public InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
+                                       long ssrc, String transport, String mediaType, int timeoutMs,
+                                       java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            long startNs = System.nanoTime();
             RegisteredClient rc = resolveTargetEndpoint(null, deviceGbId);
             if (rc == null) {
                 return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "目标国标设备未在本地上级注册或不可达");
             }
             boolean isAudio = "TALK".equals(mediaType) || "BROADCAST".equals(mediaType);
-            int pt = isAudio ? SyntheticMediaCodec.PCMA_PAYLOAD_TYPE : SyntheticMediaCodec.PS_PAYLOAD_TYPE;
-            String sName = "REPLAY".equals(mediaType) ? "Playback" : isAudio ? "Talk" : "Play";
+            boolean isSubStream = mediaType != null && mediaType.endsWith(":SUB");
+            String pureMediaType = isSubStream ? mediaType.substring(0, mediaType.length() - 4)
+                    : (mediaType != null && mediaType.endsWith(":MAIN") ? mediaType.substring(0, mediaType.length() - 5) : mediaType);
+            int pt = isAudio || "TALK".equals(pureMediaType) || "BROADCAST".equals(pureMediaType)
+                    ? SyntheticMediaCodec.PCMA_PAYLOAD_TYPE : SyntheticMediaCodec.PS_PAYLOAD_TYPE;
+            String sName = "REPLAY".equals(pureMediaType) ? "Playback"
+                    : ("DOWNLOAD".equals(pureMediaType) ? "Download"
+                    : ("BROADCAST".equals(pureMediaType) ? "Broadcast"
+                    : (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "Talk" : "Play")));
+            int bwKbps = isSubStream ? 512 : 1500;
             String sdp = "v=0\r\n"
-                    + "o=" + serverId + " 0 0 IN IP4 127.0.0.1\r\n"
+                    + "o=" + serverId + " 0 0 IN IP4 " + advertisedIp + "\r\n"
                     + "s=" + sName + "\r\n"
-                    + "c=IN IP4 127.0.0.1\r\n"
+                    + "c=IN IP4 " + advertisedIp + "\r\n"
+                    + "b=AS:" + bwKbps + "\r\n"
                     + "t=0 0\r\n"
-                    + "m=" + (isAudio ? "audio " : "video ") + localRtpPort + " RTP/AVP " + pt + "\r\n"
-                    + "a=" + (isAudio ? "sendrecv" : "recvonly") + "\r\n"
-                    + "a=rtpmap:" + pt + (isAudio ? " PCMA/8000" : " PS/90000") + "\r\n"
+                    + "m=" + (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "audio " : "video ") + localRtpPort + " RTP/AVP " + pt + "\r\n"
+                    + "a=" + (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "sendrecv" : "recvonly") + "\r\n"
+                    + "a=rtpmap:" + pt + (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? " PCMA/8000" : " PS/90000") + "\r\n"
                     + "y=" + String.format("%010d", ssrc) + "\r\n";
             try {
-                String callId = UUID.randomUUID().toString().replace("-", "") + "@" + bindIp;
-                FromDevice from = FromDevice.getInstance(serverId, bindIp, sipPort, "UDP");
+                String callId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
+                FromDevice from = FromDevice.getInstance(serverId, advertisedIp, sipPort, "UDP");
                 ToDevice to = ToDevice.getInstance(channelGbId, rc.host(), rc.port(), "UDP");
                 Request invite = SipRequestBuilderFactory.createInviteRequest(from, to, sdp,
                         channelGbId + ":" + ssrc + "," + serverId + ":0", callId);
                 long seq = cseqSeq.incrementAndGet();
                 LoopbackSipSupport.assignSequenceAndBranch(invite, seq);
+                if (trace != null) {
+                    trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP",
+                            "INVITE (" + sName + (pt == SyntheticMediaCodec.PS_PAYLOAD_TYPE ? (isSubStream ? " SUB" : " MAIN") : "") + " SDP)",
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
+                            LoopbackSipSupport.redactSipMessage(invite)));
+                }
                 Response reply = sendAndAwait(invite, rc.host(), rc.port(), Math.max(1000, timeoutMs));
                 if (reply == null) {
+                    if (trace != null) {
+                        trace.accept(new MediaSessionGateway.WireStep("DEVICE", "PEER", "SENT", "SIP",
+                                "INVITE timeout (no response)", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs), null));
+                    }
                     return new InviteHandle(null, callId, rc.host(), 0, pt, ssrc, 408, "SIP INVITE 超时无应答");
+                }
+                if (trace != null) {
+                    trace.accept(new MediaSessionGateway.WireStep("DEVICE", "PEER",
+                            reply.getStatusCode() == Response.OK ? "CONFIRMED" : "RECEIVED", "SIP",
+                            reply.getStatusCode() + " " + (reply.getReasonPhrase() == null ? "" : reply.getReasonPhrase()).strip()
+                                    + (reply.getRawContent() != null && reply.getRawContent().length > 0 ? " (SDP)" : ""),
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
+                            LoopbackSipSupport.redactSipMessage(reply)));
                 }
                 if (reply.getStatusCode() != Response.OK) {
                     return new InviteHandle(null, callId, rc.host(), 0, pt, ssrc, reply.getStatusCode(),
@@ -534,7 +734,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 }
                 String answerRaw = reply.getRawContent() == null ? "" : new String(reply.getRawContent(), StandardCharsets.US_ASCII);
                 LoopbackSipSupport.SimpleSdp ans = answerRaw.isBlank()
-                        ? new LoopbackSipSupport.SimpleSdp(rc.host(), 0, pt, ssrc, isAudio ? "audio" : "video", sName, "UDP")
+                        ? new LoopbackSipSupport.SimpleSdp(rc.host(), 0, pt, ssrc,
+                        pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "audio" : "video", sName, "UDP", bwKbps)
                         : LoopbackSipSupport.parseSimpleSdp(answerRaw);
 
                 // Send real SIP ACK to start media flow
@@ -546,6 +747,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 ((ViaHeader) ack.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
                 ack.removeContent();
                 sendOnly(ack, rc.host(), rc.port());
+                if (trace != null) {
+                    trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP",
+                            "ACK", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
+                            LoopbackSipSupport.redactSipMessage(ack)));
+                }
 
                 String fromTag = ((FromHeader) invite.getHeader(FromHeader.NAME)).getTag();
                 String dialogId = "DLG-" + callId;
@@ -559,17 +765,36 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
         @Override
         public boolean sendBye(String dialogId, int timeoutMs) {
+            return sendBye(dialogId, timeoutMs, null);
+        }
+
+        @Override
+        public boolean sendBye(String dialogId, int timeoutMs,
+                               java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            long startNs = System.nanoTime();
             DialogInfo dlg = activeDialogs.remove(dialogId);
             if (dlg == null || rtClosed.get()) return false;
             try {
-                FromDevice from = FromDevice.getInstance(serverId, bindIp, sipPort, "UDP");
+                FromDevice from = FromDevice.getInstance(serverId, advertisedIp, sipPort, "UDP");
                 from.setFromTag(dlg.fromTag());
                 ToDevice to = ToDevice.getInstance(dlg.channelGbId(), dlg.host(), dlg.port(), "UDP");
                 Request bye = SipRequestBuilderFactory.createByeRequest(from, to, dlg.callId());
                 if (dlg.fromTag() != null) ((FromHeader) bye.getHeader(FromHeader.NAME)).setTag(dlg.fromTag());
                 if (dlg.toTag() != null) ((ToHeader) bye.getHeader(ToHeader.NAME)).setTag(dlg.toTag());
                 LoopbackSipSupport.assignSequenceAndBranch(bye, cseqSeq.incrementAndGet());
+                if (trace != null) {
+                    trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP",
+                            "BYE", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
+                            LoopbackSipSupport.redactSipMessage(bye)));
+                }
                 Response resp = sendAndAwait(bye, dlg.host(), dlg.port(), Math.max(500, timeoutMs));
+                if (trace != null && resp != null) {
+                    trace.accept(new MediaSessionGateway.WireStep("DEVICE", "PEER",
+                            resp.getStatusCode() >= 200 && resp.getStatusCode() < 300 ? "CONFIRMED" : "RECEIVED", "SIP",
+                            resp.getStatusCode() + " " + (resp.getReasonPhrase() == null ? "BYE" : resp.getReasonPhrase()).strip() + " (BYE)",
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
+                            LoopbackSipSupport.redactSipMessage(resp)));
+                }
                 return resp != null && resp.getStatusCode() >= 200 && resp.getStatusCode() < 300;
             } catch (Exception ex) {
                 return false;
@@ -583,7 +808,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             try {
                 String body = method + " RTSP/1.0\r\nCSeq: " + cseqSeq.incrementAndGet() + "\r\n"
                         + (extraHeader == null || extraHeader.isBlank() ? "" : extraHeader + "\r\n") + "\r\n";
-                FromDevice from = FromDevice.getInstance(serverId, bindIp, sipPort, "UDP");
+                FromDevice from = FromDevice.getInstance(serverId, advertisedIp, sipPort, "UDP");
                 ToDevice to = ToDevice.getInstance(dlg.channelGbId(), dlg.host(), dlg.port(), "UDP");
                 Request info = SipRequestBuilderFactory.createInfoRequest(from, to, body, dlg.callId());
                 if (dlg.fromTag() != null) ((FromHeader) info.getHeader(FromHeader.NAME)).setTag(dlg.fromTag());
@@ -611,10 +836,10 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
         private Response sendMessage(RegisteredClient rc, String targetGbId, String xml) {
             try {
-                FromDevice from = FromDevice.getInstance(serverId, bindIp, sipPort, "UDP");
+                FromDevice from = FromDevice.getInstance(serverId, advertisedIp, sipPort, "UDP");
                 ToDevice to = ToDevice.getInstance(targetGbId, rc.host(), rc.port(), "UDP");
                 Request req = SipRequestBuilderFactory.createMessageRequest(from, to, xml,
-                        UUID.randomUUID().toString().replace("-", "") + "@" + bindIp);
+                        UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp);
                 req.setContent(xml.getBytes(StandardCharsets.UTF_8),
                         SipRequestUtils.createContentTypeHeader("Application", "MANSCDP+xml"));
                 LoopbackSipSupport.assignSequenceAndBranch(req, cseqSeq.incrementAndGet());
@@ -669,6 +894,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         final String peerId;
         final String lowerGbId;
         final String bindIp;
+        final String advertisedIp;
         final int sipPort;
         final ObjectNode activeConfig;
         final long generation;
@@ -687,7 +913,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             final int port;
             final String serverId;
             final String password;
-            final String callId = UUID.randomUUID().toString().replace("-", "") + "@127.0.0.1";
+            final String callId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
             volatile boolean registered;
             volatile boolean manualOff;
             volatile boolean heartbeatPaused;
@@ -709,17 +935,21 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             }
         }
 
-        LocalGbLowerRuntime(String peerId, String lowerGbId, String bindIp, ObjectNode activeConfig, long generation) {
+        LocalGbLowerRuntime(String peerId, String lowerGbId, String bindIp, String advertisedIp,
+                            ObjectNode activeConfig, long generation) {
             this.peerId = peerId;
             this.lowerGbId = lowerGbId;
             this.bindIp = bindIp;
+            this.advertisedIp = advertisedIp;
             this.activeConfig = activeConfig.deepCopy();
             this.generation = generation;
             try {
-                this.socket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName(bindIp), 0));
+                java.nio.channels.DatagramChannel ch = java.nio.channels.DatagramChannel.open(java.net.StandardProtocolFamily.INET);
+                this.socket = ch.socket();
+                this.socket.bind(new InetSocketAddress(InetAddress.getByName(bindIp), 0));
                 registry.onSocketOpened();
             } catch (IOException ex) {
-                throw new IllegalStateException("GB_LOWER UDP bind failed: " + ex.getMessage(), ex);
+                throw new IllegalStateException("GB_LOWER UDP bind failed on " + bindIp + ": " + ex.getMessage(), ex);
             }
             this.sipPort = socket.getLocalPort();
             this.rxThread = new Thread(this::receiveLoop, "v2-gb-lower-" + peerId);
@@ -728,7 +958,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         LoopbackProtocolRegistry.PeerEndpoint endpoint() {
-            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_LOWER", bindIp, sipPort, lowerGbId, "", generation);
+            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_LOWER", advertisedIp, sipPort, lowerGbId, "", generation);
         }
 
         DeviceProtocolGateway.RegistrationResult registerUpper(String bindingId, ObjectNode upper, long gen) {
@@ -815,7 +1045,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         private Request buildReg(LowerBinding lb, int expires) throws Exception {
-            FromDevice from = FromDevice.getInstance(lowerGbId, bindIp, sipPort, "UDP");
+            FromDevice from = FromDevice.getInstance(lowerGbId, advertisedIp, sipPort, "UDP");
             ToDevice to = ToDevice.getInstance(lb.serverId, lb.host, lb.port, "UDP");
             Request req = SipRequestBuilderFactory.createRegisterRequest(from, to, expires, lb.callId);
             ((ToHeader) req.getHeader(ToHeader.NAME)).setAddress(SipRequestUtils.createAddress(lowerGbId, lb.host + ":" + lb.port));
@@ -827,10 +1057,10 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
         private void sendXml(LowerBinding lb, String xml) {
             try {
-                FromDevice from = FromDevice.getInstance(lowerGbId, bindIp, sipPort, "UDP");
+                FromDevice from = FromDevice.getInstance(lowerGbId, advertisedIp, sipPort, "UDP");
                 ToDevice to = ToDevice.getInstance(lb.serverId, lb.host, lb.port, "UDP");
                 Request req = SipRequestBuilderFactory.createMessageRequest(from, to, xml,
-                        UUID.randomUUID().toString().replace("-", "") + "@" + bindIp);
+                        UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp);
                 req.setContent(xml.getBytes(StandardCharsets.UTF_8),
                         SipRequestUtils.createContentTypeHeader("Application", "MANSCDP+xml"));
                 LoopbackSipSupport.assignSequenceAndBranch(req, cseqSeq.incrementAndGet());
@@ -929,11 +1159,84 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         final String peerId;
         final ObjectNode activeConfig;
         final long generation;
+        private record ActiveEventSub(
+                io.github.lunasaw.onvif.client.EventClient client,
+                io.github.lunasaw.onvif.client.EventClient.Subscription subscription,
+                OnvifClient.Credentials creds
+        ) {}
+        private final Map<String, ActiveEventSub> activeEventSubs = new ConcurrentHashMap<>();
 
         LocalOnvifClientRuntime(String peerId, ObjectNode activeConfig, long generation) {
             this.peerId = peerId;
             this.activeConfig = activeConfig.deepCopy();
             this.generation = generation;
+        }
+
+        SubscriptionHandle subscribeEvents(String deviceId, int leaseSeconds) {
+            LoopbackProtocolRegistry.OnvifDeviceEndpoint ep = registry.onvifDevice(deviceId);
+            if (ep == null || registry.isNetworkDown(deviceId)) {
+                return new SubscriptionHandle(null, null, "UNREACHABLE", "目标 ONVIF 设备未启动或不可达");
+            }
+            OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ep.digestAuth());
+            OnvifClient.Credentials creds = new OnvifClient.Credentials(ep.username(), ep.password());
+            try {
+                Map<String, URI> svcs = client.services(ep.soapUri(), creds);
+                URI evUri = svcs.get(io.github.lunasaw.onvif.client.EventClient.SERVICE);
+                if (evUri == null) {
+                    return new SubscriptionHandle(null, null, "UNSUPPORTED", "目标 ONVIF 设备未暴露 PullPoint 事件服务");
+                }
+                var evClient = new io.github.lunasaw.onvif.client.EventClient(client, evUri);
+                var sub = evClient.subscribe(Duration.ofSeconds(Math.max(10, Math.min(leaseSeconds, 3600))), creds);
+                String ref = "PP-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+                activeEventSubs.put(ref, new ActiveEventSub(evClient, sub, creds));
+                return new SubscriptionHandle(ref, sub.terminationTime(), null, null);
+            } catch (Exception ex) {
+                return new SubscriptionHandle(null, null, "UNREACHABLE", "ONVIF PullPoint 订阅失败: " + ex.getMessage());
+            }
+        }
+
+        List<EventNotificationRecord> pullEvents(String subscriptionRef, int timeoutMs) {
+            ActiveEventSub active = subscriptionRef == null ? null : activeEventSubs.get(subscriptionRef);
+            if (active == null) return List.of();
+            try {
+                var res = active.client().pullDetailed(active.subscription(),
+                        Duration.ofMillis(Math.max(100, Math.min(timeoutMs, 1500))), 32, active.creds());
+                List<EventNotificationRecord> out = new ArrayList<>();
+                for (var n : res.notifications()) {
+                    out.add(new EventNotificationRecord(n.topic(), n.utc(), n.propertyOperation(),
+                            n.source() == null ? Map.of() : Map.copyOf(n.source()),
+                            n.data() == null ? Map.of() : Map.copyOf(n.data())));
+                }
+                return out;
+            } catch (Exception ex) {
+                return List.of();
+            }
+        }
+
+        SubscriptionHandle renewEvents(String subscriptionRef, int leaseSeconds) {
+            ActiveEventSub active = subscriptionRef == null ? null : activeEventSubs.get(subscriptionRef);
+            if (active == null) {
+                return new SubscriptionHandle(null, null, "EXPIRED", "ONVIF PullPoint 订阅不存在或已退订");
+            }
+            try {
+                var renewed = active.client().renew(active.subscription(),
+                        Duration.ofSeconds(Math.max(10, Math.min(leaseSeconds, 3600))), active.creds());
+                activeEventSubs.put(subscriptionRef, new ActiveEventSub(active.client(), renewed, active.creds()));
+                return new SubscriptionHandle(subscriptionRef, renewed.terminationTime(), null, null);
+            } catch (Exception ex) {
+                return new SubscriptionHandle(null, null, "UNREACHABLE", "ONVIF PullPoint 续订失败: " + ex.getMessage());
+            }
+        }
+
+        boolean unsubscribeEvents(String subscriptionRef) {
+            ActiveEventSub active = subscriptionRef == null ? null : activeEventSubs.remove(subscriptionRef);
+            if (active == null) return false;
+            try {
+                active.client().unsubscribe(active.subscription(), active.creds());
+                return true;
+            } catch (Exception ex) {
+                return false;
+            }
         }
 
         List<ObjectNode> discover(String targetRef, int timeoutMs) {
@@ -979,9 +1282,13 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return results;
         }
 
-        List<ObjectNode> executeQuery(String sceneId, String deviceId, String channelId, String queryType) {
+        QueryOutcome executeQueryDetailed(String sceneId, String deviceId, String channelId, String queryType, ObjectNode queryBody) {
             LoopbackProtocolRegistry.OnvifDeviceEndpoint ep = registry.onvifDevice(deviceId);
-            if (ep == null || registry.isNetworkDown(deviceId)) return List.of();
+            if (ep == null || registry.isNetworkDown(deviceId)) {
+                return QueryOutcome.failed("UNREACHABLE",
+                        "目标 ONVIF 设备未启动或不可达",
+                        true, "先启动目标 ONVIF 设备后再重试查询");
+            }
             OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ep.digestAuth());
             OnvifClient.Credentials creds = new OnvifClient.Credentials(ep.username(), ep.password());
             List<ObjectNode> entries = new ArrayList<>();
@@ -996,42 +1303,268 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                     .put("profileToken", p.token());
                             e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
                                     .put("sceneId", sceneId).put("deviceId", deviceId));
+                            var fArr = e.putArray("fields");
+                            addNonBlankField(fArr, "profileToken", p.token());
+                            addNonBlankField(fArr, "codec", p.codec());
+                            addNonBlankField(fArr, "width", p.width());
+                            addNonBlankField(fArr, "height", p.height());
+                            addNonBlankField(fArr, "fps", p.fps());
                             entries.add(e);
                         }
+                    }
+                    case "DEVICE_INFO" -> {
+                        OnvifClient.DeviceInfo info = client.deviceInformation(ep.soapUri(), creds);
+                        ObjectNode e = StrictJson.obj()
+                                .put("name", (info.model() == null || info.model().isBlank()) ? deviceId : info.model())
+                                .put("online", true);
+                        e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                        var fArr = e.putArray("fields");
+                        addNonBlankField(fArr, "manufacturer", info.manufacturer());
+                        addNonBlankField(fArr, "model", info.model());
+                        addNonBlankField(fArr, "firmware", info.firmware());
+                        addNonBlankField(fArr, "serial", info.serial());
+                        addNonBlankField(fArr, "hardware", info.hardware());
+                        entries.add(e);
+                    }
+                    case "SERVICES" -> {
+                        Map<String, URI> svcs = client.services(ep.soapUri(), creds);
+                        for (var entry : svcs.entrySet()) {
+                            String ns = entry.getKey();
+                            String xaddr = entry.getValue() == null ? "" : entry.getValue().toASCIIString();
+                            String shortName = ns.contains("/") ? ns.substring(ns.lastIndexOf('/') + 1) : ns;
+                            if (shortName.isBlank()) shortName = "service";
+                            ObjectNode e = StrictJson.obj().put("name", shortName).put("online", true);
+                            if (!xaddr.isBlank()) e.put("uri", xaddr);
+                            e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                            var fArr = e.putArray("fields");
+                            addNonBlankField(fArr, "namespace", ns);
+                            addNonBlankField(fArr, "xaddr", xaddr);
+                            entries.add(e);
+                        }
+                    }
+                    case "CAPABILITIES" -> {
+                        Map<String, URI> svcs = client.services(ep.soapUri(), creds);
+                        var mediaCap = client.mediaCapability(ep.soapUri(), creds);
+                        if (mediaCap.isPresent()) {
+                            String mUri = mediaCap.get().toASCIIString();
+                            ObjectNode e = StrictJson.obj().put("name", "Media").put("online", true).put("uri", mUri);
+                            e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                            var fArr = e.putArray("fields");
+                            addNonBlankField(fArr, "capability", "Media");
+                            addNonBlankField(fArr, "xaddr", mUri);
+                            addNonBlankField(fArr, "source", "GetCapabilities");
+                            entries.add(e);
+                        }
+                        for (var entry : svcs.entrySet()) {
+                            String ns = entry.getKey();
+                            String xaddr = entry.getValue() == null ? "" : entry.getValue().toASCIIString();
+                            String shortName = ns.contains("/") ? ns.substring(ns.lastIndexOf('/') + 1) : ns;
+                            ObjectNode e = StrictJson.obj().put("name", shortName).put("online", true);
+                            if (!xaddr.isBlank()) e.put("uri", xaddr);
+                            e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                            var fArr = e.putArray("fields");
+                            addNonBlankField(fArr, "namespace", ns);
+                            addNonBlankField(fArr, "xaddr", xaddr);
+                            addNonBlankField(fArr, "source", "GetServices");
+                            entries.add(e);
+                        }
+                    }
+                    case "STREAM_URI" -> {
+                        URI mediaUri = client.mediaService(ep.soapUri(), creds);
+                        List<OnvifClient.Profile> profiles = client.profiles(mediaUri, creds);
+                        if (profiles.isEmpty()) {
+                            return QueryOutcome.failed("UNSUPPORTED", "ONVIF 设备未返回媒体配置，无法获取取流地址", false,
+                                    "请先核对设备 Media Profiles");
+                        }
+                        String reqToken = queryBody != null && queryBody.has("profileToken") ? queryBody.path("profileToken").asText("") : "";
+                        boolean wantSub = queryBody != null && "SUB".equalsIgnoreCase(queryBody.path("stream").asText());
+                        String token = !reqToken.isBlank() ? reqToken : profiles.stream()
+                                .map(OnvifClient.Profile::token)
+                                .filter(t -> wantSub ? t.endsWith("sub") : t.endsWith("main"))
+                                .findFirst()
+                                .orElse(profiles.get(0).token());
+                        URI rtspUri = client.streamUri(mediaUri, token, creds);
+                        if (rtspUri == null) {
+                            return QueryOutcome.failed("UNCONFIRMED", "GetStreamUri 未返回有效地址", true,
+                                    "核对设备媒体服务与 Profile Token");
+                        }
+                        ObjectNode e = StrictJson.obj()
+                                .put("name", token + " stream URI")
+                                .put("online", true)
+                                .put("profileToken", token)
+                                .put("uri", rtspUri.toASCIIString());
+                        e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
+                                .put("sceneId", sceneId).put("deviceId", deviceId));
+                        var fArr = e.putArray("fields");
+                        addNonBlankField(fArr, "profileToken", token);
+                        addNonBlankField(fArr, "stream", token.endsWith("sub") ? "SUB" : "MAIN");
+                        addNonBlankField(fArr, "scheme", rtspUri.getScheme());
+                        entries.add(e);
+                    }
+                    case "TIME" -> {
+                        String utc = client.deviceUtcTime(ep.soapUri());
+                        if (utc == null || utc.isBlank()) {
+                            return QueryOutcome.failed("UNCONFIRMED", "GetSystemDateAndTime 未返回 UTC 时间", true,
+                                    "检查设备时间服务响应");
+                        }
+                        ObjectNode e = StrictJson.obj().put("name", "Device UTC Time").put("online", true);
+                        e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                        var fArr = e.putArray("fields");
+                        addNonBlankField(fArr, "utcTime", utc);
+                        entries.add(e);
                     }
                     case "PTZ_STATUS" -> {
                         Map<String, URI> svcs = client.services(ep.soapUri(), creds);
                         URI ptzUri = svcs.get(PtzClient.SERVICE);
-                        if (ptzUri != null) {
-                            PtzClient ptzClient = new PtzClient(client, ptzUri);
-                            String token = profileTokenForChannel(ep, channelId);
-                            PtzClient.Status st = ptzClient.status(token, creds);
-                            double panDeg = Math.max(0.0, Math.min(360.0, (st.position().pan() + 1.0) * 180.0));
-                            double tiltDeg = Math.max(-90.0, Math.min(90.0, st.position().tilt() * 90.0));
-                            double zoom = Math.max(1.0, Math.min(40.0, 1.0 + st.position().zoom() * 39.0));
-                            ObjectNode e = StrictJson.obj().put("name", deviceId).put("online", true);
-                            e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
-                            ObjectNode ptzNode = StrictJson.obj()
-                                    .put("moving", !"IDLE".equalsIgnoreCase(st.panTiltState()))
-                                    .put("direction", "STOP")
-                                    .put("speed", 0.0);
-                            ptzNode.set("pose", StrictJson.obj().put("panDeg", panDeg).put("tiltDeg", tiltDeg).put("zoom", zoom));
-                            ptzNode.putArray("presets");
-                            e.set("pose", ptzNode);
+                        if (ptzUri == null) {
+                            return QueryOutcome.failed("UNSUPPORTED", "该 ONVIF 设备未暴露 PTZ 服务", false,
+                                    "请选用支持云台的通道或设备");
+                        }
+                        PtzClient ptzClient = new PtzClient(client, ptzUri);
+                        String token = profileTokenForChannel(ep, channelId);
+                        PtzClient.Status st = ptzClient.status(token, creds);
+                        double panDeg = Math.max(0.0, Math.min(360.0, (st.position().pan() + 1.0) * 180.0));
+                        double tiltDeg = Math.max(-90.0, Math.min(90.0, st.position().tilt() * 90.0));
+                        double zoom = Math.max(1.0, Math.min(40.0, 1.0 + st.position().zoom() * 39.0));
+                        ObjectNode e = StrictJson.obj().put("name", deviceId).put("online", true);
+                        e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                        ObjectNode ptzNode = StrictJson.obj()
+                                .put("moving", !"IDLE".equalsIgnoreCase(st.panTiltState()))
+                                .put("direction", "STOP")
+                                .put("speed", 0.0);
+                        ptzNode.set("pose", StrictJson.obj().put("panDeg", panDeg).put("tiltDeg", tiltDeg).put("zoom", zoom));
+                        var presetArr = ptzNode.putArray("presets");
+                        for (PtzClient.Preset pr : ptzClient.presets(token, creds)) {
+                            double pp = Math.max(0.0, Math.min(360.0, (pr.position().pan() + 1.0) * 180.0));
+                            double pt = Math.max(-90.0, Math.min(90.0, pr.position().tilt() * 90.0));
+                            double pz = Math.max(1.0, Math.min(40.0, 1.0 + pr.position().zoom() * 39.0));
+                            ObjectNode pn = StrictJson.obj()
+                                    .put("presetId", pr.token())
+                                    .put("name", (pr.name() == null || pr.name().isBlank()) ? pr.token() : pr.name());
+                            pn.set("pose", StrictJson.obj().put("panDeg", pp).put("tiltDeg", pt).put("zoom", pz));
+                            presetArr.add(pn);
+                        }
+                        e.set("pose", ptzNode);
+                        var fArr = e.putArray("fields");
+                        addNonBlankField(fArr, "panDeg", String.valueOf(panDeg));
+                        addNonBlankField(fArr, "tiltDeg", String.valueOf(tiltDeg));
+                        addNonBlankField(fArr, "zoom", String.valueOf(zoom));
+                        addNonBlankField(fArr, "panTiltState", st.panTiltState());
+                        addNonBlankField(fArr, "zoomState", st.zoomState());
+                        addNonBlankField(fArr, "presetCount", String.valueOf(presetArr.size()));
+                        entries.add(e);
+                    }
+                    case "PRESETS" -> {
+                        Map<String, URI> svcs = client.services(ep.soapUri(), creds);
+                        URI ptzUri = svcs.get(PtzClient.SERVICE);
+                        if (ptzUri == null) {
+                            return QueryOutcome.failed("UNSUPPORTED", "该 ONVIF 设备未暴露 PTZ 服务，无法查询预置位", false,
+                                    "请选用支持云台的通道或设备");
+                        }
+                        PtzClient ptzClient = new PtzClient(client, ptzUri);
+                        String token = profileTokenForChannel(ep, channelId);
+                        for (PtzClient.Preset pr : ptzClient.presets(token, creds)) {
+                            double pp = Math.max(0.0, Math.min(360.0, (pr.position().pan() + 1.0) * 180.0));
+                            double pt = Math.max(-90.0, Math.min(90.0, pr.position().tilt() * 90.0));
+                            double pz = Math.max(1.0, Math.min(40.0, 1.0 + pr.position().zoom() * 39.0));
+                            ObjectNode e = StrictJson.obj()
+                                    .put("name", (pr.name() == null || pr.name().isBlank()) ? pr.token() : pr.name())
+                                    .put("profileToken", token);
+                            e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
+                                    .put("sceneId", sceneId).put("deviceId", deviceId));
+                            var fArr = e.putArray("fields");
+                            addNonBlankField(fArr, "presetId", pr.token());
+                            addNonBlankField(fArr, "presetName", pr.name());
+                            addNonBlankField(fArr, "panDeg", String.valueOf(pp));
+                            addNonBlankField(fArr, "tiltDeg", String.valueOf(pt));
+                            addNonBlankField(fArr, "zoom", String.valueOf(pz));
+                            entries.add(e);
+                        }
+                    }
+                    case "EVENTS" -> {
+                        Map<String, URI> svcs = client.services(ep.soapUri(), creds);
+                        URI evUri = svcs.get(io.github.lunasaw.onvif.client.EventClient.SERVICE);
+                        if (evUri == null) {
+                            return QueryOutcome.failed("UNSUPPORTED", "该 ONVIF 设备未暴露 PullPoint 事件服务", false,
+                                    "核对设备 ONVIF 事件扩展配置");
+                        }
+                        ObjectNode e = StrictJson.obj()
+                                .put("name", "ONVIF Event Service")
+                                .put("online", true)
+                                .put("uri", evUri.toASCIIString());
+                        e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                        var fArr = e.putArray("fields");
+                        addNonBlankField(fArr, "namespace", io.github.lunasaw.onvif.client.EventClient.SERVICE);
+                        addNonBlankField(fArr, "xaddr", evUri.toASCIIString());
+                        addNonBlankField(fArr, "pullPointSupported", "true");
+                        entries.add(e);
+                    }
+                    case "RECORDINGS" -> {
+                        Map<String, URI> svcs = client.services(ep.soapUri(), creds);
+                        URI recUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.RECORDING_SERVICE);
+                        URI searchUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.SEARCH_SERVICE);
+                        URI replayUriSvc = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.REPLAY_SERVICE);
+                        if (recUri == null || searchUri == null || replayUriSvc == null) {
+                            return QueryOutcome.failed("UNSUPPORTED",
+                                    "该 ONVIF 设备未启用模拟录像或未暴露 Profile G Recording/Search/Replay 服务",
+                                    false, "在设备配置中启用模拟存储（archive.enabled=true）后重试");
+                        }
+                        java.time.Instant from = queryBody != null && queryBody.has("window")
+                                ? java.time.Instant.parse(queryBody.path("window").path("start").asText())
+                                : java.time.Instant.now().minusSeconds(3600);
+                        java.time.Instant to = queryBody != null && queryBody.has("window")
+                                ? java.time.Instant.parse(queryBody.path("window").path("end").asText())
+                                : java.time.Instant.now();
+                        var rc = new io.github.lunasaw.onvif.client.RecordingClient(client, recUri, replayUriSvc);
+                        var coverages = rc.search(searchUri, from, to, creds);
+                        for (var cov : coverages) {
+                            if (cov.earliest() == null || cov.latest() == null) continue;
+                            java.time.Instant cs = cov.earliest().isAfter(from) ? cov.earliest() : from;
+                            java.time.Instant ce = cov.latest().isBefore(to) ? cov.latest() : to;
+                            if (!cs.isBefore(ce)) continue;
+                            URI repUri = rc.replayUri(cov.token(), creds);
+                            long secs = Math.max(1, java.time.Duration.between(cs, ce).getSeconds());
+                            ObjectNode seg = StrictJson.obj()
+                                    .put("segmentId", cov.token())
+                                    .put("channelId", channelId)
+                                    .put("simulated", true)
+                                    .put("bytes", secs * 128_000L);
+                            seg.set("window", StrictJson.obj()
+                                    .put("start", StrictJson.formatUtc(cs))
+                                    .put("end", StrictJson.formatUtc(ce)));
+                            ObjectNode e = StrictJson.obj()
+                                    .put("name", cov.token())
+                                    .put("online", true)
+                                    .put("uri", repUri.toASCIIString());
+                            e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
+                                    .put("sceneId", sceneId).put("deviceId", deviceId));
+                            e.set("segment", seg);
+                            var fArr = e.putArray("fields");
+                            addNonBlankField(fArr, "recordingToken", cov.token());
+                            addNonBlankField(fArr, "status", cov.status());
+                            addNonBlankField(fArr, "replayUri", repUri.toASCIIString());
+                            addNonBlankField(fArr, "source", "ONVIF_ProfileG_Search");
                             entries.add(e);
                         }
                     }
                     default -> {
-                        OnvifClient.DeviceInfo info = client.deviceInformation(ep.soapUri(), creds);
-                        ObjectNode e = StrictJson.obj()
-                                .put("name", info.model() + " (" + info.serial() + ")")
-                                .put("online", true);
-                        e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
-                        entries.add(e);
+                        return QueryOutcome.failed("UNSUPPORTED",
+                                "当前 onvif-client:0.1.4 适配器不支持查询类型: " + queryType + "（不以设备信息对象冒充）",
+                                false, "请改用 DEVICE_INFO、SERVICES、CAPABILITIES、PROFILES、STREAM_URI、TIME、PTZ_STATUS、PRESETS 或 EVENTS");
                     }
                 }
-            } catch (Exception ignored) {}
-            return entries;
+                return QueryOutcome.ok(entries);
+            } catch (Exception ex) {
+                return QueryOutcome.failed("UNREACHABLE",
+                        "ONVIF " + queryType + " 查询失败: " + ex.getMessage(),
+                        true, "检查 ONVIF 服务状态与认证凭据后重试");
+            }
+        }
+
+        private static void addNonBlankField(com.fasterxml.jackson.databind.node.ArrayNode arr, String key, String value) {
+            if (value != null && !value.isBlank()) {
+                arr.add(StrictJson.obj().put("key", key).put("value", value));
+            }
         }
 
         boolean sendPtz(String deviceId, String channelId, ObjectNode command) {
@@ -1061,7 +1594,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         ptzClient.absoluteMove(token, new PtzClient.Vector(normPan, normTilt, normZoom), creds);
                     }
                     case "SAVE_PRESET" -> ptzClient.setPreset(token,
-                            command.path("presetId").asText("P1"), command.path("name").asText("Preset"), creds);
+                            command.path("name").asText("Preset"), command.path("presetId").asText("P1"), creds);
                     case "CALL_PRESET" -> ptzClient.gotoPreset(token, command.path("presetId").asText("P1"), creds);
                     case "DELETE_PRESET" -> ptzClient.removePreset(token, command.path("presetId").asText("P1"), creds);
                     default -> ptzClient.stop(token, true, true, creds);

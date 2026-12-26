@@ -4,7 +4,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
-import type { DS2ListResponse, DS2Peer, DS2Relation } from '@/api/types';
+import { DS2ApiError } from '@/api/client';
+import type { DS2ListResponse, DS2Operation, DS2Peer, DS2Relation } from '@/api/types';
 import { useSceneStore } from '@/stores/scene';
 
 const router = useRouter();
@@ -15,16 +16,31 @@ const activeTab = ref<'list' | 'graph'>('list');
 const sourceFilter = ref<'ALL' | 'LOCAL' | 'EXTERNAL'>('ALL');
 const peers = ref<DS2Peer[]>([]);
 const relations = ref<DS2Relation[]>([]);
+const ports = ref<Loose[]>([]);
+const settingsBindIp = ref('');
 const loading = ref(false);
+const loadError = ref<string | null>(null);
+const busyPeerId = ref<string | null>(null);
+
+// createPeer / relations are scene-scoped (POST /sim/v2/scenes/{sceneId}/peers); without a scene
+// no request can be built, so every entry point must say so instead of failing silently.
+const SCENE_LOADING_HINT = '场景列表加载中，请稍后再试';
+const hasScene = computed(() => !!sceneId.value);
+const noSceneHint = computed(() =>
+  sceneStore.error
+    ? `当前没有可用场景（场景列表加载失败：${sceneStore.error}）。请确认服务已挂载 /sim/v2 并刷新，或到“场景管理”排查`
+    : '当前没有场景，测试端必须属于某个场景。请先到“场景管理”创建或选择场景，再新建测试端',
+);
 
 const createOpen = ref(false);
+const creating = ref(false);
 const createForm = reactive({
   name: '',
   source: 'LOCAL' as 'LOCAL' | 'EXTERNAL',
   role: 'GB_UPPER' as 'GB_UPPER' | 'GB_LOWER' | 'ONVIF_CLIENT',
   targetRef: '',
   credentialRef: '',
-  port: 15061,
+  port: 15061 as number | null,
 });
 
 // Relation Graph zoom & pan (read-only view transform; dragging never mutates connections - AC-37)
@@ -34,72 +50,305 @@ const draggingGraph = ref(false);
 let dragStart = { x: 0, y: 0 };
 const selectedRelation = ref<DS2Relation | null>(null);
 
+type Loose = Record<string, unknown>;
+
+// OpenAPI DS2PeerState nests identity/state under status and listen port under saved.network.sipPort;
+// legacy fallbacks preserve compatibility with existing offline mock fixtures.
+function str(v: unknown): string {
+  return typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v);
+}
+
+function peerIdOf(p: DS2Peer): string {
+  return str((p.status as Loose | undefined)?.peerId) || str(p.peerId);
+}
+
+function peerSourceOf(p: DS2Peer): string {
+  return str((p.saved as Loose | undefined)?.source) || str((p.status as Loose | undefined)?.source);
+}
+
+function peerRoleOf(p: DS2Peer): string {
+  return str((p.saved as Loose | undefined)?.role) || str((p.status as Loose | undefined)?.role);
+}
+
+function peerNameOf(p: DS2Peer): string {
+  return str((p.saved as Loose | undefined)?.name) || str((p.status as Loose | undefined)?.name) || peerIdOf(p);
+}
+
+function peerStateOf(p: DS2Peer): string {
+  return str((p.status as Loose | undefined)?.state);
+}
+
+function isPeerRunning(p: DS2Peer): boolean {
+  const st = peerStateOf(p);
+  return st === 'READY' || st === 'RUNNING';
+}
+
+function peerTagColor(p: DS2Peer): string {
+  if (peerSourceOf(p) === 'EXTERNAL') return 'geekblue';
+  const st = peerStateOf(p);
+  if (st === 'READY' || st === 'RUNNING') return 'green';
+  if (st === 'FAILED' || st === 'OBSERVED_REJECTED') return 'red';
+  return 'default';
+}
+
+function peerSipId(p: DS2Peer): string {
+  const saved = (p.saved || {}) as Loose;
+  return str(saved.gbId) || str(saved.sipId);
+}
+
+function peerBoundPortEntry(p: DS2Peer): Loose | undefined {
+  const pid = peerIdOf(p);
+  const sid = str((p.status as Loose | undefined)?.sceneId) || sceneId.value;
+  if (!pid || !sid) return undefined;
+  return ports.value.find((entry) => {
+    const purpose = str(entry.purpose);
+    if (purpose && purpose !== 'SIP_PEER') return false;
+    const owners = Array.isArray(entry.owners) ? (entry.owners as Loose[]) : [];
+    return owners.some((o) => str(o.kind) === 'PEER' && str(o.id) === pid && str(o.sceneId) === sid);
+  });
+}
+
+function peerListenText(p: DS2Peer): string {
+  if (peerSourceOf(p) === 'EXTERNAL') return '';
+  const running = isPeerRunning(p);
+  if (running) {
+    const bound = peerBoundPortEntry(p);
+    const boundIp = str(bound?.ip);
+    const boundPort = bound?.port;
+    if (boundIp && boundPort !== undefined && boundPort !== null && boundPort !== '') {
+      return `${boundIp}:${String(boundPort)}`;
+    }
+  }
+  const cfg = ((running ? p.active || p.saved : p.saved || p.active) || {}) as Loose;
+  const network = (cfg.network || {}) as Loose;
+  const port = network.sipPort ?? cfg.port;
+  if (port === undefined || port === null || port === '') return '';
+  const bindIp = str(network.bindIp) || str(cfg.bindIp) || settingsBindIp.value || '127.0.0.1';
+  return `${bindIp}:${String(port)}`;
+}
+
+function peerLastResultText(p: DS2Peer): string {
+  const lr = (p.status as Loose | undefined)?.lastResult;
+  if (!lr) return '';
+  if (typeof lr === 'string') return lr;
+  if (typeof lr === 'object') {
+    const obj = lr as Loose;
+    const issue = (obj.issue || {}) as Loose;
+    return [str(obj.state), str(obj.effect), str(issue.message) || str(obj.after)].filter(Boolean).join(' · ');
+  }
+  return str(lr);
+}
+
 const filteredPeers = computed(() =>
   peers.value.filter((p) => {
     if (sourceFilter.value === 'ALL') return true;
-    return p.saved?.source === sourceFilter.value;
+    return peerSourceOf(p) === sourceFilter.value;
   }),
 );
 
+function describeError(e: unknown): string {
+  if (e instanceof DS2ApiError) {
+    const field = e.issues?.find((i) => i.field)?.field;
+    return `${e.message}（${e.code}${field ? ` · ${field}` : ''}）`;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
 async function loadAll() {
-  if (!sceneId.value) return;
+  const sid = sceneId.value;
+  if (!sid) {
+    peers.value = [];
+    relations.value = [];
+    ports.value = [];
+    settingsBindIp.value = '';
+    loadError.value = null;
+    return;
+  }
   loading.value = true;
+  loadError.value = null;
   try {
-    const [pRes, rRes] = await Promise.all([
-      ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: sceneId.value } }).catch(() => ({ items: [] })),
-      ds2Api.relations<DS2ListResponse<DS2Relation>>({ pathParams: { sceneId: sceneId.value } }).catch(() => ({ items: [] })),
+    const [pRes, rRes, portRes, stRes] = await Promise.allSettled([
+      ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: sid } }),
+      ds2Api.relations<DS2ListResponse<DS2Relation>>({ pathParams: { sceneId: sid } }),
+      ds2Api.ports<DS2ListResponse<Loose>>({ query: { sceneId: sid } }),
+      ds2Api.settings<Loose>(),
     ]);
-    peers.value = pRes.items || [];
-    relations.value = rRes.items || [];
+    if (sid !== sceneId.value) return; // scene switched while loading; a newer load owns the view
+    peers.value = pRes.status === 'fulfilled' ? pRes.value?.items || [] : [];
+    relations.value = rRes.status === 'fulfilled' ? rRes.value?.items || [] : [];
+    ports.value = portRes.status === 'fulfilled' ? portRes.value?.items || [] : [];
+    const activeNet = stRes.status === 'fulfilled' ? ((stRes.value?.active as Loose | undefined)?.network as Loose | undefined) : undefined;
+    settingsBindIp.value = str(activeNet?.bindIp);
+    const failed = [
+      pRes.status === 'rejected' ? `测试端列表：${describeError(pRes.reason)}` : '',
+      rRes.status === 'rejected' ? `连接关系：${describeError(rRes.reason)}` : '',
+    ].filter(Boolean);
+    loadError.value = failed.length ? `加载失败 — ${failed.join('；')}` : null;
   } finally {
     loading.value = false;
   }
 }
 
 onMounted(loadAll);
-watch(sceneId, loadAll);
+watch(sceneId, () => {
+  selectedRelation.value = null;
+  loadAll();
+});
+
+function openCreate() {
+  if (!hasScene.value) {
+    message.warning(sceneStore.loading ? SCENE_LOADING_HINT : noSceneHint.value);
+    return;
+  }
+  createOpen.value = true;
+}
+
+const TERMINAL_FAILURES = new Set(['FAILED', 'PARTIAL', 'CANCELLED', 'UNCONFIRMED']);
+
+function buildCreatePeerBody(name: string): Record<string, unknown> | null {
+  const body: Record<string, unknown> = {
+    name,
+    source: createForm.source,
+    role: createForm.role,
+  };
+  const cred = createForm.credentialRef.trim();
+  if (cred) body.credentialRef = cred;
+  if (createForm.source === 'LOCAL') {
+    // OpenAPI createPeer forbids top-level `port` (additionalProperties=false);
+    // local GB_UPPER reads network.sipPort, while GB_LOWER/ONVIF_CLIENT allocate ports automatically.
+    if (createForm.role === 'GB_UPPER' && createForm.port !== null && createForm.port !== undefined) {
+      const port = Number(createForm.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        message.warning('本地监听端口必须为 1–65535 的整数');
+        return null;
+      }
+      body.network = { mode: 'SHARED_IP', sipPort: port };
+    }
+  } else {
+    const targetRef = createForm.targetRef.trim();
+    if (!targetRef) {
+      message.warning('请输入已批准的目标别名（targetRef）');
+      return null;
+    }
+    body.targetRef = targetRef;
+  }
+  return body;
+}
+
+function handleOperationOutcome(op: DS2Operation | undefined, actionLabel: string, successText: string): boolean {
+  const state = op?.state;
+  if (state === 'SUCCEEDED') {
+    message.success(successText);
+    return true;
+  }
+  if (state && TERMINAL_FAILURES.has(state)) {
+    message.error(`${actionLabel}失败：${op?.issue?.message || state}${op?.issue?.code ? `（${op.issue.code}）` : ''}`);
+    return false;
+  }
+  message.warning(
+    `${actionLabel}请求已受理，仍在处理中（操作 ${op?.operationId || '未知'}，状态 ${state || '未知'}），请稍后刷新列表核对`,
+  );
+  return true;
+}
 
 async function handleCreatePeer() {
-  if (!createForm.name.trim()) {
+  if (creating.value) return;
+  const sid = sceneId.value;
+  if (!sid) {
+    message.warning(sceneStore.loading ? SCENE_LOADING_HINT : noSceneHint.value);
+    return;
+  }
+  const name = createForm.name.trim();
+  if (!name) {
     message.warning('请输入测试端名称');
     return;
   }
-  await ds2Client.executeAndWait('createPeer', {
-    pathParams: { sceneId: sceneId.value },
-    body: {
-      name: createForm.name.trim(),
-      source: createForm.source,
-      role: createForm.role,
-      port: createForm.source === 'LOCAL' ? createForm.port : undefined,
-      targetRef: createForm.source === 'EXTERNAL' ? createForm.targetRef || 'approved-target' : undefined,
-      credentialRef: createForm.credentialRef || undefined,
-    },
-  });
-  createOpen.value = false;
-  createForm.name = '';
-  message.success('测试端已创建');
-  await loadAll();
+  const body = buildCreatePeerBody(name);
+  if (!body) return;
+  creating.value = true;
+  try {
+    const op = await ds2Client.executeAndWait('createPeer', {
+      pathParams: { sceneId: sid },
+      body,
+    });
+    const state = (op as DS2Operation | undefined)?.state;
+    const okToClose = handleOperationOutcome(
+      op,
+      '创建测试端',
+      `测试端“${name}”已创建${op?.peerId ? `（${op.peerId}）` : ''}`,
+    );
+    if (!okToClose) return;
+    createOpen.value = false;
+    createForm.name = '';
+    if (state === 'SUCCEEDED') createForm.targetRef = '';
+    await loadAll();
+  } catch (e) {
+    message.error(`创建测试端失败：${describeError(e)}`);
+  } finally {
+    creating.value = false;
+  }
 }
 
 async function toggleLocalPeer(peer: DS2Peer) {
-  if (peer.saved?.source === 'EXTERNAL' || !peer.peerId) return;
-  const action = peer.status?.state === 'RUNNING' ? 'STOP' : 'START';
-  await ds2Client.executeAndWait('peerPower', {
-    pathParams: { sceneId: sceneId.value, peerId: peer.peerId },
-    body: { action },
-  });
-  message.success(`本地测试端已${action === 'START' ? '启动' : '停止'}`);
-  await loadAll();
+  const sid = sceneId.value;
+  const pid = peerIdOf(peer);
+  if (!sid || !pid || peerSourceOf(peer) === 'EXTERNAL' || busyPeerId.value) return;
+  const action = isPeerRunning(peer) ? 'STOP' : 'START';
+  const label = action === 'START' ? '启动测试端' : '停止测试端';
+  busyPeerId.value = pid;
+  try {
+    const op = await ds2Client.executeAndWait('peerPower', {
+      pathParams: { sceneId: sid, peerId: pid },
+      body: { action },
+    });
+    if (handleOperationOutcome(op, label, `本地测试端已${action === 'START' ? '启动' : '停止'}`)) {
+      await loadAll();
+    }
+  } catch (e) {
+    message.error(`${label}失败：${describeError(e)}`);
+  } finally {
+    busyPeerId.value = null;
+  }
 }
 
 async function triggerOnvifDiscovery(peer: DS2Peer) {
-  if (!peer.peerId) return;
-  await ds2Client.executeAndWait('discover', {
-    pathParams: { sceneId: sceneId.value, peerId: peer.peerId },
-    body: { mode: 'UNICAST' },
-  });
-  message.success('已发起 ONVIF 单播发现（发现结果仅展示，不会自动扩大外联白名单）');
-  await loadAll();
+  const sid = sceneId.value;
+  const pid = peerIdOf(peer);
+  if (!sid || !pid || busyPeerId.value) return;
+  if (!isPeerRunning(peer)) {
+    message.warning('请先启动本地 ONVIF 客户端，再发起发现');
+    return;
+  }
+  busyPeerId.value = pid;
+  try {
+    // OpenAPI discover strictly requires { targetRef, timeoutMs } approved by deployment policy.
+    const epRes = await ds2Api.endpoints<DS2ListResponse<Loose>>();
+    const endpoints = epRes?.items || [];
+    const target = endpoints.find((e) => str(e.role) === 'ONVIF_DEVICE' && str(e.targetRef)) ||
+      endpoints.find((e) => str(e.targetRef));
+    const targetRef = target ? str(target.targetRef) : '';
+    if (!targetRef) {
+      message.warning('当前部署未配置获准的发现目标（targetRef），请在部署配置中声明后重试');
+      return;
+    }
+    const op = await ds2Client.executeAndWait('discover', {
+      pathParams: { sceneId: sid, peerId: pid },
+      body: { targetRef, timeoutMs: 2000 },
+    });
+    if (
+      handleOperationOutcome(
+        op,
+        'ONVIF 发现',
+        `已向 ${targetRef} 发起 ONVIF 发现（发现结果仅展示，不会自动扩大外联白名单）`,
+      )
+    ) {
+      await loadAll();
+    }
+  } catch (e) {
+    message.error(`ONVIF 发现失败：${describeError(e)}`);
+  } finally {
+    busyPeerId.value = null;
+  }
 }
 
 function enterLabFromRelation(rel: DS2Relation) {
@@ -115,6 +364,31 @@ function enterLabFromRelation(rel: DS2Relation) {
   });
 }
 
+const peerNameById = computed(() => {
+  const m = new Map<string, string>();
+  for (const p of peers.value) {
+    const id = peerIdOf(p);
+    const name = peerNameOf(p);
+    if (id && name) m.set(id, name);
+  }
+  return m;
+});
+
+function nodeLabel(t: { id?: string; kind: string; name?: string }): string {
+  const id = t.id || '';
+  return t.name || (t.kind === 'PEER' && id ? peerNameById.value.get(id) : undefined) || id;
+}
+
+// Relations are derived server-side from device bindings, so a scene with peers but no bound devices
+// legitimately has an empty graph; tell the user why instead of showing a blank canvas.
+const graphEmptyHint = computed(() => {
+  if (!hasScene.value) return noSceneHint.value;
+  if (loading.value) return '';
+  if (relations.value.length > 0) return '';
+  if (peers.value.length === 0) return '当前场景暂无测试端与连接关系。新建测试端并在设备配置中绑定后，这里会显示连线';
+  return `当前场景有 ${peers.value.length} 个测试端，但还没有设备与其建立关系。在设备配置中绑定测试上级后，这里会显示连线`;
+});
+
 // Compute simple deterministic left-to-right auto-layout for SVG graph
 const graphLayout = computed(() => {
   const leftNodes = new Map<string, { id: string; label: string; kind: string; y: number }>();
@@ -123,10 +397,10 @@ const graphLayout = computed(() => {
     const a = r.pair.initiator;
     const b = r.pair.responder;
     if (a?.id && !leftNodes.has(a.id)) {
-      leftNodes.set(a.id, { id: a.id, label: a.name || a.id, kind: a.kind, y: 60 + leftNodes.size * 76 });
+      leftNodes.set(a.id, { id: a.id, label: nodeLabel(a), kind: a.kind, y: 60 + leftNodes.size * 76 });
     }
     if (b?.id && !rightNodes.has(b.id)) {
-      rightNodes.set(b.id, { id: b.id, label: b.name || b.id, kind: b.kind, y: 60 + rightNodes.size * 76 });
+      rightNodes.set(b.id, { id: b.id, label: nodeLabel(b), kind: b.kind, y: 60 + rightNodes.size * 76 });
     }
   }
   return {
@@ -172,12 +446,25 @@ function onGraphPointerUp() {
             { label: '连接关系图', value: 'graph' },
           ]"
         />
-        <a-button type="primary" data-testid="create-peer-btn" @click="createOpen = true">
+        <a-button type="primary" data-testid="create-peer-btn" @click="openCreate">
           <Plus class="w-4 h-4 inline mr-1" />
           新建测试端
         </a-button>
       </div>
     </div>
+
+    <a-alert
+      v-if="!hasScene && !sceneStore.loading"
+      type="warning"
+      show-icon
+      data-testid="peer-no-scene"
+      :message="noSceneHint"
+    >
+      <template #action>
+        <a-button size="small" type="primary" @click="router.push('/scenes')">前往场景管理</a-button>
+      </template>
+    </a-alert>
+    <a-alert v-if="loadError" type="error" show-icon data-testid="peer-load-error" :message="loadError" />
 
     <!-- Unified List View -->
     <template v-if="activeTab === 'list'">
@@ -196,27 +483,27 @@ function onGraphPointerUp() {
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         <div
           v-for="p in filteredPeers"
-          :key="p.peerId"
+          :key="peerIdOf(p)"
           class="ds-card p-4 flex flex-col justify-between gap-3"
-          :data-peer-source="p.saved?.source"
+          :data-peer-source="peerSourceOf(p)"
         >
           <div class="space-y-2">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-semibold truncate">{{ p.saved?.name || p.peerId }}</div>
+                <div class="font-semibold truncate">{{ peerNameOf(p) }}</div>
                 <div class="ds-caption">
-                  {{ p.saved?.source === 'EXTERNAL' ? '外部目标' : '本地模拟' }} · {{ p.saved?.role }}
+                  {{ peerSourceOf(p) === 'EXTERNAL' ? '外部目标' : '本地模拟' }} · {{ peerRoleOf(p) }}
                 </div>
               </div>
-              <a-tag :color="p.saved?.source === 'EXTERNAL' ? 'geekblue' : p.status?.state === 'RUNNING' ? 'green' : 'default'" class="m-0">
-                {{ p.status?.state || '就绪' }}
+              <a-tag :color="peerTagColor(p)" class="m-0">
+                {{ peerStateOf(p) || '就绪' }}
               </a-tag>
             </div>
             <div class="text-xs text-[var(--ds-text-secondary)] ds-mono bg-[var(--ds-canvas)] p-2 rounded-lg">
-              <div v-if="p.saved?.sipId">SIP ID: {{ p.saved.sipId }}</div>
-              <div v-if="p.saved?.port">监听: {{ p.saved.bindIp || '127.0.0.1' }}:{{ p.saved.port }}</div>
+              <div v-if="peerSipId(p)">SIP ID: {{ peerSipId(p) }}</div>
+              <div v-if="peerListenText(p)">监听: {{ peerListenText(p) }}</div>
               <div v-if="p.saved?.targetRef">获准目标别名: {{ p.saved.targetRef }}</div>
-              <div v-if="p.status?.lastResult">最近观测: {{ p.status.lastResult }}</div>
+              <div v-if="peerLastResultText(p)">最近观测: {{ peerLastResultText(p) }}</div>
             </div>
           </div>
 
@@ -224,35 +511,44 @@ function onGraphPointerUp() {
             <div class="flex items-center gap-1.5">
               <!-- External peers MUST NOT have local start/stop controls (AC-35) -->
               <a-button
-                v-if="p.saved?.source === 'LOCAL'"
+                v-if="peerSourceOf(p) === 'LOCAL'"
                 size="small"
+                :loading="busyPeerId === peerIdOf(p)"
                 @click="toggleLocalPeer(p)"
               >
-                <Square v-if="p.status?.state === 'RUNNING'" class="w-3 h-3 inline mr-1" />
+                <Square v-if="isPeerRunning(p)" class="w-3 h-3 inline mr-1" />
                 <Play v-else class="w-3 h-3 inline mr-1" />
-                {{ p.status?.state === 'RUNNING' ? '停止' : '启动' }}
+                {{ isPeerRunning(p) ? '停止' : '启动' }}
               </a-button>
               <a-button
-                v-if="p.saved?.source === 'LOCAL' && p.saved?.role === 'ONVIF_CLIENT'"
+                v-if="peerSourceOf(p) === 'LOCAL' && peerRoleOf(p) === 'ONVIF_CLIENT'"
                 size="small"
+                :loading="busyPeerId === peerIdOf(p)"
                 @click="triggerOnvifDiscovery(p)"
               >
                 <Radar class="w-3.5 h-3.5 inline mr-1" />
                 发现设备
               </a-button>
-              <span v-if="p.saved?.source === 'EXTERNAL'" class="ds-caption">仅可查看观测结果</span>
+              <span v-if="peerSourceOf(p) === 'EXTERNAL'" class="ds-caption">仅可查看观测结果</span>
             </div>
             <a-button
               size="small"
               type="primary"
               ghost
-              @click="router.push({ path: '/lab', query: { peerId: p.peerId } })"
+              @click="router.push({ path: '/lab', query: { peerId: peerIdOf(p) } })"
             >
               <FlaskConical class="w-3.5 h-3.5 inline mr-1" />
               协议调试
             </a-button>
           </div>
         </div>
+      </div>
+      <div
+        v-if="hasScene && !loading && !loadError && filteredPeers.length === 0"
+        class="ds-card p-6 text-center ds-caption"
+        data-testid="peer-list-empty"
+      >
+        {{ peers.length === 0 ? '当前场景暂无测试端，点击右上角“新建测试端”创建' : '当前筛选条件下没有测试端' }}
       </div>
     </template>
 
@@ -275,6 +571,14 @@ function onGraphPointerUp() {
       </div>
 
       <div
+        v-if="graphEmptyHint"
+        class="rounded-xl border border-dashed border-[var(--ds-border)] bg-[var(--ds-canvas)] min-h-[280px] flex items-center justify-center p-6 text-center ds-caption"
+        data-testid="peer-graph-empty"
+      >
+        {{ graphEmptyHint }}
+      </div>
+      <div
+        v-else
         class="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-canvas)] overflow-hidden select-none cursor-grab"
         @pointerdown="onGraphPointerDown"
         @pointermove="onGraphPointerMove"
@@ -289,7 +593,7 @@ function onGraphPointerUp() {
                 :y1="e.y1"
                 x2="590"
                 :y2="e.y2"
-                :stroke="e.rel.state === 'REJECTED' || e.rel.issue ? '#dc2626' : '#1677ff'"
+                :stroke="e.rel.state === 'FAILED' || e.rel.state === 'REJECTED' || e.rel.issue ? '#dc2626' : '#1677ff'"
                 stroke-width="2"
               />
               <rect
@@ -306,7 +610,7 @@ function onGraphPointerUp() {
                 :y="(e.y1 + e.y2) / 2 + 3"
                 text-anchor="middle"
                 font-size="11"
-                :fill="e.rel.state === 'REJECTED' ? '#dc2626' : 'var(--ds-text)'"
+                :fill="e.rel.state === 'FAILED' || e.rel.state === 'REJECTED' ? '#dc2626' : 'var(--ds-text)'"
               >
                 {{ e.rel.pair.protocol }} → {{ e.rel.state }}
               </text>
@@ -330,9 +634,9 @@ function onGraphPointerUp() {
         class="p-3 rounded-lg bg-[var(--ds-canvas)] flex flex-wrap items-center justify-between gap-2 text-xs"
       >
         <div>
-          <span class="font-semibold">{{ selectedRelation.pair.initiator?.name }}</span>
+          <span class="font-semibold">{{ selectedRelation.pair.initiator ? nodeLabel(selectedRelation.pair.initiator) : '' }}</span>
           →
-          <span class="font-semibold">{{ selectedRelation.pair.responder?.name }}</span>
+          <span class="font-semibold">{{ selectedRelation.pair.responder ? nodeLabel(selectedRelation.pair.responder) : '' }}</span>
           （{{ selectedRelation.pair.protocol }} · {{ selectedRelation.state }}）
           <span v-if="selectedRelation.issue?.message" class="text-red-600 ml-2">
             {{ selectedRelation.issue.message }}
@@ -349,6 +653,7 @@ function onGraphPointerUp() {
       title="新建测试端或保存外部目标"
       ok-text="创建"
       cancel-text="取消"
+      :confirm-loading="creating"
       @ok="handleCreatePeer"
     >
       <a-form layout="vertical">
@@ -368,10 +673,14 @@ function onGraphPointerUp() {
         <a-form-item label="名称" required>
           <a-input v-model:value="createForm.name" placeholder="例如：本地测试上级乙" />
         </a-form-item>
-        <a-form-item v-if="createForm.source === 'LOCAL'" label="本地监听端口">
+        <a-form-item v-if="createForm.source === 'LOCAL' && createForm.role === 'GB_UPPER'" label="本地监听端口">
           <a-input-number v-model:value="createForm.port" :min="1024" :max="65535" class="w-full" />
+          <div class="ds-caption mt-1">留空时由本地回环服务自动分配空闲端口（对应 network.sipPort）。</div>
         </a-form-item>
-        <a-form-item v-else label="已批准的目标别名（targetRef）">
+        <div v-else-if="createForm.source === 'LOCAL'" class="ds-caption mb-4">
+          本地模拟下级与 ONVIF 客户端启动时由后端自动分配本地端口。
+        </div>
+        <a-form-item v-else label="已批准的目标别名（targetRef）" required>
           <a-input v-model:value="createForm.targetRef" placeholder="例如：voglander-dev-sip" />
         </a-form-item>
       </a-form>

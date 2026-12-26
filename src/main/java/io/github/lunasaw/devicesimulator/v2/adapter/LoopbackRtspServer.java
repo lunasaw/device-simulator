@@ -243,8 +243,10 @@ public final class LoopbackRtspServer implements AutoCloseable {
                         return true;
                     }
                     this.paused = false;
+                    String rangeEcho = headers.containsKey("range") ? "Range: " + headers.get("range") + "\r\n" : "";
                     sendResponse(200, cseq,
-                            "Session: " + sessionToken + "\r\nRTP-Info: url=" + baseUrl + routePath
+                            "Session: " + sessionToken + "\r\n" + rangeEcho
+                                    + "RTP-Info: url=" + baseUrl + routePath
                                     + "/trackID=0;seq=" + rtpSeq.get() + ";rtptime=0\r\n", "");
                     startSending();
                     return true;

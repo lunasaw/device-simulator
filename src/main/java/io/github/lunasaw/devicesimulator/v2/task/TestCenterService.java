@@ -200,7 +200,7 @@ public final class TestCenterService {
         switch (action) {
             case "GENERATE" -> {
                 ObjectNode gen = resolveGenerationFromBatch(sceneId, body);
-                List<PlannedGen> planned = planGeneration(gen, "FIXED", issues);
+                List<PlannedGen> planned = planGeneration(gen, "FIXED", issues, "");
                 for (PlannedGen pg : planned) {
                     allocations.add(pg.allocation.deepCopy());
                 }
@@ -268,13 +268,17 @@ public final class TestCenterService {
                 case "GENERATE" -> {
                     ObjectNode gen = resolveGenerationFromBatch(sceneId, body);
                     List<ObjectNode> issues = new ArrayList<>();
-                    List<PlannedGen> planned = planGeneration(gen, "FIXED", issues);
+                    List<PlannedGen> planned = planGeneration(gen, "FIXED", issues, "");
                     Map<Integer, String> ordinalToDevId = new HashMap<>();
                     for (PlannedGen pg : planned) {
                         String iid = "ITM" + itemSeq.incrementAndGet();
                         ObjectNode item = StrictJson.obj().put("itemId", iid).put("ordinal", pg.ordinal);
                         item.set("allocation", pg.allocation.deepCopy());
                         try {
+                            List<ObjectNode> itemConflicts = checkAllocatorConflicts(pg.ordinal, pg.identity, pg.explicitChannelCodes, "");
+                            if (!itemConflicts.isEmpty()) {
+                                throw toExceptionFromIssue(itemConflicts.get(0));
+                            }
                             ObjectNode createReq = StrictJson.obj()
                                     .put("name", pg.name)
                                     .put("templateId", pg.templateId)
@@ -326,6 +330,10 @@ public final class TestCenterService {
                             ObjectNode explicitId = null;
                             if (row.containsKey("gbId") && row.get("gbId").matches("^[0-9]{20}$")) {
                                 explicitId = StrictJson.obj().put("gbId", row.get("gbId"));
+                                List<ObjectNode> importConflicts = checkAllocatorConflicts(ord, explicitId, List.of(), "");
+                                if (!importConflicts.isEmpty()) {
+                                    throw toExceptionFromIssue(importConflicts.get(0));
+                                }
                             }
                             String devId = devices.createDeviceDirectly(sceneId, req, explicitId);
                             ObjectNode dt = StrictJson.obj().put("kind", "DEVICE").put("id", devId).put("sceneId", sceneId);
@@ -434,7 +442,7 @@ public final class TestCenterService {
         JsonNode devSpec = pressure.path("devices");
         if ("TEMPORARY".equals(devSpec.path("source").asText())) {
             String policy = devSpec.path("identityPolicy").asText("FIXED");
-            List<PlannedGen> planned = planGeneration((ObjectNode) devSpec.path("generation"), policy, issues);
+            List<PlannedGen> planned = planGeneration((ObjectNode) devSpec.path("generation"), policy, issues, "/pressure/devices");
             ArrayNode pgArr = planMeta.putArray("plannedGens");
             for (PlannedGen pg : planned) {
                 allocations.add(pg.allocation.deepCopy());
@@ -447,6 +455,8 @@ public final class TestCenterService {
                 if (pg.overrides != null) pNode.set("overrides", pg.overrides.deepCopy());
                 pNode.set("identity", pg.identity.deepCopy());
                 pNode.set("allocation", pg.allocation.deepCopy());
+                ArrayNode expCh = pNode.putArray("explicitChannelCodes");
+                pg.explicitChannelCodes.forEach(expCh::add);
                 pgArr.add(pNode);
             }
             targets.add(StrictJson.obj().put("kind", "PEER").put("id", pressure.path("peerId").asText()).put("sceneId", sceneId));
@@ -475,7 +485,19 @@ public final class TestCenterService {
             List<ObjectNode> issues = new ArrayList<>();
             validatePressureDirection(sceneId, pressure, issues);
             if (!issues.isEmpty()) {
-                throw V2Exception.unprocessable("ROLE_MISMATCH", issues.get(0).path("message").asText(), "检查角色、协议和对端方向");
+                throw toExceptionFromIssue(issues.get(0));
+            }
+            if ("TEMPORARY".equals(pressure.path("devices").path("source").asText())) {
+                List<PlannedGen> planned = restorePlannedGens(verified[0] == null ? null : verified[0].metadata());
+                if (planned == null) {
+                    String policy = pressure.path("devices").path("identityPolicy").asText("FIXED");
+                    planned = planGeneration((ObjectNode) pressure.path("devices").path("generation"), policy, issues, "/pressure/devices");
+                } else {
+                    validatePlannedGensConflicts(planned, "/pressure/devices", issues);
+                }
+                if (!issues.isEmpty()) {
+                    throw toExceptionFromIssue(issues.get(0));
+                }
             }
         }, handle -> runPressureTask(sceneId, handle.operationId(), resolvePressureFromInput(sceneId, body),
                 verified[0] == null ? null : verified[0].metadata()));
@@ -506,12 +528,28 @@ public final class TestCenterService {
 
         List<String> targetDevIds = new ArrayList<>();
         List<String> tempCreated = new ArrayList<>();
+        List<ObjectNode> preFailedItems = new ArrayList<>();
         if ("TEMPORARY".equals(source)) {
             List<PlannedGen> planned = restorePlannedGens(planMeta);
             if (planned == null) {
-                planned = planGeneration((ObjectNode) devSpec.path("generation"), idPolicy, new ArrayList<>());
+                planned = planGeneration((ObjectNode) devSpec.path("generation"), idPolicy, new ArrayList<>(), "/pressure/devices");
             }
+            Map<String, Map<String, Integer>> batchSeen = new HashMap<>();
             for (PlannedGen pg : planned) {
+                List<ObjectNode> conflicts = collectIdentityConflicts(pg.ordinal, pg.identity, pg.explicitChannelCodes,
+                        "/pressure/devices", batchSeen);
+                if (!conflicts.isEmpty()) {
+                    // Never call createDeviceDirectly when identity is already owned: doing so would hijack/erase the owner.
+                    String iid = "ITM" + itemSeq.incrementAndGet();
+                    ObjectNode item = StrictJson.obj().put("itemId", iid).put("ordinal", pg.ordinal)
+                            .put("state", "FAILED")
+                            .put("action", "PASSIVE".equals(pressure.path("load").path("mode").asText("ACTIVE"))
+                                    ? "PASSIVE_OBSERVE" : pressure.path("load").path("action").asText("REGISTER"));
+                    item.set("allocation", pg.allocation.deepCopy());
+                    item.set("issue", conflicts.get(0));
+                    preFailedItems.add(item);
+                    continue;
+                }
                 ObjectNode req = StrictJson.obj().put("name", pg.name).put("templateId", pg.templateId).put("startNow", true);
                 if (pg.groupId != null) req.put("groupId", pg.groupId);
                 if (pg.overrides != null) req.set("overrides", pg.overrides.deepCopy());
@@ -528,7 +566,8 @@ public final class TestCenterService {
 
         boolean passive = "PASSIVE".equals(loadMode);
         String receiverObs = (passive || externalPeer) ? "UNAVAILABLE" : "OBSERVED";
-        int passed = 0, failed = 0, unconfirmed = 0;
+        int passed = 0, failed = preFailedItems.size(), unconfirmed = 0;
+        tr.items.addAll(preFailedItems);
 
         int ord = 0;
         for (String devId : targetDevIds) {
@@ -601,8 +640,9 @@ public final class TestCenterService {
                 .put("restored", restoredState);
         cleanup.set("remaining", remaining);
 
-        ObjectNode counts = countsNode(targetDevIds.size(), passed + failed + unconfirmed, passed, failed, 0, unconfirmed, 0, 0);
-        ObjectNode metrics = buildMetricsSample(counts, receiverObs, targetDevIds.size(), passed, failed, remaining.size());
+        ObjectNode counts = countsNode(targetDevIds.size() + preFailedItems.size(),
+                passed + failed + unconfirmed, passed, failed, 0, unconfirmed, 0, 0);
+        ObjectNode metrics = buildMetricsSample(counts, receiverObs, targetDevIds.size() + preFailedItems.size(), passed, failed, remaining.size());
         tr.metrics.add(metrics);
 
         String finalState = failed > 0 ? (passed > 0 ? "PARTIAL" : "FAILED") : (unconfirmed > 0 && passed == 0 ? "UNCONFIRMED" : "SUCCEEDED");
@@ -639,8 +679,20 @@ public final class TestCenterService {
                     n.has("groupId") ? n.path("groupId").asText() : null,
                     n.has("overrides") && n.path("overrides").isObject() ? (ObjectNode) n.path("overrides").deepCopy() : null,
                     (ObjectNode) n.path("identity").deepCopy(),
-                    (ObjectNode) n.path("allocation").deepCopy()
+                    (ObjectNode) n.path("allocation").deepCopy(),
+                    readExplicitChannelCodes(n)
             ));
+        }
+        return out;
+    }
+
+    private static List<String> readExplicitChannelCodes(JsonNode plannedNode) {
+        List<String> out = new ArrayList<>();
+        JsonNode explicit = plannedNode.path("explicitChannelCodes");
+        if (explicit.isArray()) {
+            for (JsonNode c : explicit) {
+                if (c.isTextual() && !c.asText().isEmpty()) out.add(c.asText());
+            }
         }
         return out;
     }
@@ -981,7 +1033,8 @@ public final class TestCenterService {
     }
 
     private record PlannedGen(int ordinal, String templateId, String name, String initialPower, String groupId,
-                              ObjectNode overrides, ObjectNode identity, ObjectNode allocation) {}
+                              ObjectNode overrides, ObjectNode identity, ObjectNode allocation,
+                              List<String> explicitChannelCodes) {}
 
     private ObjectNode resolveGenerationFromBatch(String sceneId, ObjectNode body) {
         if (body.has("generation")) return (ObjectNode) body.path("generation");
@@ -1001,7 +1054,7 @@ public final class TestCenterService {
         return (ObjectNode) rec.path("recipe").path("pressure");
     }
 
-    private List<PlannedGen> planGeneration(ObjectNode gen, String identityPolicy, List<ObjectNode> issues) {
+    private List<PlannedGen> planGeneration(ObjectNode gen, String identityPolicy, List<ObjectNode> issues, String fieldPrefix) {
         JsonNode rule = gen.path("rule");
         String startGbId = rule.has("startGbId") ? rule.path("startGbId").asText() : "34020000001320000001";
         int inc = rule.path("increment").asInt(1);
@@ -1009,6 +1062,7 @@ public final class TestCenterService {
         String seed = "FRESH".equals(identityPolicy) ? rule.path("seed").asText("s") + "-" + System.nanoTime() : rule.path("seed").asText("s");
 
         List<PlannedGen> out = new ArrayList<>();
+        Map<String, Map<String, Integer>> batchSeen = new HashMap<>();
         int ord = 0;
         for (JsonNode pop : gen.path("populations")) {
             String tplId = pop.path("templateId").asText();
@@ -1027,6 +1081,7 @@ public final class TestCenterService {
             String initPower = pop.path("initialPower").asText("OFF");
             String groupId = pop.has("groupId") ? pop.path("groupId").asText() : null;
             ObjectNode overrides = pop.has("overrides") && pop.path("overrides").isObject() ? (ObjectNode) pop.path("overrides") : null;
+            JsonNode srcChannels = resolveTemplateChannels(val, overrides);
             for (int i = 0; i < count; i++) {
                 ord++;
                 String gbSeq = enableGb ? IdentityAllocator.computeGbSequence(startGbId, ord, inc) : null;
@@ -1034,14 +1089,42 @@ public final class TestCenterService {
                 ObjectNode alloc = StrictJson.obj().put("ordinal", ord);
                 alloc.set("identity", id.deepCopy());
                 ArrayNode chCodes = alloc.putArray("channelCodes");
-                int chIdx = 0;
-                for (JsonNode ignored : val.path("channels")) {
-                    chIdx++;
-                    chCodes.add(IdentityAllocator.computeGbSequence("34020000001310000001", (ord - 1) * 16 + chIdx, 1));
+                List<String> explicitChCodeList = new ArrayList<>();
+                ArrayNode allocIssues = alloc.putArray("issues");
+                if (enableGb) {
+                    int chIdx = 0;
+                    int nextAutoOffset = (ord - 1) * 16;
+                    for (JsonNode chNode : srcChannels) {
+                        chIdx++;
+                        String explicitChGb = chNode.has("gbId") && !chNode.path("gbId").asText("").isBlank()
+                                ? chNode.path("gbId").asText().trim() : null;
+                        if (explicitChGb != null) {
+                            if (!explicitChGb.matches("[0-9]{20}")) {
+                                ObjectNode bad = V2Exception.invalidInput(
+                                        "通道国标编码必须为 20 位数字: " + explicitChGb,
+                                        fieldPrefix + "/generation/rule/startGbId").toIssueNode();
+                                allocIssues.add(bad.deepCopy());
+                                issues.add(bad);
+                            } else {
+                                chCodes.add(explicitChGb);
+                                explicitChCodeList.add(explicitChGb);
+                            }
+                        } else {
+                            // DS2TemplateChannel carries no gbId: DeviceService auto-allocates a fresh unique code.
+                            // Pick the next unoccupied preview code so auto-allocated slots never raise false conflicts.
+                            String autoCode = nextAvailableAutoChannelCode(nextAutoOffset, batchSeen);
+                            nextAutoOffset = autoCodeOffsetAfter(autoCode, nextAutoOffset);
+                            chCodes.add(autoCode);
+                        }
+                    }
                 }
                 alloc.set("network", StrictJson.obj().put("mode", "SHARED_IP"));
-                alloc.putArray("issues");
-                out.add(new PlannedGen(ord, tplId, prefix + "-" + ord, initPower, groupId, overrides, id, alloc));
+                List<ObjectNode> conflicts = collectIdentityConflicts(ord, id, explicitChCodeList, fieldPrefix, batchSeen);
+                for (ObjectNode conflict : conflicts) {
+                    allocIssues.add(conflict.deepCopy());
+                    issues.add(conflict);
+                }
+                out.add(new PlannedGen(ord, tplId, prefix + "-" + ord, initPower, groupId, overrides, id, alloc, explicitChCodeList));
             }
         }
         int total = out.size();
@@ -1053,6 +1136,136 @@ public final class TestCenterService {
             }
         }
         return out;
+    }
+
+    private void validatePlannedGensConflicts(List<PlannedGen> planned, String fieldPrefix, List<ObjectNode> issues) {
+        Map<String, Map<String, Integer>> batchSeen = new HashMap<>();
+        for (PlannedGen pg : planned) {
+            issues.addAll(collectIdentityConflicts(pg.ordinal, pg.identity, pg.explicitChannelCodes, fieldPrefix, batchSeen));
+        }
+    }
+
+    private static JsonNode resolveTemplateChannels(ObjectNode tplValue, ObjectNode overrides) {
+        if (overrides != null && overrides.has("channels") && overrides.path("channels").isArray()) {
+            return overrides.path("channels");
+        }
+        JsonNode defChannels = tplValue.path("defaults").path("channels");
+        if (defChannels.isArray()) return defChannels;
+        return tplValue.path("channels");
+    }
+
+    private String nextAvailableAutoChannelCode(int startOffset, Map<String, Map<String, Integer>> batchSeen) {
+        Map<String, Integer> seenAuto = batchSeen.computeIfAbsent("channel.auto", k -> new HashMap<>());
+        for (int attempt = 0; attempt < 10_000; attempt++) {
+            String candidate = IdentityAllocator.computeGbSequence("34020000001310000001", startOffset + attempt + 1, 1);
+            if (!seenAuto.containsKey(candidate) && ids.findConflictEntries(null, List.of(candidate), null).isEmpty()) {
+                seenAuto.put(candidate, 0);
+                return candidate;
+            }
+        }
+        return IdentityAllocator.computeGbSequence("34020000001310000001", startOffset + 1, 1);
+    }
+
+    private static int autoCodeOffsetAfter(String code, int currentOffset) {
+        try {
+            long seq = Long.parseLong(code.substring(13));
+            return Math.max(currentOffset, (int) seq);
+        } catch (RuntimeException ignored) {
+            return currentOffset + 1;
+        }
+    }
+
+    private List<ObjectNode> checkAllocatorConflicts(int ordinal, ObjectNode identity, List<String> chCodes, String fieldPrefix) {
+        List<ObjectNode> out = new ArrayList<>();
+        for (IdentityAllocator.ConflictEntry entry : ids.findConflictEntries(identity, chCodes, null)) {
+            out.add(buildOwnerConflictIssue(ordinal, entry, fieldPrefix));
+        }
+        return out;
+    }
+
+    private List<ObjectNode> collectIdentityConflicts(int ordinal, ObjectNode identity, List<String> chCodes,
+                                                      String fieldPrefix, Map<String, Map<String, Integer>> batchSeen) {
+        List<ObjectNode> out = checkAllocatorConflicts(ordinal, identity, chCodes, fieldPrefix);
+        checkBatchDuplicate(ordinal, "gbId", identity.path("gbId").asText(null), fieldPrefix, batchSeen, out);
+        checkBatchDuplicate(ordinal, "serial", identity.path("serial").asText(null), fieldPrefix, batchSeen, out);
+        checkBatchDuplicate(ordinal, "mac", identity.path("mac").asText(null), fieldPrefix, batchSeen, out);
+        checkBatchDuplicate(ordinal, "onvifUuid", identity.path("onvifUuid").asText(null), fieldPrefix, batchSeen, out);
+        for (String ch : chCodes) {
+            checkBatchDuplicate(ordinal, "channel.gbId", ch, fieldPrefix, batchSeen, out);
+        }
+        return out;
+    }
+
+    private void checkBatchDuplicate(int ordinal, String field, String value, String fieldPrefix,
+                                     Map<String, Map<String, Integer>> batchSeen, List<ObjectNode> out) {
+        if (value == null || value.isEmpty()) return;
+        Map<String, Integer> seen = batchSeen.computeIfAbsent(field, k -> new HashMap<>());
+        Integer prev = seen.putIfAbsent(value, ordinal);
+        if (prev != null) {
+            String ruleField = ("gbId".equals(field) || "channel.gbId".equals(field))
+                    ? fieldPrefix + "/generation/rule/startGbId"
+                    : fieldPrefix + "/generation/rule/seed";
+            String changePath = "channel.gbId".equals(field)
+                    ? "/allocations/" + (ordinal - 1) + "/channelCodes"
+                    : "/allocations/" + (ordinal - 1) + "/identity/" + field;
+            ArrayNode changes = StrictJson.arr();
+            changes.add(StrictJson.obj().put("path", changePath).put("after", value));
+            String msg = "批次内身份重复（" + field + "=" + value + "）：与序号 #" + prev + " 冲突";
+            out.add(new V2Exception(409, "RESOURCE_CONFLICT", msg, "VALIDATE", false,
+                    "调整起始国标编码、递增步长或种子后重新预览", "NONE", ruleField, null, null, changes, null, null)
+                    .toIssueNode());
+        }
+    }
+
+    private ObjectNode buildOwnerConflictIssue(int ordinal, IdentityAllocator.ConflictEntry entry, String fieldPrefix) {
+        String field = entry.field();
+        String ruleField = ("gbId".equals(field) || "channel.gbId".equals(field))
+                ? fieldPrefix + "/generation/rule/startGbId"
+                : fieldPrefix + "/generation/rule/seed";
+        String changePath = "channel.gbId".equals(field)
+                ? "/allocations/" + (ordinal - 1) + "/channelCodes"
+                : "/allocations/" + (ordinal - 1) + "/identity/" + field;
+        ObjectNode ownerTarget = resolveOwnerTarget(entry.ownerId());
+        ObjectNode change = StrictJson.obj().put("path", changePath).put("after", entry.value());
+        if (ownerTarget != null) change.set("owner", ownerTarget.deepCopy());
+        ArrayNode changes = StrictJson.arr().add(change);
+        String ownerDesc = ownerTarget != null
+                ? "场景 " + ownerTarget.path("sceneId").asText() + " 设备 " + entry.ownerId()
+                : "对象 " + entry.ownerId();
+        String msg = "固定身份冲突（" + field + "=" + entry.value() + "）：已由" + ownerDesc + "占用";
+        return new V2Exception(409, "RESOURCE_CONFLICT", msg, "VALIDATE", false,
+                "调整起始国标编码、种子或释放占用设备后重新预览", "NONE", ruleField, ownerTarget, null, changes, null, null)
+                .toIssueNode();
+    }
+
+    private ObjectNode resolveOwnerTarget(String ownerId) {
+        if (ownerId == null || ownerId.isBlank()) return null;
+        for (ObjectNode sc : scenes.listScenes(null, null, null)) {
+            String sid = sc.path("sceneId").asText();
+            if (devices.existsInScene(sid, ownerId)) {
+                return StrictJson.obj().put("kind", "DEVICE").put("id", ownerId).put("sceneId", sid);
+            }
+        }
+        return null;
+    }
+
+    private static V2Exception toExceptionFromIssue(ObjectNode issue) {
+        String code = issue.path("code").asText("UNPROCESSABLE");
+        int status = switch (code) {
+            case "RESOURCE_CONFLICT", "STALE_PLAN", "BUSY", "IDEMPOTENCY_CONFLICT" -> 409;
+            case "INVALID_INPUT" -> 400;
+            case "NOT_FOUND" -> 404;
+            default -> 422;
+        };
+        String field = issue.has("field") && issue.path("field").isTextual() ? issue.path("field").asText() : null;
+        ObjectNode target = issue.has("target") && issue.path("target").isObject() ? (ObjectNode) issue.path("target").deepCopy() : null;
+        ArrayNode changes = issue.has("changes") && issue.path("changes").isArray() ? (ArrayNode) issue.path("changes").deepCopy() : null;
+        return new V2Exception(status, code,
+                issue.path("message").asText("校验失败"),
+                issue.path("phase").asText("VALIDATE"),
+                issue.path("retryable").asBoolean(false),
+                issue.path("next").asText("核对对象与输入后重新预览"),
+                "NONE", field, target, null, changes, null, null);
     }
 
     private void validatePressureDirection(String sceneId, ObjectNode pressure, List<ObjectNode> issues) {
@@ -1074,6 +1287,27 @@ public final class TestCenterService {
         }
         if ("ONVIF".equals(protocol) && peerRole.startsWith("GB_")) {
             issues.add(V2Exception.of(422, "ROLE_MISMATCH", "ONVIF 压测不能指向国标对端", "VALIDATE", false, "请选择 ONVIF 对端").toIssueNode());
+        }
+        checkLocalPeerReady(sceneId, peerId, peer, "/pressure/peerId", "本地测试端", issues);
+        if ("GB_LOWER".equals(role) && pressure.has("lowerId") && !pressure.path("lowerId").asText("").isBlank()) {
+            String lowerId = pressure.path("lowerId").asText();
+            ObjectNode lower = peers.getPeer(sceneId, lowerId);
+            checkLocalPeerReady(sceneId, lowerId, lower, "/pressure/lowerId", "本地下级测试端", issues);
+        }
+    }
+
+    private static void checkLocalPeerReady(String sceneId, String peerId, ObjectNode peer,
+                                            String field, String label, List<ObjectNode> issues) {
+        String source = peer.path("active").path("source").asText();
+        String state = peer.path("status").path("state").asText();
+        if ("LOCAL".equals(source) && !"READY".equals(state)) {
+            String name = peer.path("active").path("name").asText(peerId);
+            ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
+            issues.add(new V2Exception(422, "PRECONDITION",
+                    label + " " + name + " (" + peerId + ") 当前状态为 " + state + "，尚未启动就绪",
+                    "VALIDATE", false,
+                    "请先在“测试端”页面启动 " + peerId + "，待状态变为 READY 后再重新预览",
+                    "NONE", field, target, null, null, null, null).toIssueNode());
         }
     }
 

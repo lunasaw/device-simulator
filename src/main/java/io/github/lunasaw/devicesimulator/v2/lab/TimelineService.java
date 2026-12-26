@@ -46,6 +46,14 @@ public final class TimelineService {
                          String protocol, String message, String phase, String operationId,
                          String labId, String sessionId, String bindingId, String subscriptionId,
                          String taskId, String correlation, String raw) {
+        return append(sceneId, actor, recipient, observation, protocol, message, phase, operationId,
+                labId, sessionId, bindingId, subscriptionId, taskId, correlation, raw, 1L, List.of());
+    }
+
+    public String append(String sceneId, ObjectNode actor, ObjectNode recipient, String observation,
+                         String protocol, String message, String phase, String operationId,
+                         String labId, String sessionId, String bindingId, String subscriptionId,
+                         String taskId, String correlation, String raw, long elapsedMs, List<ObjectNode> fields) {
         SceneLog log = byScene.computeIfAbsent(sceneId, k -> new SceneLog());
         String evidenceId = "E" + evSeq.incrementAndGet();
         ObjectNode ev;
@@ -59,13 +67,21 @@ public final class TimelineService {
                     .put("runId", runId)
                     .put("sceneId", sceneId)
                     .put("at", StrictJson.nowUtc())
-                    .put("elapsedMs", 1)
+                    .put("elapsedMs", Math.max(0L, elapsedMs))
                     .put("observation", observation)
                     .put("protocol", protocol)
                     .put("message", message);
             ev.set("actor", actor.deepCopy());
             ev.set("recipient", recipient.deepCopy());
-            ev.putArray("fields");
+            ArrayNode fieldArr = ev.putArray("fields");
+            if (fields != null) {
+                for (ObjectNode f : fields) {
+                    if (f != null && f.hasNonNull("key") && f.hasNonNull("value")
+                            && !f.path("key").asText().isBlank() && !f.path("value").asText().isBlank()) {
+                        fieldArr.add(f.deepCopy());
+                    }
+                }
+            }
             if (phase != null) ev.put("phase", phase);
             if (operationId != null) ev.put("operationId", operationId);
             if (labId != null) ev.put("labId", labId);

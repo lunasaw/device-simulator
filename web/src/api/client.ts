@@ -1,5 +1,5 @@
 import { DS2_OPERATIONS, type DS2OperationId, type DS2OperationSpec } from './catalog';
-import type { DS2Error, DS2Operation, DS2Plan, DS2Receipt } from './types';
+import type { DS2Change, DS2Error, DS2Operation, DS2Plan, DS2Receipt } from './types';
 
 export interface DS2InvokeOptions {
   pathParams?: Record<string, string | number>;
@@ -41,6 +41,7 @@ export class DS2ApiError extends Error {
   readonly runId?: string;
   readonly effect?: string;
   readonly currentRevision?: number;
+  readonly changes?: DS2Change[];
   readonly diff?: Array<{ field: string; before?: unknown; after?: unknown }>;
   readonly issues?: Array<{ code?: string; message?: string; field?: string; stage?: string }>;
   readonly payload?: DS2Error;
@@ -54,7 +55,10 @@ export class DS2ApiError extends Error {
     this.runId = payload?.runId;
     this.effect = payload?.effect;
     this.currentRevision = payload?.error?.currentRevision;
-    this.diff = payload?.error?.diff;
+    this.changes = payload?.error?.changes;
+    this.diff = payload?.error?.diff?.length
+      ? payload.error.diff
+      : payload?.error?.changes?.map((c) => ({ field: c.path, before: c.before, after: c.after }));
     this.issues = payload?.error?.issues;
     this.payload = payload;
   }
@@ -243,9 +247,14 @@ export class DS2Client {
 
     if (res.status < 200 || res.status >= 300) {
       const errPayload = res.json as DS2Error | undefined;
+      // A bare 404 without the DS2 error envelope means the route itself is not mounted on this server
+      // (e.g. the unified console on 18090 started without DS_V2_ENABLED=1), not a missing business object.
+      const unmounted = res.status === 404 && !errPayload?.error?.code;
       const err = new DS2ApiError(
         res.status,
-        `DS2 ${operationId} failed with HTTP ${res.status}`,
+        unmounted
+          ? `DS2 ${operationId} failed with HTTP 404：当前服务未挂载 /sim/v2 控制接口，请在设备实例控制台或启用 DS_V2_ENABLED=1 的统一控制台中操作`
+          : `DS2 ${operationId} failed with HTTP ${res.status}`,
         errPayload,
       );
       if (err.isInstanceMismatch && err.runId && this.state.onInstanceMismatch) {

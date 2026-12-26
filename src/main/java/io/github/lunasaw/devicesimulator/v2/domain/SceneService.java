@@ -23,6 +23,10 @@ import java.util.function.Function;
 
 /** Multi-scene lifecycle, built-in templates, copy/import remapping, isolated demo, and workspace summary. */
 public final class SceneService {
+    /** Built-in scene templates defined by DS2CreateSceneInput.template. */
+    public static final Set<String> BUILTIN_TEMPLATES = Set.of(
+            "EMPTY", "DEMO", "GB28181", "ONVIF", "DUAL", "NVR", "CASCADE", "MOBILE", "ALARM", "FAULT", "LOAD");
+
     public interface SceneHooks {
         int deviceCount(String sceneId);
         int runningDeviceCount(String sceneId);
@@ -35,6 +39,7 @@ public final class SceneService {
         void copySceneObjects(String sourceSceneId, String targetSceneId, String identityMode);
         void importSceneObjects(String targetSceneId, ObjectNode sceneDocument, String identityMode);
         Map<String, String> provisionDemoObjects(String sceneId, String protocol, String viewId);
+        default void provisionTemplateObjects(String sceneId, String template) {}
         List<ObjectNode> resolveCandidates(String kind, String name, String sceneId);
     }
 
@@ -126,27 +131,36 @@ public final class SceneService {
         if (!scenes.containsKey(sceneId)) throw V2Exception.notFound("未找到场景: " + sceneId);
     }
 
-    public synchronized ObjectNode getScene(String sceneId) {
-        ObjectNode sc = scenes.get(sceneId);
-        if (sc == null) throw V2Exception.notFound("未找到场景: " + sceneId);
-        return enrichScene(sc);
+    public ObjectNode getScene(String sceneId) {
+        ObjectNode copy;
+        synchronized (this) {
+            ObjectNode sc = scenes.get(sceneId);
+            if (sc == null) throw V2Exception.notFound("未找到场景: " + sceneId);
+            copy = sc.deepCopy();
+        }
+        // Enrich outside SceneService monitor to avoid SceneService <-> DeviceService/PeerService deadlocks.
+        return enrichScene(copy);
     }
 
-    public synchronized List<ObjectNode> listScenes(Boolean demoFilter, String stateFilter, String search) {
+    public List<ObjectNode> listScenes(Boolean demoFilter, String stateFilter, String search) {
+        List<ObjectNode> snapshots = new ArrayList<>();
+        synchronized (this) {
+            for (ObjectNode sc : scenes.values()) {
+                snapshots.add(sc.deepCopy());
+            }
+        }
         List<ObjectNode> out = new ArrayList<>();
-        for (ObjectNode sc : scenes.values()) {
-            ObjectNode enriched = enrichScene(sc);
-            if (demoFilter != null && demoFilter != enriched.path("demo").asBoolean()) continue;
-            if (stateFilter != null && !stateFilter.equals(enriched.path("state").asText())) continue;
-            if (search != null && !enriched.path("name").asText().contains(search) && !enriched.path("sceneId").asText().equals(search)) continue;
-            out.add(enriched);
+        for (ObjectNode sc : snapshots) {
+            if (demoFilter != null && demoFilter != sc.path("demo").asBoolean()) continue;
+            if (stateFilter != null && !stateFilter.equals(sc.path("state").asText())) continue;
+            if (search != null && !sc.path("name").asText().contains(search) && !sc.path("sceneId").asText().equals(search)) continue;
+            out.add(enrichScene(sc));
         }
         out.sort(Comparator.comparing(n -> n.path("sceneId").asText()));
         return out;
     }
 
-    private ObjectNode enrichScene(ObjectNode sc) {
-        ObjectNode copy = sc.deepCopy();
+    private ObjectNode enrichScene(ObjectNode copy) {
         String id = copy.path("sceneId").asText();
         copy.put("deviceCount", hooks.deviceCount(id));
         copy.put("peerCount", hooks.peerCount(id));
@@ -155,19 +169,34 @@ public final class SceneService {
 
     public ObjectNode createScene(OperationEngine ops, String requestId, String fingerprint, String name, String template) {
         ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", "new");
+        String tpl = (template == null || template.isBlank()) ? "EMPTY" : template;
         return ops.submit(requestId, fingerprint, "createScene", List.of(target), () -> {
             if (name == null || name.isBlank()) throw V2Exception.invalidInput("场景名称不能为空白", "/name");
+            if (!BUILTIN_TEMPLATES.contains(tpl)) {
+                throw V2Exception.invalidInput("不支持的场景模板: " + tpl, "/template");
+            }
         }, handle -> {
+            String id;
             synchronized (this) {
-                String id = "S" + seq.incrementAndGet();
-                ObjectNode sc = createSceneRecord(id, name, false, "DEMO".equals(template));
+                id = "S" + seq.incrementAndGet();
+                ObjectNode sc = createSceneRecord(id, name, false, "DEMO".equals(tpl));
                 scenes.put(id, sc);
                 persistSceneLocked(sc);
-                runtime.bumpInstanceRevision();
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED");
-                res.set("target", StrictJson.obj().put("kind", "SCENE").put("id", id));
-                return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("sceneId", id));
             }
+            try {
+                hooks.provisionTemplateObjects(id, tpl);
+            } catch (RuntimeException ex) {
+                try { hooks.deleteSceneObjects(id); } catch (RuntimeException ignored) {}
+                synchronized (this) {
+                    scenes.remove(id);
+                    try { store.deleteRecursive(scenesDir.resolve(id)); } catch (RuntimeException ignored) {}
+                }
+                throw ex;
+            }
+            runtime.bumpInstanceRevision();
+            ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED");
+            res.set("target", StrictJson.obj().put("kind", "SCENE").put("id", id));
+            return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("sceneId", id));
         });
     }
 
@@ -181,22 +210,21 @@ public final class SceneService {
         }, handle -> {
             synchronized (this) {
                 ObjectNode sc = scenes.get(sceneId);
+                if (sc == null) throw V2Exception.notFound("未找到场景: " + sceneId);
                 if (name != null) sc.put("name", name);
-                if (autoStart != null) {
-                    sc.put("autoStart", autoStart);
-                    settings.syncSceneAutoStart(sceneId, autoStart);
-                }
+                if (autoStart != null) sc.put("autoStart", autoStart);
                 sc.put("revision", sc.path("revision").asLong() + 1);
                 persistSceneLocked(sc);
-                runtime.bumpInstanceRevision();
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED");
-                res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("sceneId", sceneId));
             }
+            if (autoStart != null) settings.syncSceneAutoStart(sceneId, autoStart);
+            runtime.bumpInstanceRevision();
+            ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED");
+            res.set("target", target.deepCopy());
+            return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("sceneId", sceneId));
         });
     }
 
-    public synchronized ObjectNode previewCopy(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
+    public ObjectNode previewCopy(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
         ObjectNode src = getScene(sceneId);
         long rev = src.path("revision").asLong();
         RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
@@ -239,7 +267,7 @@ public final class SceneService {
         });
     }
 
-    public synchronized ObjectNode previewImport(ObjectNode body, String bodyFp) {
+    public ObjectNode previewImport(ObjectNode body, String bodyFp) {
         String fileId = body.path("fileId").asText();
         byte[] raw = files.readStaged(fileId, "SCENE");
         ObjectNode doc = StrictJson.parseRequestObject(raw, StagedFileStore.MAX_DECODED_BYTES);
@@ -283,7 +311,7 @@ public final class SceneService {
         });
     }
 
-    public synchronized ObjectNode previewRunScene(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
+    public ObjectNode previewRunScene(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
         ObjectNode sc = getScene(sceneId);
         long rev = sc.path("revision").asLong();
         RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
@@ -314,10 +342,16 @@ public final class SceneService {
             String action = body.path("action").asText();
             if ("START".equals(action)) {
                 hooks.startSceneObjects(sceneId);
-                synchronized (this) { scenes.get(sceneId).put("state", "RUNNING"); }
+                synchronized (this) {
+                    ObjectNode sc = scenes.get(sceneId);
+                    if (sc != null) sc.put("state", "RUNNING");
+                }
             } else {
                 hooks.stopSceneObjects(sceneId);
-                synchronized (this) { scenes.get(sceneId).put("state", "STOPPED"); }
+                synchronized (this) {
+                    ObjectNode sc = scenes.get(sceneId);
+                    if (sc != null) sc.put("state", "STOPPED");
+                }
             }
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
@@ -325,7 +359,7 @@ public final class SceneService {
         });
     }
 
-    public synchronized ObjectNode previewDelete(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
+    public ObjectNode previewDelete(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
         ObjectNode sc = getScene(sceneId);
         long rev = sc.path("revision").asLong();
         RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
@@ -357,7 +391,6 @@ public final class SceneService {
             synchronized (this) {
                 scenes.remove(sceneId);
                 store.deleteRecursive(scenesDir.resolve(sceneId));
-                settings.syncSceneAutoStart(sceneId, false);
                 if (sceneId.equals(runtime.defaultSceneId())) {
                     String replacement = scenes.isEmpty() ? "S" + seq.incrementAndGet() : scenes.keySet().iterator().next();
                     if (!scenes.containsKey(replacement)) {
@@ -369,6 +402,7 @@ public final class SceneService {
                 }
                 runtime.bumpInstanceRevision();
             }
+            settings.syncSceneAutoStart(sceneId, false);
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res));
@@ -396,7 +430,7 @@ public final class SceneService {
         });
     }
 
-    public synchronized ObjectNode previewResetDemo(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
+    public ObjectNode previewResetDemo(String sceneId, Long ifMatch, ObjectNode body, String bodyFp) {
         ObjectNode sc = getScene(sceneId);
         if (!sc.path("demo").asBoolean()) {
             throw V2Exception.unprocessable("PRECONDITION", "resetDemo 仅适用于体验场景", "普通场景请使用 deleteScene");
@@ -438,7 +472,7 @@ public final class SceneService {
         });
     }
 
-    public synchronized ObjectNode workspace(String sceneId, List<ObjectNode> alerts, List<String> recentOpIds, int activeStreams) {
+    public ObjectNode workspace(String sceneId, List<ObjectNode> alerts, List<String> recentOpIds, int activeStreams) {
         ObjectNode sc = getScene(sceneId);
         int configured = hooks.deviceCount(sceneId);
         int running = hooks.runningDeviceCount(sceneId);
@@ -455,27 +489,36 @@ public final class SceneService {
         return ws;
     }
 
-    public synchronized List<ObjectNode> resolve(String kind, String name, String sceneId) {
+    public List<ObjectNode> resolve(String kind, String name, String sceneId) {
         List<ObjectNode> out = new ArrayList<>();
         if (kind == null || "SCENE".equals(kind)) {
-            for (ObjectNode sc : scenes.values()) {
-                String id = sc.path("sceneId").asText();
-                String nm = sc.path("name").asText();
-                if (sceneId != null && !sceneId.equals(id)) continue;
-                if (name != null && !nm.contains(name) && !id.equals(name)) continue;
-                ObjectNode c = StrictJson.obj().put("name", nm).put("sceneName", nm).put("state", sc.path("state").asText());
-                c.set("target", StrictJson.obj().put("kind", "SCENE").put("id", id));
-                out.add(c);
+            synchronized (this) {
+                for (ObjectNode sc : scenes.values()) {
+                    String id = sc.path("sceneId").asText();
+                    String nm = sc.path("name").asText();
+                    if (sceneId != null && !sceneId.equals(id)) continue;
+                    if (name != null && !nm.contains(name) && !id.equals(name)) continue;
+                    ObjectNode c = StrictJson.obj().put("name", nm).put("sceneName", nm).put("state", sc.path("state").asText());
+                    c.set("target", StrictJson.obj().put("kind", "SCENE").put("id", id));
+                    out.add(c);
+                }
             }
         }
         out.addAll(hooks.resolveCandidates(kind, name, sceneId));
         return out;
     }
 
-    public synchronized void stopAllScenes() {
-        for (String id : List.copyOf(scenes.keySet())) {
+    public void stopAllScenes() {
+        List<String> ids;
+        synchronized (this) {
+            ids = List.copyOf(scenes.keySet());
+        }
+        for (String id : ids) {
             hooks.stopSceneObjects(id);
-            scenes.get(id).put("state", "STOPPED");
+            synchronized (this) {
+                ObjectNode sc = scenes.get(id);
+                if (sc != null) sc.put("state", "STOPPED");
+            }
         }
     }
 

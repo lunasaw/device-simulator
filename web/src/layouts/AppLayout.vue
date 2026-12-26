@@ -46,6 +46,13 @@ const iconMap: Record<string, unknown> = {
 };
 
 const activeKey = computed(() => String(route.name || 'workbench'));
+/** Unified console without the DS2 control plane: v2-backed actions (立即体验) would 404. */
+const v2Unavailable = computed(() => instanceStore.entryMode === 'console' && !instanceStore.offlineMock);
+
+function requestedSceneId(): string | undefined {
+  const raw = route.query.sceneId;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
 
 onMounted(async () => {
   await instanceStore.bootstrap();
@@ -56,15 +63,21 @@ onMounted(async () => {
     return;
   }
   if (!instanceStore.error) {
-    await sceneStore.loadScenes(instanceStore.instance?.defaultSceneId);
+    await sceneStore.loadScenes(requestedSceneId(), {
+      fallbackSceneId: instanceStore.instance?.defaultSceneId,
+    });
   }
 });
 
 watch(
   () => instanceStore.instance?.runId,
-  async (runId) => {
-    if (runId && sceneStore.scenes.length === 0) {
-      await sceneStore.loadScenes(instanceStore.instance?.defaultSceneId);
+  async (runId, prevRunId) => {
+    if (!runId || sceneStore.loading) return;
+    const restarted = Boolean(prevRunId && runId !== prevRunId);
+    if (sceneStore.scenes.length === 0 || restarted) {
+      await sceneStore.loadScenes(restarted ? undefined : requestedSceneId(), {
+        fallbackSceneId: instanceStore.instance?.defaultSceneId,
+      });
     }
   },
 );
@@ -75,6 +88,7 @@ function navigate(path: string) {
 }
 
 async function handleStartDemo() {
+  if (v2Unavailable.value) return;
   demoStarting.value = true;
   try {
     const res = await sceneStore.startDemo(demoProtocol.value, instanceStore.viewId);
@@ -94,7 +108,9 @@ async function handleStartDemo() {
 async function handleSwitchOfflineMock() {
   instanceStore.enableOfflineMock();
   await instanceStore.bootstrap();
-  await sceneStore.loadScenes(instanceStore.instance?.defaultSceneId);
+  await sceneStore.loadScenes(undefined, {
+    fallbackSceneId: instanceStore.instance?.defaultSceneId,
+  });
   message.info('已切换至离线冻结契约回放模式');
 }
 </script>
@@ -318,7 +334,15 @@ async function handleSwitchOfflineMock() {
 
       <!-- View Canvas -->
       <main class="flex-1 p-3 md:p-5 overflow-x-hidden">
-        <router-view />
+        <div
+          v-if="!instanceStore.bootstrapped"
+          class="py-12 flex flex-col items-center justify-center gap-2 ds-caption"
+          data-testid="app-bootstrapping"
+        >
+          <a-spin size="small" />
+          <span>正在连接本机实例…</span>
+        </div>
+        <router-view v-else />
       </main>
     </div>
 
@@ -329,8 +353,17 @@ async function handleSwitchOfflineMock() {
       ok-text="启动并进入实验室"
       cancel-text="取消"
       :confirm-loading="demoStarting"
+      :ok-button-props="{ disabled: v2Unavailable }"
       @ok="handleStartDemo"
     >
+      <a-alert
+        v-if="v2Unavailable"
+        type="warning"
+        show-icon
+        class="mb-3"
+        message="当前控制台未挂载设备实例接口（/sim/v2），无法启动快速体验"
+        description="请在设备实例控制台（--web 启动）使用，或以 DS_V2_ENABLED=1 启动统一控制台。"
+      />
       <p class="text-sm text-[var(--ds-text-secondary)] mb-3">
         在独立体验环境中自动准备一台示例 IPC、对应本地测试端与内置动态素材，不占用长期场景设备身份，也不访问外部平台。
       </p>

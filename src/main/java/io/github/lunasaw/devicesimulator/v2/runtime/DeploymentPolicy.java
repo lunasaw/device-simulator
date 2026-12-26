@@ -163,8 +163,10 @@ public final class DeploymentPolicy {
         }
     }
 
+    private static final String IPV4_REGEX = "^((25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$";
+
     public void validateOnvifAddress(String host, int port, String scheme, String path) {
-        if (host == null || !host.matches("^((25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$")) {
+        if (host == null || !host.matches(IPV4_REGEX)) {
             throw V2Exception.invalidInput("ONVIF 地址必须为合法 IPv4", "/address/host");
         }
         if (port < 1 || port > 65535) {
@@ -185,13 +187,64 @@ public final class DeploymentPolicy {
 
     public boolean isHostAllowed(String ip) {
         if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return true;
-        if (!allowPrivate) return false;
+        if (!allowPrivate || "0.0.0.0".equals(ip)) return false;
         try {
             InetAddress addr = InetAddress.getByName(ip);
             return addr.isLoopbackAddress() || addr.isSiteLocalAddress();
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Wildcard 0.0.0.0 is opt-in listener-only (requires v2.allowPrivate=true); never allowed as an outbound target. */
+    public boolean isBindAddressAllowed(String ip) {
+        if (ip == null || ip.isBlank() || !ip.matches(IPV4_REGEX)) return false;
+        if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return true;
+        if (!allowPrivate) return false;
+        if ("0.0.0.0".equals(ip)) return true;
+        try {
+            InetAddress addr = InetAddress.getByName(ip);
+            return addr.isLoopbackAddress() || (addr.isSiteLocalAddress() && isLocalInterfaceIp(ip));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public void validateBindAddress(String ip, String field) {
+        if (ip == null || ip.isBlank()) return;
+        if (!ip.matches(IPV4_REGEX)) {
+            throw V2Exception.invalidInput("绑定地址必须为合法 IPv4: " + ip, field);
+        }
+        if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return;
+        if (!allowPrivate) {
+            throw V2Exception.targetDenied("非回环绑定地址需要部署启用 v2.allowPrivate=true: " + ip);
+        }
+        if ("0.0.0.0".equals(ip)) return;
+        try {
+            InetAddress addr = InetAddress.getByName(ip);
+            if (!addr.isSiteLocalAddress()) {
+                throw V2Exception.targetDenied("绑定地址仅允许回环或本机私网地址: " + ip);
+            }
+        } catch (V2Exception ex) {
+            throw ex;
+        } catch (Exception e) {
+            throw V2Exception.invalidInput("绑定地址解析失败: " + ip, field);
+        }
+        if (!isLocalInterfaceIp(ip)) {
+            throw V2Exception.targetDenied("绑定地址不属于本机网卡接口: " + ip);
+        }
+    }
+
+    public String resolveAdvertisedIp(String bindIp, com.fasterxml.jackson.databind.JsonNode network) {
+        String adv = network == null ? "" : network.path("advertisedIp").asText("").strip();
+        if (!adv.isBlank()) {
+            if (!adv.matches(IPV4_REGEX) || "0.0.0.0".equals(adv)) {
+                throw V2Exception.invalidInput("advertisedIp 必须为非通配的合法 IPv4: " + adv, "/network/advertisedIp");
+            }
+            return adv;
+        }
+        String effectiveBind = (bindIp == null || bindIp.isBlank()) ? "127.0.0.1" : bindIp.strip();
+        return "0.0.0.0".equals(effectiveBind) ? "127.0.0.1" : effectiveBind;
     }
 
     public boolean isLocalInterfaceIp(String ip) {

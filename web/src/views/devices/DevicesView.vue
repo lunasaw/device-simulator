@@ -5,10 +5,13 @@ import {
   FlaskConical,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   Plus,
   Power,
   Settings2,
   ShieldAlert,
+  Square,
   Trash2,
   WifiOff,
 } from 'lucide-vue-next';
@@ -16,13 +19,20 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
-import type { DS2ChannelState, DS2Device, DS2ListResponse, DS2Peer, DS2Plan } from '@/api/types';
+import type { DS2ChannelState, DS2Device, DS2ListResponse, DS2Peer, DS2Plan, DS2Template } from '@/api/types';
+import ApplyTemplateModal from '@/components/ApplyTemplateModal.vue';
 import DeviceConfigDrawer from '@/components/DeviceConfigDrawer.vue';
 import DeviceCreateDrawer from '@/components/DeviceCreateDrawer.vue';
 import PlanConfirmModal from '@/components/PlanConfirmModal.vue';
 import PreviewPlayer from '@/components/PreviewPlayer.vue';
 import PtzControlPanel from '@/components/PtzControlPanel.vue';
 import TemplateManagerDrawer from '@/components/TemplateManagerDrawer.vue';
+import {
+  describeTemplateError,
+  requireTemplateSucceeded,
+} from '@/components/templateContract';
+import { deviceSupportsTrack } from '@/components/deviceConfigContract';
+import { useSceneRequirement } from '@/composables/useSceneRequirement';
 import { useSceneStore } from '@/stores/scene';
 import { useWorkspaceStore } from '@/stores/workspace';
 
@@ -32,6 +42,7 @@ const sceneStore = useSceneStore();
 const workspaceStore = useWorkspaceStore();
 
 const sceneId = computed(() => sceneStore.currentSceneId);
+const sceneBlocker = useSceneRequirement();
 const selectedDeviceId = ref('');
 const selectedChannelId = ref('');
 const peers = ref<DS2Peer[]>([]);
@@ -41,6 +52,8 @@ const recentRecords = ref<Array<{ at: string; channelId: string; summary: string
 const createOpen = ref(false);
 const configOpen = ref(false);
 const deviceTplOpen = ref(false);
+const applyTplOpen = ref(false);
+const applyTplTarget = ref<DS2Template | null>(null);
 
 // Page Decision 18: NVR Multi-channel split (1 / 4 / 9), pagination, double-click zoom & restore
 const nvrSplit = ref<1 | 4 | 9>(1);
@@ -48,13 +61,43 @@ const nvrPage = ref(1);
 const zoomedChannelId = ref<string | null>(null);
 
 const planOpen = ref(false);
+const planTitle = ref('确认操作');
+const planConfirmWord = ref<'DELETE' | 'RESET' | 'RESTORE' | ''>('');
 const planObj = ref<DS2Plan | null>(null);
 const planExec = ref<(() => Promise<void>) | null>(null);
 const planLoading = ref(false);
 
+function deviceIdOf(d: DS2Device | null | undefined): string {
+  return String(d?.status?.deviceId || d?.deviceId || '');
+}
+
+function isDeviceOn(d: DS2Device | null | undefined): boolean {
+  return d?.status?.power === 'ON' || d?.status?.power === 'RUNNING';
+}
+
+function devicePowerTag(d: DS2Device | null | undefined): { color: string; label: string } {
+  const power = d?.status?.power;
+  switch (power) {
+    case 'ON':
+    case 'RUNNING':
+      return { color: 'green', label: '运行中' };
+    case 'STARTING':
+      return { color: 'processing', label: '启动中' };
+    case 'STOPPING':
+      return { color: 'orange', label: '关机中' };
+    case 'LOST':
+      return { color: 'gold', label: '失联' };
+    case 'FAILED':
+      return { color: 'red', label: '异常' };
+    default:
+      return { color: 'default', label: '已关机' };
+  }
+}
+
 const selectedDevice = computed(
-  () => workspaceStore.devices.find((d) => d.deviceId === selectedDeviceId.value) || workspaceStore.devices[0] || null,
+  () => workspaceStore.devices.find((d) => deviceIdOf(d) === selectedDeviceId.value) || workspaceStore.devices[0] || null,
 );
+const selectedDeviceKey = computed(() => deviceIdOf(selectedDevice.value));
 
 const isNvr = computed(() => selectedDevice.value?.saved.kind === 'NVR');
 const allChannels = computed<DS2ChannelState[]>(() => selectedDevice.value?.status.channels || []);
@@ -90,6 +133,59 @@ const hasPtzCapability = computed(() => {
   return Boolean(selectedChannel.value?.capabilities?.includes('PTZ'));
 });
 
+const hasPositionCapability = computed(() => deviceSupportsTrack(selectedDevice.value));
+const trackBusy = ref(false);
+const hasSavedTrack = computed(() =>
+  Boolean(
+    (selectedDevice.value?.saved as Record<string, unknown> | undefined)?.track ||
+      (selectedDevice.value?.active as Record<string, unknown> | undefined)?.track,
+  ),
+);
+const trajectoryInfo = computed(
+  () => (selectedDevice.value?.status.trajectory as Record<string, unknown> | undefined) || {},
+);
+const trajectoryState = computed(() => String(trajectoryInfo.value.state || 'STOPPED'));
+const trajectoryMode = computed(() => {
+  const activeTrack = (selectedDevice.value?.active as Record<string, unknown> | undefined)?.track as
+    | Record<string, unknown>
+    | undefined;
+  return String(trajectoryInfo.value.mode || activeTrack?.mode || 'FIXED');
+});
+
+// Normalize real Java ptz.pose.{panDeg,tiltDeg,zoom} without modifying parallel PtzControlPanel.vue.
+const normalizedPtzState = computed<Record<string, unknown> | undefined>(() => {
+  const raw = selectedChannel.value?.ptz;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const pose = (raw.pose && typeof raw.pose === 'object' ? raw.pose : null) as Record<string, unknown> | null;
+  if (!pose) return raw;
+  return {
+    ...raw,
+    pan: pose.panDeg ?? raw.pan ?? 0,
+    tilt: pose.tiltDeg ?? raw.tilt ?? 0,
+    zoom: pose.zoom ?? raw.zoom ?? 1,
+  };
+});
+
+const visibleActiveFaults = computed(() =>
+  activeFaults.value.filter((f) => !f.state || f.state === 'ACTIVE'),
+);
+
+function isIpcChannelSource(source: unknown): boolean {
+  if (typeof source === 'string') return source === 'IPC';
+  if (source && typeof source === 'object') return (source as Record<string, unknown>).type === 'IPC';
+  return false;
+}
+
+function readFaultType(f: Record<string, unknown>): string {
+  const rule = (f.rule && typeof f.rule === 'object' ? f.rule : null) as Record<string, unknown> | null;
+  return String(rule?.type || f.type || 'FAULT');
+}
+
+function readFaultScope(f: Record<string, unknown>): string {
+  const target = (f.target && typeof f.target === 'object' ? f.target : null) as Record<string, unknown> | null;
+  return String(target?.scope || f.scope || 'DEVICE');
+}
+
 async function refreshScene() {
   if (!sceneId.value) return;
   await workspaceStore.refresh(sceneId.value);
@@ -97,13 +193,13 @@ async function refreshScene() {
   peers.value = peerRes.items || [];
 
   const qDev = String(route.query.deviceId || '');
-  if (qDev && workspaceStore.devices.some((d) => d.deviceId === qDev)) {
+  if (qDev && workspaceStore.devices.some((d) => deviceIdOf(d) === qDev)) {
     selectedDeviceId.value = qDev;
-  } else if (!selectedDeviceId.value || !workspaceStore.devices.some((d) => d.deviceId === selectedDeviceId.value)) {
-    selectedDeviceId.value = workspaceStore.devices[0]?.deviceId || '';
+  } else if (!selectedDeviceId.value || !workspaceStore.devices.some((d) => deviceIdOf(d) === selectedDeviceId.value)) {
+    selectedDeviceId.value = deviceIdOf(workspaceStore.devices[0]);
   }
-  if (selectedDevice.value?.deviceId) {
-    await loadDeviceFaults(selectedDevice.value.deviceId);
+  if (selectedDeviceKey.value) {
+    await loadDeviceFaults(selectedDeviceKey.value);
   }
 }
 
@@ -124,7 +220,7 @@ watch(sceneId, () => {
 });
 
 watch(
-  () => selectedDevice.value?.deviceId,
+  () => selectedDeviceKey.value,
   (id) => {
     nvrSplit.value = 1;
     nvrPage.value = 1;
@@ -163,77 +259,191 @@ function toggleZoom(channelId: string) {
 }
 
 async function triggerAlarm() {
-  if (!selectedDevice.value?.deviceId || !selectedChannel.value) return;
+  if (!selectedDeviceKey.value || !selectedChannel.value) return;
   const targetChannelId = selectedChannel.value.channelId;
-  await ds2Client.executeAndWait('alarm', {
-    pathParams: {
-      sceneId: sceneId.value,
-      deviceId: selectedDevice.value.deviceId,
+  try {
+    const op = await ds2Client.executeAndWait('alarm', {
+      pathParams: {
+        sceneId: sceneId.value,
+        deviceId: selectedDeviceKey.value,
+        channelId: targetChannelId,
+      },
+      body: { action: 'TRIGGER', type: 'MOTION' },
+    });
+    requireTemplateSucceeded(op, '触发报警');
+    recentRecords.value.unshift({
+      at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
       channelId: targetChannelId,
-    },
-    body: { action: 'TRIGGER', type: 'MOTION', clearAfterSeconds: 30 },
-  });
-  recentRecords.value.unshift({
-    at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-    channelId: targetChannelId,
-    summary: `通道 ${selectedChannel.value.name || targetChannelId} 已触发测试报警（按绑定独立投递）`,
-  });
-  message.success(`已向通道 ${selectedChannel.value.name || targetChannelId} 触发测试报警`);
+      summary: `通道 ${selectedChannel.value.name || targetChannelId} 已触发测试报警（按绑定独立投递）`,
+    });
+    message.success(`已向通道 ${selectedChannel.value.name || targetChannelId} 触发测试报警`);
+  } catch (e) {
+    message.error(describeTemplateError(e, '触发测试报警失败'));
+  }
 }
 
 async function injectDisconnectFault() {
-  if (!selectedDevice.value?.deviceId) return;
-  await ds2Client.executeAndWait('injectFault', {
-    pathParams: { sceneId: sceneId.value, deviceId: selectedDevice.value.deviceId },
-    body: { scope: 'DEVICE', type: 'NETWORK_LOSS', durationSeconds: 120 },
-  });
-  recentRecords.value.unshift({
-    at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-    channelId: selectedChannelId.value || '-',
-    summary: '已施加设备断网故障（120s，可随时手动恢复）',
-  });
-  message.warning('已模拟设备断网');
-  await loadDeviceFaults(selectedDevice.value.deviceId);
+  if (!selectedDeviceKey.value) return;
+  const body = {
+    target: { scope: 'DEVICE' },
+    rule: { type: 'NETWORK_LOSS', schedule: { trigger: 'MANUAL' }, durationSeconds: 120 },
+  };
+  try {
+    const plan = await ds2Client.preview('injectFault', {
+      pathParams: { sceneId: sceneId.value, deviceId: selectedDeviceKey.value },
+      body,
+    });
+    if (!plan.executable) {
+      message.error((plan.issues || []).map((i) => i.message || i.code).filter(Boolean).join('；') || '故障注入预检未通过');
+      return;
+    }
+    const op = await ds2Client.executeAndWait('injectFault', {
+      pathParams: { sceneId: sceneId.value, deviceId: selectedDeviceKey.value },
+      mode: 'EXECUTE',
+      planId: plan.planId,
+      body,
+    });
+    requireTemplateSucceeded(op, '模拟设备断网');
+    recentRecords.value.unshift({
+      at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+      channelId: selectedChannelId.value || '-',
+      summary: '已施加设备断网故障（120s，可随时手动恢复）',
+    });
+    message.warning('已模拟设备断网');
+    await refreshScene();
+  } catch (e) {
+    message.error(describeTemplateError(e, '模拟断网失败'));
+  }
 }
 
 async function recoverFault(faultId: string) {
-  if (!selectedDevice.value?.deviceId) return;
-  await ds2Client.executeAndWait('recoverFault', {
-    pathParams: { sceneId: sceneId.value, deviceId: selectedDevice.value.deviceId, faultId },
-  });
-  message.success('故障已恢复');
-  await loadDeviceFaults(selectedDevice.value.deviceId);
+  if (!selectedDeviceKey.value) return;
+  try {
+    const op = await ds2Client.executeAndWait('recoverFault', {
+      pathParams: { sceneId: sceneId.value, deviceId: selectedDeviceKey.value, faultId },
+      body: { action: 'RECOVER' },
+    });
+    requireTemplateSucceeded(op, '恢复故障');
+    message.success('故障已恢复');
+    await refreshScene();
+  } catch (e) {
+    message.error(describeTemplateError(e, '恢复故障失败'));
+  }
 }
 
 async function copyCurrentDevice() {
-  if (!selectedDevice.value?.deviceId) return;
-  await ds2Client.executeAndWait('copyDevice', {
-    pathParams: { sceneId: sceneId.value, deviceId: selectedDevice.value.deviceId },
-    body: { name: `${selectedDevice.value.saved.name} 副本` },
-  });
-  message.success('单台设备已复制（已分配新的唯一身份与端口）');
-  await refreshScene();
+  if (!selectedDevice.value || !selectedDeviceKey.value) return;
+  const target = selectedDevice.value;
+  const targetId = selectedDeviceKey.value;
+  const body = { name: `${target.saved.name} 副本` };
+  try {
+    const plan = await ds2Client.preview('copyDevice', {
+      pathParams: { sceneId: sceneId.value, deviceId: targetId },
+      revision: target.revision,
+      body,
+    });
+    if (!plan.executable) {
+      message.error((plan.issues || []).map((i) => i.message || i.code).filter(Boolean).join('；') || '复制设备预检未通过');
+      return;
+    }
+    const op = await ds2Client.executeAndWait('copyDevice', {
+      pathParams: { sceneId: sceneId.value, deviceId: targetId },
+      revision: target.revision,
+      mode: 'EXECUTE',
+      planId: plan.planId,
+      body,
+    });
+    requireTemplateSucceeded(op, '复制设备');
+    message.success('单台设备已复制（已分配新的唯一身份与端口）');
+    await refreshScene();
+  } catch (e) {
+    message.error(describeTemplateError(e, '复制设备失败'));
+  }
+}
+
+async function controlTrack(action: 'START' | 'PAUSE' | 'STOP') {
+  if (!selectedDeviceKey.value || !hasSavedTrack.value) return;
+  trackBusy.value = true;
+  try {
+    const op = await ds2Client.executeAndWait('track', {
+      pathParams: { sceneId: sceneId.value, deviceId: selectedDeviceKey.value },
+      body: { action },
+    });
+    requireTemplateSucceeded(op, '控制移动轨迹');
+    const labels: Record<'START' | 'PAUSE' | 'STOP', string> = {
+      START: '推进移动轨迹（步进至下一轨迹点）',
+      PAUSE: '暂停移动轨迹（保留当前游标）',
+      STOP: '停止移动轨迹（复位至起点 #0）',
+    };
+    recentRecords.value.unshift({
+      at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+      channelId: '-',
+      summary: labels[action],
+    });
+    message.success(labels[action]);
+    await refreshScene();
+  } catch (e) {
+    message.error(describeTemplateError(e, '控制移动轨迹失败'));
+  } finally {
+    trackBusy.value = false;
+  }
+}
+
+async function restartCurrentDevice() {
+  if (!selectedDeviceKey.value) return;
+  try {
+    const op = await ds2Client.executeAndWait('power', {
+      pathParams: { sceneId: sceneId.value, deviceId: selectedDeviceKey.value },
+      body: { action: 'RESTART' },
+    });
+    requireTemplateSucceeded(op, '重启设备');
+    message.success('设备已重启（保留固有身份）');
+    await refreshScene();
+  } catch (e) {
+    message.error(describeTemplateError(e, '重启设备失败'));
+  }
+}
+
+function requestApplyTemplate(tpl: DS2Template) {
+  if (!sceneId.value || !selectedDevice.value || !selectedDeviceKey.value) {
+    message.warning('请先在左侧设备树选择目标设备，或在「创建设备」中使用该模板');
+    return;
+  }
+  deviceTplOpen.value = false;
+  applyTplTarget.value = tpl;
+  applyTplOpen.value = true;
 }
 
 async function requestDeleteDevice() {
-  if (!selectedDevice.value?.deviceId) return;
+  if (!selectedDevice.value || !selectedDeviceKey.value) return;
   const target = selectedDevice.value;
-  const plan = await ds2Client.preview('deleteDevice', {
-    pathParams: { sceneId: sceneId.value, deviceId: target.deviceId! },
-    revision: target.revision,
-  });
-  planObj.value = plan;
-  planExec.value = async () => {
-    await ds2Client.executeAndWait('deleteDevice', {
-      pathParams: { sceneId: sceneId.value, deviceId: target.deviceId! },
+  const targetId = selectedDeviceKey.value;
+  try {
+    const plan = await ds2Client.preview('deleteDevice', {
+      pathParams: { sceneId: sceneId.value, deviceId: targetId },
       revision: target.revision,
-      planId: plan.planId,
-      confirm: 'DELETE',
+      body: { confirm: 'DELETE' },
     });
-    message.success('设备已删除');
-    await refreshScene();
-  };
-  planOpen.value = true;
+    planTitle.value = '删除模拟设备';
+    planConfirmWord.value = 'DELETE';
+    planObj.value = plan;
+    planExec.value = async () => {
+      const op = await ds2Client.executeAndWait('deleteDevice', {
+        pathParams: { sceneId: sceneId.value, deviceId: targetId },
+        revision: target.revision,
+        mode: 'EXECUTE',
+        planId: plan.planId,
+        confirm: 'YES',
+        body: { confirm: 'DELETE' },
+      });
+      requireTemplateSucceeded(op, '删除设备');
+      message.success('设备已删除');
+      await refreshScene();
+    };
+    planOpen.value = true;
+  } catch (e) {
+    message.error(describeTemplateError(e, '删除设备预检失败'));
+  }
 }
 
 async function executeConfirmedPlan() {
@@ -242,6 +452,8 @@ async function executeConfirmedPlan() {
   try {
     await planExec.value();
     planOpen.value = false;
+  } catch (e) {
+    message.error(describeTemplateError(e, '执行操作失败'));
   } finally {
     planLoading.value = false;
   }
@@ -266,6 +478,19 @@ async function executeConfirmedPlan() {
       </div>
     </div>
 
+    <a-alert
+      v-if="sceneBlocker"
+      :type="sceneBlocker.reason === 'LOADING' ? 'info' : 'warning'"
+      show-icon
+      data-testid="devices-scene-blocker"
+      :message="sceneBlocker.title"
+      :description="sceneBlocker.detail"
+    >
+      <template v-if="sceneBlocker.canManageScenes" #action>
+        <a-button size="small" type="primary" @click="router.push('/scenes')">前往场景管理</a-button>
+      </template>
+    </a-alert>
+
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
       <!-- Left: Device & NVR Channel Tree -->
       <aside class="lg:col-span-3 ds-card p-3 space-y-2 max-h-[76vh] overflow-y-auto ds-scroll-thin">
@@ -273,28 +498,29 @@ async function executeConfirmedPlan() {
           当前场景设备树（{{ workspaceStore.devices.length }}）
         </div>
         <div v-if="workspaceStore.devices.length === 0" class="py-8 text-center ds-caption">
-          暂无设备，请点击右上角「创建设备」
+          {{ sceneBlocker ? '无可用场景，设备树为空' : '暂无设备，请点击右上角「创建设备」' }}
         </div>
-        <div v-for="d in workspaceStore.devices" :key="d.deviceId" class="space-y-1">
+        <div v-for="d in workspaceStore.devices" :key="deviceIdOf(d)" class="space-y-1">
           <button
             type="button"
             class="ds-pressable w-full px-2.5 py-2 rounded-lg text-left border-0 cursor-pointer flex items-center justify-between gap-2"
             :class="
-              selectedDevice?.deviceId === d.deviceId
+              selectedDeviceKey === deviceIdOf(d)
                 ? 'bg-[var(--ds-primary-soft)] text-[var(--ds-primary)] font-medium'
                 : 'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'
             "
-            @click="selectedDeviceId = d.deviceId || ''"
+            :data-testid="`device-tree-item-${deviceIdOf(d)}`"
+            @click="selectedDeviceId = deviceIdOf(d)"
           >
             <span class="truncate text-sm">{{ d.saved.name }}</span>
-            <a-tag :color="d.status.power === 'RUNNING' ? 'green' : 'default'" class="m-0 text-[11px]">
+            <a-tag :color="devicePowerTag(d).color" class="m-0 text-[11px]">
               {{ d.saved.kind }}
             </a-tag>
           </button>
 
           <!-- NVR or multi-channel sub-list -->
           <div
-            v-if="selectedDevice?.deviceId === d.deviceId && (d.status.channels?.length || 0) > 1"
+            v-if="selectedDeviceKey === deviceIdOf(d) && (d.status.channels?.length || 0) > 1"
             class="pl-3 space-y-0.5 max-h-60 overflow-y-auto ds-scroll-thin"
           >
             <button
@@ -308,7 +534,7 @@ async function executeConfirmedPlan() {
                   : 'bg-transparent text-[var(--ds-text-secondary)] hover:bg-black/5'
               "
               :data-testid="`tree-channel-${ch.channelId}`"
-              @click="selectChannelFromTree(d.deviceId!, ch.channelId)"
+              @click="selectChannelFromTree(deviceIdOf(d), ch.channelId)"
             >
               <span class="truncate">{{ ch.name || ch.channelId }}</span>
               <span class="text-[10px] opacity-80">{{ ch.online ? '在线' : '离线' }}</span>
@@ -324,8 +550,8 @@ async function executeConfirmedPlan() {
           <div>
             <div class="flex items-center gap-2 flex-wrap">
               <span class="font-semibold text-base">{{ selectedDevice.saved.name }}</span>
-              <a-tag :color="selectedDevice.status.power === 'RUNNING' ? 'green' : 'default'">
-                {{ selectedDevice.status.power === 'RUNNING' ? '运行中' : '已关机' }}
+              <a-tag :color="devicePowerTag(selectedDevice).color" data-testid="device-power-tag">
+                {{ devicePowerTag(selectedDevice).label }}
               </a-tag>
               <a-tag v-if="selectedDevice.applyState === 'PENDING'" color="orange">有待生效配置</a-tag>
             </div>
@@ -342,7 +568,7 @@ async function executeConfirmedPlan() {
               @click="
                 router.push({
                   path: '/lab',
-                  query: { deviceId: selectedDevice.deviceId, channelId: selectedChannel?.channelId },
+                  query: { deviceId: selectedDeviceKey, channelId: selectedChannel?.channelId },
                 })
               "
             >
@@ -438,7 +664,7 @@ async function executeConfirmedPlan() {
                 <div class="flex items-center justify-between px-1.5 pb-1 text-xs">
                   <span class="truncate font-medium">
                     {{ ch.name || ch.channelId }}
-                    <span class="ds-caption">({{ ch.source === 'IPC' ? '关联 IPC' : '内置虚拟' }})</span>
+                    <span class="ds-caption">({{ isIpcChannelSource(ch.source) ? '关联 IPC' : '内置虚拟' }})</span>
                   </span>
                   <a-button
                     v-if="isNvr"
@@ -454,14 +680,14 @@ async function executeConfirmedPlan() {
                 </div>
                 <PreviewPlayer
                   :scene-id="sceneId"
-                  :device-id="selectedDevice.deviceId"
+                  :device-id="selectedDeviceKey"
                   :device-name="selectedDevice.saved.name"
                   :channel-id="ch.channelId"
                   :channel-name="ch.name"
                   mode="LOCAL"
-                  :online="ch.online && selectedDevice.status.power === 'RUNNING'"
+                  :online="ch.online && isDeviceOn(selectedDevice)"
                   :offline-reason="ch.issue?.message"
-                  :auto-play="!isNvr && selectedDevice.status.power === 'RUNNING'"
+                  :auto-play="!isNvr && isDeviceOn(selectedDevice)"
                   :compact="nvrSplit >= 4 && !zoomedChannelId"
                 />
               </div>
@@ -483,23 +709,11 @@ async function executeConfirmedPlan() {
                   <Bell class="w-3.5 h-3.5 inline mr-1" />
                   触发通道报警
                 </a-button>
-                <a-button size="small" danger ghost @click="injectDisconnectFault">
+                <a-button size="small" danger ghost data-testid="inject-disconnect-btn" @click="injectDisconnectFault">
                   <WifiOff class="w-3.5 h-3.5 inline mr-1" />
                   模拟断网
                 </a-button>
-                <a-button
-                  size="small"
-                  @click="
-                    async () => {
-                      await ds2Client.executeAndWait('power', {
-                        pathParams: { sceneId, deviceId: selectedDevice!.deviceId! },
-                        body: { action: 'RESTART' },
-                      });
-                      message.success('设备已重启（保留固有身份）');
-                      await refreshScene();
-                    }
-                  "
-                >
+                <a-button size="small" data-testid="restart-device-btn" @click="restartCurrentDevice">
                   <Power class="w-3.5 h-3.5 inline mr-1" />
                   重启设备
                 </a-button>
@@ -508,38 +722,93 @@ async function executeConfirmedPlan() {
 
             <!-- PTZ only rendered for PTZ-capable devices/channels (AC-31) -->
             <PtzControlPanel
-              v-if="hasPtzCapability && selectedDevice.deviceId"
+              v-if="hasPtzCapability && selectedDeviceKey"
               :scene-id="sceneId"
-              :device-id="selectedDevice.deviceId"
+              :device-id="selectedDeviceKey"
               :channel-id="selectedChannel?.channelId || selectedChannelId"
-              :ptz-state="selectedChannel?.ptz"
+              :ptz-state="normalizedPtzState"
               :disabled="!selectedChannel"
               @updated="refreshScene"
             />
 
-            <!-- Mobile Position Card only for MOBILE devices (AC-31) -->
-            <div v-if="selectedDevice.saved.kind === 'MOBILE'" class="ds-card p-3.5 space-y-2">
-              <div class="ds-section-title">移动设备位置与轨迹（WGS84）</div>
+            <!-- Mobile Position Card for POSITION-capable / track-bearing devices (AC-31, PRD L194) -->
+            <div v-if="hasPositionCapability" class="ds-card p-3.5 space-y-2" data-testid="mobile-position-card">
+              <div class="flex items-center justify-between gap-2">
+                <div class="ds-section-title">移动设备位置与轨迹（WGS84）</div>
+                <a-tag
+                  :color="trajectoryState === 'MOVING' ? 'green' : trajectoryState === 'PAUSED' ? 'orange' : 'default'"
+                  class="m-0 ds-mono text-[11px]"
+                  data-testid="mobile-trajectory-state"
+                >
+                  {{ trajectoryMode }} · {{ trajectoryState }}
+                </a-tag>
+              </div>
               <div class="grid grid-cols-3 gap-2 text-xs ds-mono bg-[var(--ds-canvas)] p-2 rounded-lg">
                 <div>经度: {{ selectedDevice.status.position?.longitude ?? 120.1551 }}</div>
                 <div>纬度: {{ selectedDevice.status.position?.latitude ?? 30.2741 }}</div>
-                <div>点位: #{{ selectedDevice.status.position?.pointIndex ?? 0 }}</div>
+                <div>点位: #{{ trajectoryInfo.pointIndex ?? selectedDevice.status.position?.pointIndex ?? 0 }}</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <a-button
+                  size="small"
+                  type="primary"
+                  :disabled="!hasSavedTrack || trackBusy"
+                  :loading="trackBusy"
+                  data-testid="track-start-btn"
+                  @click="controlTrack('START')"
+                >
+                  <Play class="w-3.5 h-3.5 inline mr-1" />
+                  启动 / 步进
+                </a-button>
+                <a-button
+                  size="small"
+                  :disabled="!hasSavedTrack || trackBusy"
+                  data-testid="track-pause-btn"
+                  @click="controlTrack('PAUSE')"
+                >
+                  <Pause class="w-3.5 h-3.5 inline mr-1" />
+                  暂停
+                </a-button>
+                <a-button
+                  size="small"
+                  :disabled="!hasSavedTrack || trackBusy"
+                  data-testid="track-stop-btn"
+                  @click="controlTrack('STOP')"
+                >
+                  <Square class="w-3.5 h-3.5 inline mr-1" />
+                  停止
+                </a-button>
+              </div>
+              <div class="ds-caption">
+                {{
+                  hasSavedTrack
+                    ? '每点击一次「启动 / 步进」推进至下一轨迹点；暂停保留游标，停止复位至起点 #0。'
+                    : '尚未配置移动轨迹；请在「设备配置 → 轨迹与故障规则」保存或应用轨迹模板。'
+                }}
               </div>
             </div>
 
             <!-- Active Faults Recovery -->
-            <div v-if="activeFaults.length" class="ds-card p-3.5 space-y-2 border-amber-500/40">
+            <div v-if="visibleActiveFaults.length" class="ds-card p-3.5 space-y-2 border-amber-500/40" data-testid="active-faults-card">
               <div class="flex items-center gap-1.5 text-xs font-semibold text-amber-600">
                 <ShieldAlert class="w-4 h-4" />
                 生效中的受控故障（关闭实验室后仍可在此恢复）
               </div>
               <div
-                v-for="f in activeFaults"
+                v-for="f in visibleActiveFaults"
                 :key="String(f.faultId)"
                 class="flex items-center justify-between text-xs p-2 rounded bg-[var(--ds-canvas)]"
+                :data-testid="`active-fault-${String(f.faultId)}`"
               >
-                <span>{{ f.type }} · {{ f.scope }}</span>
-                <a-button size="small" type="link" @click="recoverFault(String(f.faultId))">恢复</a-button>
+                <span>{{ readFaultType(f) }} · {{ readFaultScope(f) }}</span>
+                <a-button
+                  size="small"
+                  type="link"
+                  :data-testid="`recover-fault-${String(f.faultId)}`"
+                  @click="recoverFault(String(f.faultId))"
+                >
+                  恢复
+                </a-button>
               </div>
             </div>
 
@@ -565,12 +834,25 @@ async function executeConfirmedPlan() {
       :peers="peers"
       @saved="refreshScene"
     />
-    <TemplateManagerDrawer v-model:open="deviceTplOpen" kind="DEVICE" @select="() => (deviceTplOpen = false)" />
+    <TemplateManagerDrawer
+      v-model:open="deviceTplOpen"
+      kind="DEVICE"
+      :apply-target-label="selectedDevice?.saved.name || ''"
+      @select="requestApplyTemplate"
+    />
+    <ApplyTemplateModal
+      v-model:open="applyTplOpen"
+      :scene-id="sceneId"
+      :device="selectedDevice"
+      :template="applyTplTarget"
+      @applied="refreshScene"
+      @refresh="refreshScene"
+    />
     <PlanConfirmModal
       v-model:open="planOpen"
-      title="删除模拟设备"
+      :title="planTitle"
       :plan="planObj"
-      confirm-word="DELETE"
+      :confirm-word="planConfirmWord"
       :loading="planLoading"
       @confirm="executeConfirmedPlan"
     />

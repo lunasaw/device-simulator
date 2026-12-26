@@ -88,6 +88,17 @@ public final class RecipeService {
         return r.deepCopy();
     }
 
+    /** Persists a recipe directly inside another control-plane operation (e.g. scene template provisioning). */
+    public synchronized String saveRecipeDirectly(String sceneId, String name, ObjectNode recipe) {
+        scenes.requireExists(sceneId);
+        validateRecipeSpec(recipe);
+        String rid = "RCP" + seq.incrementAndGet();
+        ObjectNode doc = buildRecipeDoc(rid, sceneId, 1L, name, recipe);
+        byScene.computeIfAbsent(sceneId, k -> new LinkedHashMap<>()).put(rid, doc);
+        persist(sceneId, rid, doc);
+        return rid;
+    }
+
     public ObjectNode saveRecipe(OperationEngine ops, String requestId, String fingerprint,
                                  String sceneId, ObjectNode body) {
         ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", sceneId);

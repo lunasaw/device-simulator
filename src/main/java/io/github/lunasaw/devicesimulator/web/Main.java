@@ -29,7 +29,9 @@ public final class Main {
              ProtocolEngine onvif=media==null||sub==null?null:onvifFactory.create(URI.create(media), URI.create(sub));
              var c=new Coordinator(Integer.parseInt(env("DS_DEVICE_CAP","50000")),gb,onvif,state.resolve("active-run.fence"));
              var n=new NativeRuns(state,state.resolve("active-run.fence"),NativeRuns.Config.fromEnvironment(System.getenv()));
-             var http=new ConsoleServer(Integer.parseInt(env("DS_HTTP_PORT","18090")),c,n)) {
+             var v2="1".equals(System.getenv("DS_V2_ENABLED"))?openV2(state.resolve("v2")):null;
+             var http=new ConsoleServer(Integer.parseInt(env("DS_HTTP_PORT","18090")),c,n,
+                     v2==null?null:v2.app().httpHandler(),v2==null?null:v2.pageToken())) {
             var end=new CountDownLatch(1);
             var stopped=new CountDownLatch(1);
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -46,6 +48,21 @@ public final class Main {
             }
         }
     }
+    /** DS2 control plane hosted by the unified console (opt-in via DS_V2_ENABLED=1), loopback adapters only. */
+    record V2Mount(io.github.lunasaw.devicesimulator.v2.V2Application app, String pageToken) implements AutoCloseable {
+        @Override public void close() { app.close(); }
+    }
+
+    static V2Mount openV2(Path dir) throws java.io.IOException {
+        Files.createDirectories(dir);
+        var config=new java.util.Properties();
+        config.setProperty("v2.adapters","loopback");
+        String pageToken=java.util.UUID.randomUUID().toString();
+        var app=io.github.lunasaw.devicesimulator.v2.V2Application.withLoopbackAdapters(dir,
+                java.util.UUID.randomUUID().toString(),java.util.UUID.randomUUID().toString(),pageToken,true,config);
+        return new V2Mount(app,pageToken);
+    }
+
     private static String env(String key,String fallback) {
         var value=System.getenv(key);
         return value==null?fallback:value;
