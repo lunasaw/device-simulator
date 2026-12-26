@@ -1718,7 +1718,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         final long generation;
         final DatagramSocket socket;
 
-        private record PendingLower(InetSocketAddress source, String fromUser, String toUser,
+        private record PendingLower(InetSocketAddress source, String connectionId, String fromUser, String toUser,
                                     String fromTag, CompletableFuture<Response> reply) {}
         private record InviteTxScope(String bindingId, long generation, String callId, long cseq, String method, String branch) {}
         private record CachedInviteTx(Response response, String dialogKey, String fingerprint) {}
@@ -2485,18 +2485,23 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         private Response sendAndAwaitStrict(LowerBinding lb, Request req, AtomicReference<String> sentAt) throws Exception {
             LoopbackSipSupport.TxKey key = LoopbackSipSupport.TxKey.of(req);
             InetSocketAddress dest = new InetSocketAddress(InetAddress.getByName(lb.host), lb.port);
+            SipTcpTransport.TcpConnection activeConn = null;
+            String connId = null;
+            if (lb.tcp()) {
+                activeConn = lb.tcpClient == null ? null : lb.tcpClient.currentConnection();
+                if (activeConn == null || !activeConn.connectionId().equals(lb.activeConnectionId)) {
+                    throw new IOException("GB_LOWER TCP connection is not active");
+                }
+                connId = activeConn.connectionId();
+            }
             CompletableFuture<Response> fut = new CompletableFuture<>();
-            var pending = new PendingLower(dest, LoopbackSipSupport.fromUser(req), LoopbackSipSupport.toUser(req),
+            var pending = new PendingLower(dest, connId, LoopbackSipSupport.fromUser(req), LoopbackSipSupport.toUser(req),
                     fromTag(req), fut);
             if (pendingTx.putIfAbsent(key, pending) != null) return null;
             try {
                 byte[] bytes = LoopbackSipSupport.encodeSip(req);
                 if (lb.tcp()) {
-                    SipTcpTransport.TcpConnection conn = lb.tcpClient == null ? null : lb.tcpClient.currentConnection();
-                    if (conn == null || !conn.connectionId().equals(lb.activeConnectionId)) {
-                        throw new IOException("GB_LOWER TCP connection is not active");
-                    }
-                    conn.send(bytes);
+                    activeConn.send(bytes);
                 } else {
                     if (socket == null || socket.isClosed()) throw new IOException("GB_LOWER UDP socket closed");
                     socket.send(new DatagramPacket(bytes, bytes.length, dest));
@@ -2535,6 +2540,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         var pending = pendingTx.get(key);
                         ViaHeader via = (ViaHeader) resp.getHeader(ViaHeader.NAME);
                         if (pending != null && via != null && "TCP".equalsIgnoreCase(via.getTransport())
+                                && Objects.equals(pending.connectionId(), conn.connectionId())
                                 && src.equals(pending.source())
                                 && Objects.equals(pending.fromUser(), LoopbackSipSupport.fromUser(resp))
                                 && Objects.equals(pending.toUser(), LoopbackSipSupport.toUser(resp))
@@ -2556,9 +2562,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             lb.activeConnectionId = null;
             lb.activeTcpLocalAddress = null;
             registry.unregisterGbLowerTcpSource(peerId, lb.upperPeerId, this.generation, conn.localAddress());
-            InetSocketAddress remote = conn.remoteAddress();
+            stopDialogsForBinding(lb.bindingId, "TCP_DISCONNECTED");
+            removeSubscriptionsForBinding(lb.bindingId);
+            String closedConnId = conn.connectionId();
             pendingTx.forEach((k, p) -> {
-                if (remote != null && remote.equals(p.source()) && pendingTx.remove(k, p)) {
+                if (Objects.equals(closedConnId, p.connectionId()) && pendingTx.remove(k, p)) {
                     p.reply().complete(null);
                 }
             });
@@ -2580,7 +2588,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                 var key = LoopbackSipSupport.TxKey.of(resp);
                                 var pending = pendingTx.get(key);
                                 ViaHeader via = (ViaHeader) resp.getHeader(ViaHeader.NAME);
-                                if (pending != null && via != null && "UDP".equalsIgnoreCase(via.getTransport())
+                                if (pending != null && pending.connectionId() == null
+                                        && via != null && "UDP".equalsIgnoreCase(via.getTransport())
                                         && src.equals(pending.source())
                                         && Objects.equals(pending.fromUser(), LoopbackSipSupport.fromUser(resp))
                                         && Objects.equals(pending.toUser(), LoopbackSipSupport.toUser(resp))
@@ -3471,6 +3480,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 }
             }
             for (LowerBinding lb : List.copyOf(bindings.values())) lb.closeTransport();
+            pendingTx.values().forEach(p -> p.reply().complete(null));
+            pendingTx.clear();
             subscriptions.clear();
             bindings.clear();
             registry.unregisterAllGbLowerTcpSources(peerId, this.generation);

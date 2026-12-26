@@ -654,7 +654,9 @@ public final class LoopbackProtocolRegistry {
     public void clearAll() {
         gbDevices.clear();
         gbDeviceTcpSources.clear();
+        gbDeviceTcpKnownSources.clear();
         gbLowerTcpSources.clear();
+        gbLowerTcpKnownSources.clear();
         onvifDevices.clear();
         peers.clear();
         upperControllers.clear();

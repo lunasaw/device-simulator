@@ -815,6 +815,36 @@ class SipTcpTransportAndSignalingTest {
                     SCENE, sessionId));
             assertThat(stopOp.path("state").asText()).isEqualTo("SUCCEEDED");
 
+            // Start a second active media session and abruptly drop the TCP connection mid-stream:
+            // LocalGbLowerRuntime.onTcpDisconnect must immediately close the active lower RTP sender socket
+            // and subscriptions without leaving a phantom DYNAMIC_EXTERNAL row; explicit reconnect restores signaling.
+            int socketsBeforeMidDrop = reg.openSocketCount();
+            ObjectNode playOp2 = awaitOp(app, app.labs().play(app.operations(), "lower-tcp-play2", "fp-ltpl2",
+                    SCENE, labId, playBody));
+            String sessionId2 = playOp2.path("sessionId").asText();
+            assertThat(app.labs().getSession(SCENE, sessionId2).path("state").asText()).isEqualTo("ACTIVE");
+            // 2 new UDP RTP sockets opened (upper receiver + lower sender)
+            assertThat(reg.openSocketCount()).isGreaterThanOrEqualTo(socketsBeforeMidDrop + 2);
+
+            peerGw.disconnectUpperTcpClients(tcpUpperId);
+            awaitCondition(() -> peerGw.upperRegisteredCount(tcpUpperId) == 0, 3000);
+            // Lower RTP sender socket + both sides of TCP socket must close immediately (only upper receiver socket remains until stop)
+            awaitCondition(() -> reg.openSocketCount() <= socketsBeforeMidDrop, 3000);
+            List<ObjectNode> regsAfterDrop = app.peers().registrations(SCENE, tcpUpperId);
+            assertThat(regsAfterDrop).hasSize(1);
+            assertThat(regsAfterDrop.get(0).path("origin").asText()).isEqualTo("LOCAL_LOWER");
+            assertThat(regsAfterDrop.get(0).at("/state/state").asText()).isEqualTo("EXPIRED");
+
+            // Clean up upper receiver session, then explicitly reconnect GB_LOWER over TCP and verify signaling recovers
+            awaitOp(app, app.labs().stopSession(app.operations(), "lower-tcp-stop2", "fp-lts2", SCENE, sessionId2));
+            ObjectNode reconnOp = awaitOp(app, app.peers().lowerRegistration(app.operations(), "lower-tcp-reconn", "fp-ltr2",
+                    SCENE, lowerId, lowerBindId, obj().put("action", "REGISTER")));
+            assertThat(reconnOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            assertThat(peerGw.upperRegisteredCount(tcpUpperId)).isEqualTo(1);
+            ObjectNode catAfterReconn = awaitOp(app, app.labs().query(app.operations(), "lower-tcp-cat2", "fp-ltc2",
+                    SCENE, labId, obj().put("type", "CATALOG")));
+            assertThat(catAfterReconn.path("state").asText()).isEqualTo("SUCCEEDED");
+
             // Source device alarm forwards over SIP TCP to TCP upper with shared code
             var physField = V2Application.class.getDeclaredField("physical");
             physField.setAccessible(true);
