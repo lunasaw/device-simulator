@@ -122,7 +122,10 @@ final class NativeRuns implements AutoCloseable {
 
     record Config(Path runner,Path jdk,String sdk,Path token,boolean releaseOnly) {
         static Config fromEnvironment(Map<String,String> env) {
-            if (!"1".equals(env.get("DS_NATIVE_ENABLED")) || !System.getProperty("os.name").equals("Linux")) return null;
+            // Linux is the measured platform. DS_NATIVE_ALLOW_NON_LINUX=1 opts in to local debugging runs elsewhere
+            // (e.g. macOS); their resource samples come from ps/lsof and are not comparable with Linux /proc reports.
+            boolean linux=System.getProperty("os.name").equals("Linux");
+            if (!"1".equals(env.get("DS_NATIVE_ENABLED")) || (!linux && !"1".equals(env.get("DS_NATIVE_ALLOW_NON_LINUX")))) return null;
             try {
                 Path runner=Path.of(env.get("DS_NATIVE_RUNNER")),jdk=Path.of(env.get("DS_NATIVE_JAVA_HOME")),
                     token=Path.of(env.get("DS_NATIVE_FIXTURE_PASSWORD_FILE"));

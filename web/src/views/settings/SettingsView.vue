@@ -1,37 +1,68 @@
 <script setup lang="ts">
 import { Archive, Check, RotateCcw, Save, Trash2 } from 'lucide-vue-next';
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
 import { DS2ApiError } from '@/api/client';
-import type { DS2Backup, DS2ListResponse, DS2Plan, DS2SettingsState } from '@/api/types';
+import type { DS2Backup, DS2Change, DS2ListResponse, DS2Plan, DS2SettingsState } from '@/api/types';
 import PlanConfirmModal from '@/components/PlanConfirmModal.vue';
 import RevisionConflictModal from '@/components/RevisionConflictModal.vue';
+import { useInstanceStore } from '@/stores/instance';
+import {
+  BACKUP_NAME_MAX,
+  applyPendingSettings,
+  createBackup,
+  deleteBody,
+  describeError,
+  executeDelete,
+  executeRestore,
+  formFromConfig,
+  restoreBody,
+  saveSettings,
+  validateBackupName,
+  type SettingsForm,
+} from './settingsContract';
+
+const instanceStore = useInstanceStore();
 
 const loading = ref(false);
 const saving = ref(false);
+const creatingBackup = ref(false);
 const state = ref<DS2SettingsState | null>(null);
+const settingsError = ref<string | null>(null);
 const backups = ref<DS2Backup[]>([]);
+const backupsError = ref<string | null>(null);
 const backupName = ref('');
+const backupNameError = ref<string | null>(null);
 const applyMode = ref<'NOW' | 'LATER'>('NOW');
 
-const form = reactive({
-  bindIp: '127.0.0.1',
-  sipPortRange: '5060-5200',
-  onvifPortRange: '8000-8200',
-  mediaPortRange: '30000-31000',
-  gbDefaultVersion: '2016',
-  mediaMode: 'ON_DEMAND',
-  maxScenes: 16,
-  maxDevices: 128,
-  maxEphemeralDevices: 512,
-  reportRetentionDays: 30,
-  logLevel: 'INFO',
+// Empty until the server's saved config is loaded; never show placeholder values as if they were the real config.
+const form = reactive<SettingsForm>({
+  networkMode: '',
+  bindIp: '',
+  portFirst: 0,
+  portLast: 0,
+  gbVersion: '',
+  mediaMode: '',
+  maxDevices: 0,
+  maxSessions: 0,
+  maxConcurrent: 0,
+  reportDays: 0,
+  logLevel: '',
+  logDays: 0,
 });
+const formLoaded = ref(false);
+
+/** Console entry without /sim/v2 mounted: settings and backups cannot be read or written at all. */
+const controlPlaneMissing = computed(() => instanceStore.entryMode === 'console' && !instanceStore.offlineMock);
+const writable = computed(() => !controlPlaneMissing.value && !loading.value);
 
 const conflictOpen = ref(false);
 const conflictRev = ref<number | undefined>();
+const conflictChanges = ref<DS2Change[]>([]);
 const conflictDiff = ref<Array<{ field: string; before?: unknown; after?: unknown }>>([]);
+const conflictNotice = ref('');
+const preserveDraftOnce = ref(false);
 
 const planOpen = ref(false);
 const planTitle = ref('');
@@ -40,27 +71,75 @@ const planConfirmWord = ref<'DELETE' | 'RESTORE' | ''>('');
 const planExec = ref<(() => Promise<void>) | null>(null);
 const planLoading = ref(false);
 
+function showConflict(e: DS2ApiError) {
+  conflictRev.value = e.currentRevision;
+  conflictChanges.value = e.changes || [];
+  conflictDiff.value = e.diff || [];
+  conflictOpen.value = true;
+}
+
+async function loadSettings() {
+  const preserveDraft = preserveDraftOnce.value;
+  preserveDraftOnce.value = false;
+  try {
+    const st = await ds2Api.settings<DS2SettingsState>();
+    const next = formFromConfig(st.saved as Record<string, any>);
+    if (!next) throw new Error('服务返回的系统设置缺少 saved 配置');
+    state.value = st;
+    if (preserveDraft) {
+      conflictNotice.value = `已同步最新版本 v${st.revision}，你的本地草稿已保留；核对后可重新提交，或放弃草稿重新载入。`;
+    } else {
+      Object.assign(form, next);
+      conflictNotice.value = '';
+    }
+    formLoaded.value = true;
+    settingsError.value = null;
+  } catch (e) {
+    if (preserveDraft) {
+      // Keep the user's draft and prior baseline visible when syncing the latest revision fails.
+      settingsError.value = describeError(e, '同步最新系统设置失败');
+      return;
+    }
+    state.value = null;
+    formLoaded.value = false;
+    settingsError.value = describeError(e, '读取系统设置失败');
+  }
+}
+
+async function handleConflictReload() {
+  conflictOpen.value = false;
+  preserveDraftOnce.value = true;
+  await loadSettings();
+}
+
+async function handleDiscardDraft() {
+  preserveDraftOnce.value = false;
+  await loadSettings();
+}
+
+async function loadBackups() {
+  try {
+    const bk = await ds2Api.backups<DS2ListResponse<DS2Backup>>();
+    backups.value = bk.items || [];
+    backupsError.value = null;
+  } catch (e) {
+    backups.value = [];
+    backupsError.value = describeError(e, '读取备份列表失败');
+  }
+}
+
 async function loadAll() {
+  if (controlPlaneMissing.value) {
+    state.value = null;
+    formLoaded.value = false;
+    backups.value = [];
+    settingsError.value = null;
+    backupsError.value = null;
+    return;
+  }
   loading.value = true;
   try {
-    const [st, bk] = await Promise.all([
-      ds2Api.settings<DS2SettingsState>(),
-      ds2Api.backups<DS2ListResponse<DS2Backup>>().catch(() => ({ items: [] })),
-    ]);
-    state.value = st;
-    backups.value = bk.items || [];
-    const src = (st.saved || st.active || {}) as Record<string, any>;
-    form.bindIp = src.bindIp || '127.0.0.1';
-    form.sipPortRange = src.portRanges?.sip || '5060-5200';
-    form.onvifPortRange = src.portRanges?.onvif || '8000-8200';
-    form.mediaPortRange = src.portRanges?.media || '30000-31000';
-    form.gbDefaultVersion = src.gbDefaultVersion || '2016';
-    form.mediaMode = src.mediaMode || 'ON_DEMAND';
-    form.maxScenes = Number(src.maxScenes || 16);
-    form.maxDevices = Number(src.maxDevices || 128);
-    form.maxEphemeralDevices = Number(src.maxEphemeralDevices || 512);
-    form.reportRetentionDays = Number(src.reportRetentionDays || 30);
-    form.logLevel = src.logLevel || 'INFO';
+    await Promise.all([loadSettings(), loadBackups()]);
   } finally {
     loading.value = false;
   }
@@ -69,39 +148,17 @@ async function loadAll() {
 onMounted(loadAll);
 
 async function handleSaveSettings() {
-  if (!state.value) return;
+  if (!state.value || !formLoaded.value) return;
   saving.value = true;
   try {
-    await ds2Client.executeAndWait('configureSettings', {
-      revision: state.value.revision,
-      body: {
-        apply: applyMode.value,
-        settings: {
-          bindIp: form.bindIp,
-          portRanges: {
-            sip: form.sipPortRange,
-            onvif: form.onvifPortRange,
-            media: form.mediaPortRange,
-          },
-          gbDefaultVersion: form.gbDefaultVersion,
-          mediaMode: form.mediaMode,
-          maxScenes: form.maxScenes,
-          maxDevices: form.maxDevices,
-          maxEphemeralDevices: form.maxEphemeralDevices,
-          reportRetentionDays: form.reportRetentionDays,
-          logLevel: form.logLevel,
-        },
-      },
-    });
+    await saveSettings(ds2Client, state.value, { ...form }, applyMode.value);
     message.success(applyMode.value === 'LATER' ? '设置已保存为待生效（运行中配置未变）' : '系统设置已保存并生效');
     await loadAll();
   } catch (e) {
     if (e instanceof DS2ApiError && e.isRevisionConflict) {
-      conflictRev.value = e.currentRevision;
-      conflictDiff.value = e.diff || [];
-      conflictOpen.value = true;
+      showConflict(e);
     } else {
-      message.error(e instanceof Error ? e.message : '保存设置失败');
+      message.error(describeError(e, '保存设置失败'));
     }
   } finally {
     saving.value = false;
@@ -111,27 +168,36 @@ async function handleSaveSettings() {
 async function handlePendingSettings(action: 'APPLY' | 'DISCARD') {
   if (!state.value) return;
   try {
-    await ds2Client.executeAndWait('applySettings', {
-      revision: state.value.revision,
-      body: { revision: state.value.revision, action },
-    });
+    await applyPendingSettings(ds2Client, state.value, action);
     message.success(action === 'APPLY' ? '待生效设置已应用' : '已放弃待生效修改，恢复运行中配置');
     await loadAll();
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '处理待生效设置失败');
+    if (e instanceof DS2ApiError && e.isRevisionConflict) {
+      showConflict(e);
+    } else {
+      message.error(describeError(e, '处理待生效设置失败'));
+    }
   }
 }
 
 async function handleCreateBackup() {
+  backupNameError.value = validateBackupName(backupName.value);
+  if (backupNameError.value) {
+    message.warning(backupNameError.value);
+    return;
+  }
+  if (creatingBackup.value) return;
+  creatingBackup.value = true;
   try {
-    await ds2Client.executeAndWait('backup', {
-      body: { name: backupName.value.trim() || undefined },
-    });
+    const name = backupName.value.trim();
+    await createBackup(ds2Client, name);
     backupName.value = '';
-    message.success('实例级本地备份已创建（不含口令与会话）');
-    await loadAll();
+    message.success(`实例级本地备份「${name}」已创建（不含口令与会话）`);
+    await loadBackups();
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '创建备份失败');
+    message.error(describeError(e, '创建备份失败'));
+  } finally {
+    creatingBackup.value = false;
   }
 }
 
@@ -139,22 +205,19 @@ async function requestRestoreBackup(bk: DS2Backup) {
   try {
     const plan = await ds2Client.preview('restore', {
       pathParams: { backupId: bk.backupId },
+      body: restoreBody(bk),
     });
     planTitle.value = `覆盖恢复实例备份「${bk.name}」`;
     planObj.value = plan;
     planConfirmWord.value = 'RESTORE';
     planExec.value = async () => {
-      await ds2Client.executeAndWait('restore', {
-        pathParams: { backupId: bk.backupId },
-        planId: plan.planId,
-        confirm: 'RESTORE',
-      });
+      await executeRestore(ds2Client, bk, plan.planId);
       message.success('实例备份已原子恢复（仅恢复配置，未复活旧会话）');
       await loadAll();
     };
     planOpen.value = true;
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '预览恢复影响失败');
+    message.error(describeError(e, '预览恢复影响失败'));
   }
 }
 
@@ -162,22 +225,20 @@ async function requestDeleteBackup(bk: DS2Backup) {
   try {
     const plan = await ds2Client.preview('deleteBackup', {
       pathParams: { backupId: bk.backupId },
+      revision: bk.revision,
+      body: deleteBody(),
     });
     planTitle.value = `删除备份「${bk.name}」`;
     planObj.value = plan;
     planConfirmWord.value = 'DELETE';
     planExec.value = async () => {
-      await ds2Client.executeAndWait('deleteBackup', {
-        pathParams: { backupId: bk.backupId },
-        planId: plan.planId,
-        confirm: 'DELETE',
-      });
+      await executeDelete(ds2Client, bk, plan.planId);
       message.success('备份已删除');
-      await loadAll();
+      await loadBackups();
     };
     planOpen.value = true;
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '删除备份失败');
+    message.error(describeError(e, '预览删除影响失败'));
   }
 }
 
@@ -187,6 +248,8 @@ async function executePlan() {
   try {
     await planExec.value();
     planOpen.value = false;
+  } catch (e) {
+    message.error(describeError(e, '执行失败'));
   } finally {
     planLoading.value = false;
   }
@@ -209,6 +272,15 @@ async function executePlan() {
         <span>saved v{{ state.revision }} / active v{{ state.activeRevision }}</span>
       </div>
     </div>
+
+    <a-alert
+      v-if="controlPlaneMissing"
+      data-testid="settings-control-plane-missing"
+      type="error"
+      show-icon
+      message="当前服务未启用 DS2 控制面，无法读取或修改系统设置与备份"
+      description="本页面由统一控制台入口提供，/sim/v2 接口未挂载（启动时未设置 DS_V2_ENABLED=1）。请服务负责人以 DS_V2_ENABLED=1 重启后刷新页面。"
+    />
 
     <a-alert
       v-if="state?.applyState === 'PENDING'"
@@ -234,26 +306,51 @@ async function executePlan() {
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
       <div class="lg:col-span-7 ds-card p-4 space-y-3">
         <div class="ds-section-title">网络、协议与容量默认值</div>
-        <a-form layout="vertical" :disabled="loading">
+        <a-alert
+          v-if="settingsError"
+          data-testid="settings-load-error"
+          type="error"
+          show-icon
+          message="未能读取系统设置，以下表单不可用"
+          :description="settingsError"
+        >
+          <template #action>
+            <a-button size="small" @click="loadAll">重试</a-button>
+          </template>
+        </a-alert>
+        <a-alert
+          v-if="conflictNotice"
+          data-testid="settings-conflict-notice"
+          type="info"
+          show-icon
+          :message="conflictNotice"
+        >
+          <template #action>
+            <a-button size="small" data-testid="settings-discard-draft" @click="handleDiscardDraft">
+              放弃草稿并重新载入
+            </a-button>
+          </template>
+        </a-alert>
+        <a-form v-if="formLoaded" layout="vertical" :disabled="!writable">
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <a-form-item label="默认绑定地址">
-              <a-input v-model:value="form.bindIp" />
+            <a-form-item :label="`绑定地址（网络模式 ${form.networkMode}）`">
+              <a-input v-model:value="form.bindIp" class="ds-mono" />
+              <div class="ds-caption mt-1">
+                默认 127.0.0.1；作为未显式指定 bindIp 的本地测试端和新建设备的默认监听地址。使用本机局域网 IP（或可选 0.0.0.0 仅作监听）需启动配置开启 v2.allowPrivate=true；立即生效会重绑继承该默认值的运行中 SIP 测试端。
+              </div>
             </a-form-item>
             <a-form-item label="GB/T 28181 默认版本">
-              <a-select v-model:value="form.gbDefaultVersion">
+              <a-select v-model:value="form.gbVersion">
                 <a-select-option value="2016">2016</a-select-option>
                 <a-select-option value="2022">2022</a-select-option>
                 <a-select-option value="2011">2011</a-select-option>
               </a-select>
             </a-form-item>
-            <a-form-item label="SIP 端口范围">
-              <a-input v-model:value="form.sipPortRange" class="ds-mono" />
+            <a-form-item label="端口范围起始">
+              <a-input-number v-model:value="form.portFirst" :min="1" :max="65535" class="w-full ds-mono" />
             </a-form-item>
-            <a-form-item label="ONVIF 端口范围">
-              <a-input v-model:value="form.onvifPortRange" class="ds-mono" />
-            </a-form-item>
-            <a-form-item label="媒体 RTP 端口范围">
-              <a-input v-model:value="form.mediaPortRange" class="ds-mono" />
+            <a-form-item label="端口范围结束">
+              <a-input-number v-model:value="form.portLast" :min="1" :max="65535" class="w-full ds-mono" />
             </a-form-item>
             <a-form-item label="默认媒体模式">
               <a-select v-model:value="form.mediaMode">
@@ -262,17 +359,28 @@ async function executePlan() {
                 <a-select-option value="SIGNAL_ONLY">仅信令（不分配媒体）</a-select-option>
               </a-select>
             </a-form-item>
-            <a-form-item label="单实例场景上限">
-              <a-input-number v-model:value="form.maxScenes" :min="1" :max="64" class="w-full" />
+            <a-form-item label="日志级别">
+              <a-select v-model:value="form.logLevel">
+                <a-select-option value="ERROR">ERROR</a-select-option>
+                <a-select-option value="WARN">WARN</a-select-option>
+                <a-select-option value="INFO">INFO</a-select-option>
+                <a-select-option value="DEBUG">DEBUG</a-select-option>
+              </a-select>
             </a-form-item>
-            <a-form-item label="日常设备上限">
-              <a-input-number v-model:value="form.maxDevices" :min="1" :max="2048" class="w-full" />
+            <a-form-item label="设备上限">
+              <a-input-number v-model:value="form.maxDevices" :min="1" class="w-full" />
             </a-form-item>
-            <a-form-item label="压测临时设备上限">
-              <a-input-number v-model:value="form.maxEphemeralDevices" :min="1" :max="50000" class="w-full" />
+            <a-form-item label="媒体会话上限">
+              <a-input-number v-model:value="form.maxSessions" :min="1" class="w-full" />
+            </a-form-item>
+            <a-form-item label="并发操作上限">
+              <a-input-number v-model:value="form.maxConcurrent" :min="1" class="w-full" />
             </a-form-item>
             <a-form-item label="本地报告留存天数（收藏免清理）">
-              <a-input-number v-model:value="form.reportRetentionDays" :min="1" :max="365" class="w-full" />
+              <a-input-number v-model:value="form.reportDays" :min="1" class="w-full" />
+            </a-form-item>
+            <a-form-item label="日志留存天数">
+              <a-input-number v-model:value="form.logDays" data-testid="settings-log-days" :min="1" class="w-full" />
             </a-form-item>
           </div>
 
@@ -281,12 +389,13 @@ async function executePlan() {
               <a-radio value="NOW">保存并立即生效</a-radio>
               <a-radio value="LATER">仅保存，稍后应用</a-radio>
             </a-radio-group>
-            <a-button type="primary" :loading="saving" @click="handleSaveSettings">
+            <a-button type="primary" data-testid="settings-save-btn" :loading="saving" :disabled="!writable" @click="handleSaveSettings">
               <Save class="w-4 h-4 inline mr-1" />
               保存设置
             </a-button>
           </div>
         </a-form>
+        <a-skeleton v-else-if="loading" active />
       </div>
 
       <div class="lg:col-span-5 ds-card p-4 space-y-3">
@@ -295,15 +404,43 @@ async function executePlan() {
           备份仅打包 manifest / settings / templates / scenes / reports，不包含明文凭据或运行中会话，不提供按场景打包分享。
         </p>
 
-        <div class="flex gap-2">
-          <a-input v-model:value="backupName" placeholder="备份备注名（可选）" />
-          <a-button type="primary" @click="handleCreateBackup">
+        <div class="flex gap-2 items-start">
+          <a-form-item
+            class="flex-1 m-0"
+            :validate-status="backupNameError ? 'error' : undefined"
+            :help="backupNameError || undefined"
+          >
+            <a-input
+              v-model:value="backupName"
+              data-testid="backup-name"
+              placeholder="备份名称（必填）"
+              :maxlength="BACKUP_NAME_MAX"
+              :disabled="!writable"
+              @change="backupNameError = null"
+            />
+          </a-form-item>
+          <a-button
+            type="primary"
+            data-testid="backup-create"
+            :loading="creatingBackup"
+            :disabled="!writable"
+            @click="handleCreateBackup"
+          >
             <Archive class="w-4 h-4 inline mr-1" />
             创建备份
           </a-button>
         </div>
 
-        <a-list :data-source="backups" size="small">
+        <a-alert
+          v-if="backupsError"
+          data-testid="backups-load-error"
+          type="error"
+          show-icon
+          message="未能读取备份列表"
+          :description="backupsError"
+        />
+
+        <a-list v-else-if="!controlPlaneMissing" :data-source="backups" size="small" :loading="loading">
           <template #renderItem="{ item }">
             <a-list-item>
               <template #actions>
@@ -337,13 +474,9 @@ async function executePlan() {
     <RevisionConflictModal
       v-model:open="conflictOpen"
       :current-revision="conflictRev"
+      :changes="conflictChanges"
       :diff="conflictDiff"
-      @reload="
-        () => {
-          conflictOpen = false;
-          loadAll();
-        }
-      "
+      @reload="handleConflictReload"
     />
   </div>
 </template>

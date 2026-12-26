@@ -35,23 +35,26 @@ class SyntheticMediaCodecAndAdapterIsolationTest {
         // Reject garbage bytes
         assertThat(SyntheticMediaCodec.parseH264AccessUnit(new byte[]{1, 2, 3, 4, 5, 6, 7, 8})).isNull();
 
-        // MPEG-2 PS over RTP round-trip
+        // MPEG-2 PS over RTP round-trip (must not emit a truncated frame before PES pack completion)
         byte[] psPack = SyntheticMediaCodec.wrapMpeg2Ps(annexB, 90000L, true, 1);
-        List<byte[]> psRtp = SyntheticMediaCodec.packetizeRtp(psPack, SyntheticMediaCodec.PS_PAYLOAD_TYPE, 0x123456, 10, 90000, false);
-        assertThat(psRtp).isNotEmpty();
+        List<byte[]> psRtp = SyntheticMediaCodec.packetizeRtp(psPack, SyntheticMediaCodec.PS_PAYLOAD_TYPE, 0x123456, 10, 90000, true);
+        assertThat(psRtp.size()).isGreaterThan(5);
         var psDemux = new SyntheticMediaCodec.PsRtpDemuxer();
         SyntheticMediaCodec.DecodedFrame psDecoded = null;
-        for (byte[] pkt : psRtp) {
+        for (int i = 0; i < psRtp.size(); i++) {
+            byte[] pkt = psRtp.get(i);
             var hdr = SyntheticMediaCodec.parseRtpHeader(pkt, pkt.length);
             assertThat(hdr).isNotNull();
             assertThat(hdr.ssrc()).isEqualTo(0x123456);
             assertThat(hdr.payloadType()).isEqualTo(SyntheticMediaCodec.PS_PAYLOAD_TYPE);
-            var f = psDemux.feed(pkt, hdr.payloadOffset(), pkt.length - hdr.payloadOffset());
+            var f = psDemux.feed(pkt, hdr.payloadOffset(), pkt.length - hdr.payloadOffset(), hdr.marker());
+            if (i < psRtp.size() - 1) assertThat(f).isNull();
             if (f != null) psDecoded = f;
         }
         assertThat(psDecoded).isNotNull();
         assertThat(psDecoded.validVideoFrame()).isTrue();
         assertThat(psDecoded.metadata()).startsWith("D1:C1#7@");
+        assertThat(psDecoded.annexB().length).isEqualTo(annexB.length);
 
         // RFC 6184 H.264 over RTP round-trip
         List<byte[]> h264Rtp = SyntheticMediaCodec.packetizeH264Rtp(annexB, SyntheticMediaCodec.H264_PAYLOAD_TYPE, 0x654321, 1, 4500);
@@ -87,6 +90,13 @@ class SyntheticMediaCodecAndAdapterIsolationTest {
         assertThat(off).isEqualTo(fmp4.length);
         assertThat(boxes).containsExactly("ftyp", "moov", "moof", "mdat");
         assertThat(new String(fmp4, StandardCharsets.ISO_8859_1)).contains("LOCAL:D1:C1#1@");
+
+        // Multi-frame fMP4 carries multiple IDR access units cleanly
+        byte[] f2 = SyntheticMediaCodec.buildH264AccessUnit("LOCAL:D1:C1", 2L, 1700000000100L);
+        byte[] multiFmp4 = SyntheticMediaCodec.buildPureJavaFragmentedMp4(List.of(annexB, f2), 10);
+        String multiStr = new String(multiFmp4, StandardCharsets.ISO_8859_1);
+        assertThat(multiStr).contains("LOCAL:D1:C1#1@").contains("LOCAL:D1:C1#2@");
+        assertThat(multiFmp4.length).isGreaterThan(fmp4.length + 10000);
 
         // PCMA -> PCM16 -> WAV
         byte[] pcma = SyntheticMediaCodec.encodePcmaTone(0L, 800);
@@ -128,7 +138,7 @@ class SyntheticMediaCodecAndAdapterIsolationTest {
         var localPayload = previewGw.openStream("S1", StrictJson.obj()
                 .put("source", "LOCAL").put("deviceId", "D1").put("channelId", "C1"));
         assertThat(localPayload.contentType()).isEqualTo("video/mp4");
-        assertThat(localPayload.codecHeader()).isEqualTo("avc1.42E01E");
+        assertThat(localPayload.codecHeader()).isEqualTo("avc1.42C01E");
         assertThat(new String(localPayload.bytes(), StandardCharsets.ISO_8859_1)).contains("LOCAL:D1:C1");
 
         assertThatThrownBy(() -> previewGw.openStream("S1", StrictJson.obj()

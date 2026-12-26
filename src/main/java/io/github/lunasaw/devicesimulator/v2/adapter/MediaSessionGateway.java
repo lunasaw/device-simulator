@@ -8,6 +8,17 @@ import java.util.List;
 /** Replaceable media session observation SPI enforcing honest 5-stage SIGNAL->SEND->FIRST_PACKET->DECODE->PRESENT evidence. */
 @FunctionalInterface
 public interface MediaSessionGateway {
+    /** Real wire exchange step captured during a protocol media session (redacted; never fabricated). */
+    record WireStep(
+            String actorSide,
+            String recipientSide,
+            String observation,
+            String protocol,
+            String message,
+            long elapsedMs,
+            String rawRedacted
+    ) {}
+
     record Observation(
             String sessionState,
             String receiverObservation,
@@ -93,6 +104,23 @@ public interface MediaSessionGateway {
     }
 
     default void controlSession(String sessionId, String action, ObjectNode body) {}
+
+    record ReverseCounters(ObjectNode reverseSender, ObjectNode reverseReceiver) {}
+
+    /** Drains real wire signaling/media summary steps captured for a session (empty for mock/unobserved adapters). */
+    default List<WireStep> drainSessionWireSteps(String sessionId) {
+        return List.of();
+    }
+
+    /** Returns real reverse audio counters and measured dBFS for duplex sessions (null if unmeasured). */
+    default ReverseCounters reverseCounters(String sessionId) {
+        return null;
+    }
+
+    /** Muxes real received video frames for a DOWNLOAD session into a playable MP4 (null if no frames received). */
+    default byte[] exportSessionRecordingMp4(String sessionId) {
+        return null;
+    }
 
     default void close() {}
 

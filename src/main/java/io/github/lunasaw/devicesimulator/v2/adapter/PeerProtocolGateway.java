@@ -7,6 +7,23 @@ import java.util.List;
 
 /** Replaceable gateway SPI for local GB_UPPER, GB_LOWER, ONVIF_CLIENT runtime and discovery/queries. */
 public interface PeerProtocolGateway {
+    /** Structured result for real peer queries so errors/timeouts are never collapsed into empty success lists. */
+    record QueryOutcome(List<ObjectNode> entries, boolean complete, ObjectNode issue) {
+        public static QueryOutcome ok(List<ObjectNode> entries) {
+            return new QueryOutcome(entries == null ? List.of() : entries, true, null);
+        }
+
+        public static QueryOutcome failed(String code, String message, boolean retryable, String next) {
+            ObjectNode iss = StrictJson.obj()
+                    .put("code", code)
+                    .put("message", message)
+                    .put("phase", "BUSINESS")
+                    .put("retryable", retryable)
+                    .put("next", next);
+            return new QueryOutcome(List.of(), false, iss);
+        }
+    }
+
     void startPeer(String peerId, String role, ObjectNode activeConfig, long generation);
     void stopPeer(String peerId, String role, long generation);
     DeviceProtocolGateway.RegistrationResult registerLowerBinding(String peerId, String bindingId, ObjectNode upper, long generation);
@@ -14,16 +31,51 @@ public interface PeerProtocolGateway {
     List<ObjectNode> discoverOnvif(String peerId, String targetRef, int timeoutMs);
 
     default void setLowerHeartbeatPaused(String peerId, String bindingId, boolean paused, long generation) {}
+    default Integer boundSipPort(String peerId) { return null; }
     default List<ObjectNode> queryPeer(String sceneId, String peerId, String deviceId, String channelId,
                                        String protocol, String queryType, ObjectNode queryBody) {
         return null;
+    }
+    default QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
+                                           String protocol, String queryType, ObjectNode queryBody) {
+        List<ObjectNode> entries = queryPeer(sceneId, peerId, deviceId, channelId, protocol, queryType, queryBody);
+        return entries == null ? null : QueryOutcome.ok(entries);
     }
     default boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
                                   String protocol, ObjectNode command) {
         return false;
     }
+    record EventNotificationRecord(
+            String topic,
+            String utc,
+            String propertyOperation,
+            java.util.Map<String, String> source,
+            java.util.Map<String, String> data
+    ) {}
+
+    record SubscriptionHandle(
+            String subscriptionRef,
+            String terminationTime,
+            String issueCode,
+            String issueMessage
+    ) {
+        public boolean ok() { return issueCode == null && subscriptionRef != null && !subscriptionRef.isBlank(); }
+    }
+
     default boolean sendRemoteDevice(String sceneId, String peerId, String deviceId,
                                      String protocol, ObjectNode body) {
+        return false;
+    }
+    default SubscriptionHandle subscribeOnvifEvents(String sceneId, String peerId, String deviceId, int leaseSeconds) {
+        return null;
+    }
+    default List<EventNotificationRecord> pullOnvifEvents(String peerId, String deviceId, String subscriptionRef, int timeoutMs) {
+        return List.of();
+    }
+    default SubscriptionHandle renewOnvifEvents(String peerId, String deviceId, String subscriptionRef, int leaseSeconds) {
+        return null;
+    }
+    default boolean unsubscribeOnvifEvents(String peerId, String deviceId, String subscriptionRef) {
         return false;
     }
     default void close() {}

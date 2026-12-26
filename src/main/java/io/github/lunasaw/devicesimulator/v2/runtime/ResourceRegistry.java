@@ -74,15 +74,22 @@ public final class ResourceRegistry {
     public synchronized void validateNetworkConfig(ObjectNode network, String modeField) {
         if (network == null) return;
         String mode = network.path("mode").asText("SHARED_IP");
+        String bindIp = network.path("bindIp").asText("").strip();
         if ("DEDICATED_IP".equals(mode)) {
-            String bindIp = network.path("bindIp").asText("");
-            if (bindIp.isBlank() || !policy.isHostAllowed(bindIp) || !policy.isLocalInterfaceIp(bindIp)) {
-                throw V2Exception.targetDenied("DEDICATED_IP 指定的本机地址不可用或未获部署授权: " + bindIp);
+            if (bindIp.isBlank()) {
+                throw V2Exception.targetDenied("DEDICATED_IP 必须指定本机绑定地址");
             }
+            policy.validateBindAddress(bindIp, modeField + "/bindIp");
         } else if ("SHARED_LISTENER".equals(mode)) {
             if (network.path("listenerId").asText("").isBlank()) {
                 throw V2Exception.invalidInput("SHARED_LISTENER 必须指定 listenerId", modeField + "/listenerId");
             }
+            if (!bindIp.isBlank()) policy.validateBindAddress(bindIp, modeField + "/bindIp");
+        } else if (!bindIp.isBlank()) {
+            policy.validateBindAddress(bindIp, modeField + "/bindIp");
+        }
+        if (network.has("advertisedIp")) {
+            policy.resolveAdvertisedIp(bindIp.isBlank() ? "127.0.0.1" : bindIp, network);
         }
     }
 

@@ -29,17 +29,25 @@ public final class SyntheticMediaCodec {
     public static final int H264_PAYLOAD_TYPE = 96;
     public static final int PCMA_PAYLOAD_TYPE = 8;
     public static final int MAX_RTP_PAYLOAD = 1200;
+    public static final int VIDEO_WIDTH = 160;
+    public static final int VIDEO_HEIGHT = 96;
+    private static final int MB_W = VIDEO_WIDTH / 16;
+    private static final int MB_H = VIDEO_HEIGHT / 16;
 
-    // Minimal valid H.264 Baseline Level 3.0 160x90 SPS & PPS NAL payloads (without start codes).
-    private static final byte[] BASELINE_SPS = new byte[]{
-            0x67, 0x42, (byte) 0xE0, 0x1E, (byte) 0xDA, 0x05, 0x06, (byte) 0xE4
-    };
-    private static final byte[] BASELINE_PPS = new byte[]{
-            0x68, (byte) 0xCE, 0x38, (byte) 0x80
-    };
-    // Minimal deterministic IDR slice payload (NAL type 5, header 0x65).
-    private static final byte[] BASELINE_IDR_PREFIX = new byte[]{
-            0x65, (byte) 0x88, (byte) 0x84, 0x21, (byte) 0xA0, 0x00, 0x1F, (byte) 0xE0
+    // Spec-compliant Constrained Baseline Level 3.0 160x96 (10x6 MB) SPS & PPS NAL payloads (without start codes).
+    private static final byte[] BASELINE_SPS = buildConstrainedBaselineSps(MB_W, MB_H);
+    private static final byte[] BASELINE_PPS = buildConstrainedBaselinePps();
+
+    // SMPTE-style 8-bar BT.601 studio-range YCbCr palette (all bytes in [16, 240], zero 0x00 bytes).
+    private static final int[][] COLOR_BARS_YCBCR = new int[][]{
+            {235, 128, 128}, // white
+            {210, 16, 146},  // yellow
+            {170, 166, 16},  // cyan
+            {145, 54, 34},   // green
+            {106, 202, 222}, // magenta
+            {81, 90, 240},   // red
+            {41, 240, 110},  // blue
+            {28, 128, 128},  // dark slate
     };
 
     private static final byte[] FALLBACK_MIN_JPEG = new byte[]{
@@ -84,16 +92,16 @@ public final class SyntheticMediaCodec {
         }
     }
 
-    /** Builds a deterministic H.264 Annex-B access unit (SPS + PPS + SEI metadata + IDR slice). */
+    /** Builds a deterministic, spec-decodable H.264 Constrained Baseline 160x96 access unit (SPS + PPS + SEI + IDR I_PCM). */
     public static byte[] buildH264AccessUnit(String tag, long frameSeq, long utcMillis) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(256);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(24576);
         writeStartCode(out);
         out.writeBytes(BASELINE_SPS);
         writeStartCode(out);
         out.writeBytes(BASELINE_PPS);
 
         // SEI NAL (type 6) carrying sanitized ASCII provenance tag (no secrets)
-        byte[] meta = (tag + "#" + frameSeq + "@" + utcMillis).getBytes(StandardCharsets.UTF_8);
+        byte[] meta = ((tag == null ? "DS2" : tag) + "#" + frameSeq + "@" + utcMillis).getBytes(StandardCharsets.UTF_8);
         int metaLen = Math.min(meta.length, 180);
         writeStartCode(out);
         out.write(0x06); // SEI NAL header
@@ -102,14 +110,200 @@ public final class SyntheticMediaCodec {
         out.write(meta, 0, metaLen);
         out.write(0x80); // rbsp_trailing_bits
 
+        // Real decodable IDR slice using I_PCM macroblocks so browsers & ffmpeg decode actual pixels without external encoders.
         writeStartCode(out);
-        out.writeBytes(BASELINE_IDR_PREFIX);
-        // Deterministic frame-dependent entropy bytes (avoiding 0x00 0x00 start code emulation)
-        for (int i = 0; i < 64; i++) {
-            int b = (int) ((frameSeq * 31 + i * 17 + tag.hashCode()) & 0x7F) | 0x41;
+        out.writeBytes(buildIdrIpcmNal(tag == null ? "DS2" : tag, frameSeq));
+        return out.toByteArray();
+    }
+
+    private static byte[] buildConstrainedBaselineSps(int mbW, int mbH) {
+        BitWriter bw = new BitWriter();
+        bw.writeBits(66, 8);       // profile_idc: Baseline
+        bw.writeBits(0xC0, 8);     // constraint_set0_flag=1, constraint_set1_flag=1 (Constrained Baseline)
+        bw.writeBits(30, 8);       // level_idc: 3.0
+        bw.writeUE(0);             // seq_parameter_set_id
+        bw.writeUE(0);             // log2_max_frame_num_minus4 (frame_num = 4 bits)
+        bw.writeUE(2);             // pic_order_cnt_type = 2
+        bw.writeUE(1);             // max_num_ref_frames
+        bw.writeBit(0);            // gaps_in_frame_num_value_allowed_flag
+        bw.writeUE(mbW - 1);       // pic_width_in_mbs_minus1
+        bw.writeUE(mbH - 1);       // pic_height_in_map_units_minus1
+        bw.writeBit(1);            // frame_mbs_only_flag
+        bw.writeBit(1);            // direct_8x8_inference_flag
+        bw.writeBit(0);            // frame_cropping_flag
+        bw.writeBit(0);            // vui_parameters_present_flag
+        bw.writeRbspTrailingBits();
+        return rbspToEbsp((byte) 0x67, bw.toByteArray());
+    }
+
+    private static byte[] buildConstrainedBaselinePps() {
+        BitWriter bw = new BitWriter();
+        bw.writeUE(0);             // pic_parameter_set_id
+        bw.writeUE(0);             // seq_parameter_set_id
+        bw.writeBit(0);            // entropy_coding_mode_flag (CAVLC)
+        bw.writeBit(0);            // bottom_field_pic_order_in_frame_present_flag
+        bw.writeUE(0);             // num_slice_groups_minus1
+        bw.writeUE(0);             // num_ref_idx_l0_default_active_minus1
+        bw.writeUE(0);             // num_ref_idx_l1_default_active_minus1
+        bw.writeBit(0);            // weighted_pred_flag
+        bw.writeBits(0, 2);        // weighted_bipred_idc
+        bw.writeSE(0);             // pic_init_qp_minus26
+        bw.writeSE(0);             // pic_init_qs_minus26
+        bw.writeSE(0);             // chroma_qp_index_offset
+        bw.writeBit(1);            // deblocking_filter_control_present_flag
+        bw.writeBit(0);            // constrained_intra_pred_flag
+        bw.writeBit(0);            // redundant_pic_cnt_present_flag
+        bw.writeRbspTrailingBits();
+        return rbspToEbsp((byte) 0x68, bw.toByteArray());
+    }
+
+    private static byte[] buildIdrIpcmNal(String tag, long frameSeq) {
+        boolean isLocal = tag.startsWith("LOCAL:");
+        boolean isOnvif = tag.contains("main") || tag.contains("sub") || tag.contains("ONVIF");
+        // Lower status band accent color distinguishes LOCAL preview vs GB/ONVIF received stream
+        int[] accent = isLocal ? new int[]{140, 185, 65} : (isOnvif ? new int[]{135, 195, 190} : new int[]{145, 70, 50});
+        int[] darkBg = new int[]{30, 134, 124};
+        int[] brightBar = new int[]{232, 128, 128};
+        int[] scanAccent = isLocal ? new int[]{190, 200, 90} : new int[]{205, 80, 175};
+
+        // Smooth moving indicator x position driven by frameSeq
+        int scanX = (int) (((Math.abs(frameSeq) * 6L) % (VIDEO_WIDTH - 24)));
+        int pulsePhase = (int) (Math.abs(frameSeq) % 8L);
+
+        // Pre-render studio-range YUV 4:2:0 plane (all values clamped to [16, 240] so zero 0x00 emulation bytes occur)
+        byte[] yPlane = new byte[VIDEO_WIDTH * VIDEO_HEIGHT];
+        byte[] cbPlane = new byte[(VIDEO_WIDTH / 2) * (VIDEO_HEIGHT / 2)];
+        byte[] crPlane = new byte[(VIDEO_WIDTH / 2) * (VIDEO_HEIGHT / 2)];
+        int barW = VIDEO_WIDTH / COLOR_BARS_YCBCR.length;
+
+        for (int y = 0; y < VIDEO_HEIGHT; y++) {
+            for (int x = 0; x < VIDEO_WIDTH; x++) {
+                int[] color;
+                if (y < 52) {
+                    int barIdx = Math.min(COLOR_BARS_YCBCR.length - 1, x / barW);
+                    color = COLOR_BARS_YCBCR[barIdx];
+                } else if (y < 58) {
+                    color = accent;
+                } else if (y >= 64 && y < 78) {
+                    color = (x >= scanX && x < scanX + 24) ? brightBar : darkBg;
+                } else if (y >= 82 && y < 90) {
+                    int step = x / 20;
+                    color = (step == pulsePhase) ? scanAccent : darkBg;
+                } else {
+                    color = darkBg;
+                }
+                yPlane[y * VIDEO_WIDTH + x] = (byte) color[0];
+                if ((y & 1) == 0 && (x & 1) == 0) {
+                    int cIdx = (y >> 1) * (VIDEO_WIDTH >> 1) + (x >> 1);
+                    cbPlane[cIdx] = (byte) color[1];
+                    crPlane[cIdx] = (byte) color[2];
+                }
+            }
+        }
+
+        BitWriter bw = new BitWriter(MB_W * MB_H * 390 + 64);
+        bw.writeUE(0);                              // first_mb_in_slice
+        bw.writeUE(7);                              // slice_type: I-slice (all MBs intra)
+        bw.writeUE(0);                              // pic_parameter_set_id
+        bw.writeBits(0, 4);                         // frame_num (IDR must be 0)
+        bw.writeUE((int) (Math.abs(frameSeq) & 0x7FFF)); // idr_pic_id
+        // dec_ref_pic_marking() for IdrPicFlag == 1
+        bw.writeBit(0);                             // no_output_of_prior_pics_flag
+        bw.writeBit(0);                             // long_term_reference_flag
+        bw.writeSE(0);                              // slice_qp_delta
+        bw.writeUE(1);                              // disable_deblocking_filter_idc = 1 (off)
+
+        for (int mbY = 0; mbY < MB_H; mbY++) {
+            for (int mbX = 0; mbX < MB_W; mbX++) {
+                bw.writeUE(25);                     // mb_type = I_PCM
+                bw.alignZero();                     // pcm_alignment_zero_bit
+                for (int dy = 0; dy < 16; dy++) {
+                    int rowOff = (mbY * 16 + dy) * VIDEO_WIDTH + mbX * 16;
+                    bw.writeBytes(yPlane, rowOff, 16);
+                }
+                int cStride = VIDEO_WIDTH >> 1;
+                for (int dy = 0; dy < 8; dy++) {
+                    int rowOff = (mbY * 8 + dy) * cStride + mbX * 8;
+                    bw.writeBytes(cbPlane, rowOff, 8);
+                }
+                for (int dy = 0; dy < 8; dy++) {
+                    int rowOff = (mbY * 8 + dy) * cStride + mbX * 8;
+                    bw.writeBytes(crPlane, rowOff, 8);
+                }
+            }
+        }
+        bw.writeRbspTrailingBits();
+        return rbspToEbsp((byte) 0x65, bw.toByteArray());
+    }
+
+    private static byte[] rbspToEbsp(byte nalHeader, byte[] rbsp) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(rbsp.length + 16);
+        out.write(nalHeader);
+        int zeroCount = 0;
+        for (byte raw : rbsp) {
+            int b = raw & 0xFF;
+            if (zeroCount == 2 && (b & 0xFC) == 0) {
+                out.write(0x03);
+                zeroCount = 0;
+            }
             out.write(b);
+            zeroCount = (b == 0) ? zeroCount + 1 : 0;
         }
         return out.toByteArray();
+    }
+
+    private static final class BitWriter {
+        private final ByteArrayOutputStream out;
+        private int curByte;
+        private int bitCount;
+
+        BitWriter() { this(64); }
+        BitWriter(int initialCapacity) { this.out = new ByteArrayOutputStream(initialCapacity); }
+
+        void writeBit(int bit) {
+            curByte = (curByte << 1) | (bit & 1);
+            if (++bitCount == 8) {
+                out.write(curByte);
+                curByte = 0;
+                bitCount = 0;
+            }
+        }
+
+        void writeBits(int value, int count) {
+            for (int i = count - 1; i >= 0; i--) {
+                writeBit((value >>> i) & 1);
+            }
+        }
+
+        void writeUE(int value) {
+            int codeNum = value + 1;
+            int bits = 32 - Integer.numberOfLeadingZeros(codeNum);
+            for (int i = 0; i < bits - 1; i++) writeBit(0);
+            writeBits(codeNum, bits);
+        }
+
+        void writeSE(int value) {
+            int mapped = value <= 0 ? (-2 * value) : (2 * value - 1);
+            writeUE(mapped);
+        }
+
+        void alignZero() {
+            while (bitCount != 0) writeBit(0);
+        }
+
+        void writeBytes(byte[] src, int off, int len) {
+            out.write(src, off, len);
+        }
+
+        void writeRbspTrailingBits() {
+            writeBit(1);
+            alignZero();
+        }
+
+        byte[] toByteArray() {
+            if (bitCount != 0) alignZero();
+            return out.toByteArray();
+        }
     }
 
     /** Parses Annex-B NAL units and verifies real SPS/PPS/IDR presence. */
@@ -294,12 +488,16 @@ public final class SyntheticMediaCodec {
         return new RtpHeader(pt, marker, seq, ts, ssrc, off);
     }
 
-    /** Stateful MPEG-2 PS over RTP reassembler + H.264 Annex-B validator. */
+    /** Stateful MPEG-2 PS over RTP reassembler + H.264 Annex-B validator that waits for full PES pack boundaries. */
     public static final class PsRtpDemuxer {
         private final ByteArrayOutputStream currentPack = new ByteArrayOutputStream();
         private boolean started;
 
         public DecodedFrame feed(byte[] rtpPayload, int offset, int length) {
+            return feed(rtpPayload, offset, length, false);
+        }
+
+        public DecodedFrame feed(byte[] rtpPayload, int offset, int length, boolean marker) {
             if (length <= 0) return null;
             DecodedFrame completed = null;
             boolean startsNewPack = length >= 4
@@ -315,19 +513,37 @@ public final class SyntheticMediaCodec {
             }
             if (started) {
                 currentPack.write(rtpPayload, offset, length);
-                // Check if current pack already contains a complete self-contained PS frame
-                if (completed == null && currentPack.size() >= 32) {
-                    byte[] candidate = currentPack.toByteArray();
-                    byte[] video = demuxMpeg2PsVideo(candidate);
+                if (completed == null && (marker || isCompletePsPack(currentPack.toByteArray()))) {
+                    byte[] video = demuxMpeg2PsVideo(currentPack.toByteArray());
                     DecodedFrame parsed = parseH264AccessUnit(video);
                     if (parsed != null && parsed.validVideoFrame()) {
                         completed = parsed;
+                        currentPack.reset();
+                        started = false;
+                    } else if (marker) {
                         currentPack.reset();
                         started = false;
                     }
                 }
             }
             return completed;
+        }
+
+        private static boolean isCompletePsPack(byte[] psPack) {
+            if (psPack.length < 20) return false;
+            if (psPack[0] != 0 || psPack[1] != 0 || psPack[2] != 1 || (psPack[3] & 0xFF) != 0xBA) return false;
+            int at = 14 + (psPack[13] & 0x07);
+            boolean sawVideoPes = false;
+            while (at + 6 <= psPack.length) {
+                if (psPack[at] != 0 || psPack[at + 1] != 0 || psPack[at + 2] != 1) return false;
+                int streamId = psPack[at + 3] & 0xFF;
+                int len = ((psPack[at + 4] & 0xFF) << 8) | (psPack[at + 5] & 0xFF);
+                int end = at + 6 + len;
+                if (end > psPack.length) return false;
+                if ((streamId & 0xF0) == 0xE0) sawVideoPes = true;
+                at = end;
+            }
+            return sawVideoPes && at == psPack.length;
         }
     }
 
@@ -425,18 +641,26 @@ public final class SyntheticMediaCodec {
     }
 
     /**
-     * Produces a fragmented MP4 (ftyp + moov + moof + mdat) for MSE playback.
-     * Uses FFmpeg remux when available and requested; falls back to pure-Java ISO BMFF fMP4 muxer.
+     * Produces a fragmented MP4 (ftyp + moov + moof + mdat) for browser/MSE playback.
+     * Uses pure-Java ISO BMFF fMP4 muxing with spec-valid Constrained Baseline H.264 samples by default,
+     * keeping optional FFmpeg remux available only when explicitly requested.
      */
     public static byte[] buildFragmentedMp4(byte[] annexB, boolean allowFfmpeg) {
         byte[] safeAnnexB = (annexB == null || annexB.length < 8)
                 ? buildH264AccessUnit("local", 1L, System.currentTimeMillis())
                 : annexB;
-        if (allowFfmpeg && isFfmpegAvailable()) {
-            byte[] remuxed = tryFfmpegRemuxFmp4(safeAnnexB);
+        return buildFragmentedMp4(List.of(safeAnnexB), 10, allowFfmpeg);
+    }
+
+    public static byte[] buildFragmentedMp4(List<byte[]> annexBFrames, int fps, boolean allowFfmpeg) {
+        List<byte[]> safeFrames = (annexBFrames == null || annexBFrames.isEmpty())
+                ? List.of(buildH264AccessUnit("local", 1L, System.currentTimeMillis()))
+                : annexBFrames;
+        if (allowFfmpeg && safeFrames.size() == 1 && isFfmpegAvailable()) {
+            byte[] remuxed = tryFfmpegRemuxFmp4(safeFrames.get(0));
             if (remuxed != null && remuxed.length > 32) return remuxed;
         }
-        return buildPureJavaFragmentedMp4(safeAnnexB);
+        return buildPureJavaFragmentedMp4(safeFrames, fps);
     }
 
     private static byte[] tryFfmpegRemuxFmp4(byte[] annexB) {
@@ -472,27 +696,48 @@ public final class SyntheticMediaCodec {
         }
     }
 
-    /** Pure-Java ISO BMFF fMP4 container carrying the actual AVCC-converted H.264 NAL units. */
+    /** Pure-Java ISO BMFF fMP4 container carrying a single AVCC H.264 access unit. */
     public static byte[] buildPureJavaFragmentedMp4(byte[] annexB) {
-        List<byte[]> nals = extractAnnexBNals(annexB);
+        return buildPureJavaFragmentedMp4(List.of(annexB), 10);
+    }
+
+    /** Pure-Java ISO BMFF fMP4 container carrying one or more real AVCC-converted H.264 IDR access units. */
+    public static byte[] buildPureJavaFragmentedMp4(List<byte[]> annexBFrames, int fps) {
+        int safeFps = Math.max(1, Math.min(30, fps));
+        int sampleDuration = 90000 / safeFps;
         byte[] sps = BASELINE_SPS;
         byte[] pps = BASELINE_PPS;
-        ByteArrayOutputStream avccSamples = new ByteArrayOutputStream();
-        for (byte[] nal : nals) {
-            if (nal.length == 0) continue;
-            int type = nal[0] & 0x1F;
-            if (type == 7) sps = nal;
-            else if (type == 8) pps = nal;
-            // Length-prefixed AVCC sample unit
-            avccSamples.write((nal.length >>> 24) & 0xFF);
-            avccSamples.write((nal.length >>> 16) & 0xFF);
-            avccSamples.write((nal.length >>> 8) & 0xFF);
-            avccSamples.write(nal.length & 0xFF);
-            avccSamples.writeBytes(nal);
+        List<byte[]> samples = new ArrayList<>(annexBFrames.size());
+        ByteArrayOutputStream mdatBody = new ByteArrayOutputStream();
+
+        for (byte[] annexB : annexBFrames) {
+            if (annexB == null || annexB.length == 0) continue;
+            List<byte[]> nals = extractAnnexBNals(annexB);
+            ByteArrayOutputStream avccSample = new ByteArrayOutputStream();
+            for (byte[] nal : nals) {
+                if (nal.length == 0) continue;
+                int type = nal[0] & 0x1F;
+                if (type == 7) {
+                    sps = nal;
+                    continue;
+                }
+                if (type == 8) {
+                    pps = nal;
+                    continue;
+                }
+                avccSample.write((nal.length >>> 24) & 0xFF);
+                avccSample.write((nal.length >>> 16) & 0xFF);
+                avccSample.write((nal.length >>> 8) & 0xFF);
+                avccSample.write(nal.length & 0xFF);
+                avccSample.writeBytes(nal);
+            }
+            byte[] sampleBytes = avccSample.toByteArray();
+            if (sampleBytes.length == 0) sampleBytes = annexB;
+            samples.add(sampleBytes);
+            mdatBody.writeBytes(sampleBytes);
         }
-        byte[] sampleBytes = avccSamples.toByteArray();
-        if (sampleBytes.length == 0) {
-            sampleBytes = annexB;
+        if (samples.isEmpty()) {
+            return buildPureJavaFragmentedMp4(List.of(buildH264AccessUnit("local", 1L, System.currentTimeMillis())), safeFps);
         }
 
         byte[] ftyp = box("ftyp", concat(
@@ -512,7 +757,7 @@ public final class SyntheticMediaCodec {
                 int32(0x00010000), int32(0), int32(0),
                 int32(0), int32(0x00010000), int32(0),
                 int32(0), int32(0), int32(0x40000000),
-                int32(160 << 16), int32(90 << 16)));
+                int32(VIDEO_WIDTH << 16), int32(VIDEO_HEIGHT << 16)));
 
         byte[] mdhd = fullBox("mdhd", 0, 0, concat(
                 int32(0), int32(0), int32(90000), int32(0), int16(0x55C4), int16(0)));
@@ -525,7 +770,7 @@ public final class SyntheticMediaCodec {
         ByteArrayOutputStream avcCBody = new ByteArrayOutputStream();
         avcCBody.write(1); // configurationVersion
         avcCBody.write(sps.length > 1 ? sps[1] : 0x42);
-        avcCBody.write(sps.length > 2 ? sps[2] : (byte) 0xE0);
+        avcCBody.write(sps.length > 2 ? sps[2] : (byte) 0xC0);
         avcCBody.write(sps.length > 3 ? sps[3] : 0x1E);
         avcCBody.write(0xFF); // 4-byte NAL length
         avcCBody.write(0xE1); // 1 SPS
@@ -539,7 +784,7 @@ public final class SyntheticMediaCodec {
 
         byte[] avc1 = box("avc1", concat(
                 new byte[6], int16(1), new byte[16],
-                int16(160), int16(90), int32(0x00480000), int32(0x00480000),
+                int16(VIDEO_WIDTH), int16(VIDEO_HEIGHT), int32(0x00480000), int32(0x00480000),
                 int32(0), int16(1), new byte[32], int16(0x0018), int16(0xFFFF),
                 box("avcC", avcCBody.toByteArray())));
         byte[] stsd = fullBox("stsd", 0, 0, concat(int32(1), avc1));
@@ -551,20 +796,33 @@ public final class SyntheticMediaCodec {
         byte[] minf = box("minf", concat(vmhd, dinf, stbl));
         byte[] mdia = box("mdia", concat(mdhd, hdlr, minf));
         byte[] trak = box("trak", concat(tkhd, mdia));
-        byte[] trex = fullBox("trex", 0, 0, concat(int32(1), int32(1), int32(9000), int32(0), int32(0)));
+        // default_sample_flags = 0x02000000 marks every I_PCM sample as an independent IDR sync frame
+        byte[] trex = fullBox("trex", 0, 0, concat(int32(1), int32(1), int32(sampleDuration), int32(0), int32(0x02000000)));
         byte[] mvex = box("mvex", trex);
         byte[] moov = box("moov", concat(mvhd, trak, mvex));
 
         byte[] mfhd = fullBox("mfhd", 0, 0, int32(1));
-        byte[] tfhd = fullBox("tfhd", 0, 0x020000, int32(1)); // default-base-is-moof
+        byte[] tfhd = fullBox("tfhd", 0, 0x020028, concat(int32(1), int32(sampleDuration), int32(0x02000000)));
         byte[] tfdt = fullBox("tfdt", 1, 0, new byte[8]);
-        // trun with data_offset_present (0x01) + sample_size_present (0x200)
-        byte[] trunPlaceholder = fullBox("trun", 0, 0x000201, concat(int32(1), int32(0), int32(sampleBytes.length)));
+
+        ByteArrayOutputStream trunBody = new ByteArrayOutputStream(8 + samples.size() * 4);
+        trunBody.writeBytes(int32(samples.size()));
+        trunBody.writeBytes(int32(0)); // data_offset placeholder
+        for (byte[] sample : samples) {
+            trunBody.writeBytes(int32(sample.length));
+        }
+        byte[] trunPlaceholder = fullBox("trun", 0, 0x000201, trunBody.toByteArray());
         int moofSize = 8 + mfhd.length + (8 + tfhd.length + tfdt.length + trunPlaceholder.length);
-        byte[] trun = fullBox("trun", 0, 0x000201, concat(int32(1), int32(moofSize + 8), int32(sampleBytes.length)));
+        ByteArrayOutputStream trunFinal = new ByteArrayOutputStream(8 + samples.size() * 4);
+        trunFinal.writeBytes(int32(samples.size()));
+        trunFinal.writeBytes(int32(moofSize + 8));
+        for (byte[] sample : samples) {
+            trunFinal.writeBytes(int32(sample.length));
+        }
+        byte[] trun = fullBox("trun", 0, 0x000201, trunFinal.toByteArray());
         byte[] traf = box("traf", concat(tfhd, tfdt, trun));
         byte[] moof = box("moof", concat(mfhd, traf));
-        byte[] mdat = box("mdat", sampleBytes);
+        byte[] mdat = box("mdat", mdatBody.toByteArray());
 
         return concat(ftyp, moov, moof, mdat);
     }

@@ -49,10 +49,15 @@ for path in "${entries[@]}"; do
 done
 [[ "$common" ]] || { echo 'Required native sip-common jar not found'; exit 4; }
 got="$(sha256sum "$common" | awk '{print $1}')"
-# The two short development samples also support this pinned released SDK.
+# The two short development samples also support the pinned released SDKs (1.8.10 legacy pin,
+# and 1.8.12 committed in docs/acceptance/contracts/full-1.txt & full-2.txt, commit e49da0f).
+# Local debugging scope only; smoke/acceptance still strictly require sdk_sha (1.8.10 candidate).
 released_sha=ebfd347162049dbcc1e26cf3fe13a2feccae7f74eb4161dd86672e61e020cd91
-if [[ ( "$mode" == single || "$mode" == pair ) && "$got" == "$released_sha" ]]; then
- sdk_sha=$released_sha
+released_1812_sha=a74f8bc60a6d41a39058c6c311e6477977e6ebdb686727898c779fd5a498ca3f
+if [[ "$mode" == single || "$mode" == pair ]]; then
+ if [[ "$got" == "$released_sha" ]]; then sdk_sha=$released_sha
+ elif [[ "$got" == "$released_1812_sha" ]]; then sdk_sha=$released_1812_sha
+ fi
 fi
 [[ "$got" == "$sdk_sha" ]] || { printf 'Wrong Sip-Proxy candidate:\n expected %s\n got      %s\n' "$sdk_sha" "$got"; exit 4; }
 [[ -d "$out_parent" ]] || { echo 'SIP_EVIDENCE_ROOT must be an existing writable directory'; exit 4; }
@@ -80,11 +85,24 @@ for ((i=0;i<100;i++)); do
 done
 grep -q "tcp://127.0.0.1:$port 启动成功" sdk.log
 python3 -B "$src/watch_tcp.py" "$p" >usage.jsonl & watch=$!
+# GNU timeout is a safety bound only; DS_NATIVE_TIMEOUT_BIN may point at it (e.g. gtimeout on macOS),
+# otherwise fall back to a portable perl alarm (alarm survives exec).
+timeout_bin=${DS_NATIVE_TIMEOUT_BIN:-}
+if [[ -z "$timeout_bin" ]]; then
+ if command -v timeout >/dev/null 2>&1; then timeout_bin=timeout
+ elif command -v gtimeout >/dev/null 2>&1; then timeout_bin=gtimeout
+ fi
+fi
+run_bounded() {
+ if [[ -n "$timeout_bin" ]]; then "$timeout_bin" "$@"
+ else perl -e '$s=shift; alarm $s; exec @ARGV or die "exec failed: $!\n"' "$@"
+ fi
+}
 set +e
 if [[ ${SIP_CONSOLE_PASSWORD_STDIN:-} == 1 ]]; then
- timeout "$duration" python3 -B "$src/stable_tcp_pointplay.py" "$mode" >wire.jsonl < <(printf '%s\n' "$fixture_password")
+ run_bounded "$duration" python3 -B "$src/stable_tcp_pointplay.py" "$mode" >wire.jsonl < <(printf '%s\n' "$fixture_password")
 else
- timeout "$duration" python3 -B "$src/stable_tcp_pointplay.py" "$mode" >wire.jsonl
+ run_bounded "$duration" python3 -B "$src/stable_tcp_pointplay.py" "$mode" >wire.jsonl
 fi
 rc=$?
 unset fixture_password

@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.lunasaw.devicesimulator.core.Coordinator;
 import io.github.lunasaw.devicesimulator.gb.SingleGbWeb;
+import io.github.lunasaw.devicesimulator.v2.http.V2HttpHandler;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -21,6 +22,9 @@ public final class ConsoleServer implements AutoCloseable {
     private final SingleGbWeb manual;
     private final Coordinator coordinator;
     private final NativeRuns nativeRuns;
+    /** Optional DS2 control plane (/sim/v2/*); null keeps the console-only entry. */
+    private final V2HttpHandler v2Handler;
+    private final String pageToken;
     private final Object mutation = new Object();
     private final ObjectMapper json = new ObjectMapper();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2,4,30,TimeUnit.SECONDS,
@@ -30,7 +34,12 @@ public final class ConsoleServer implements AutoCloseable {
         this(port,c,null);
     }
     ConsoleServer(int port, Coordinator c, NativeRuns n) throws IOException {
+        this(port,c,n,null,null);
+    }
+    ConsoleServer(int port, Coordinator c, NativeRuns n, V2HttpHandler v2, String v2PageToken) throws IOException {
         coordinator = c; nativeRuns=n;
+        v2Handler=v2;
+        pageToken=v2==null || v2PageToken==null ? "" : v2PageToken;
         server=HttpServer.create(new InetSocketAddress("1".equals(System.getenv("DS_CONTAINER_HTTP"))?"0.0.0.0":"127.0.0.1",port),32);
         server.createContext("/",this::exchange);
         server.setExecutor(workers);
@@ -43,6 +52,12 @@ public final class ConsoleServer implements AutoCloseable {
     public int port() { return server.getAddress().getPort(); }
 
     private void exchange(HttpExchange request) throws IOException {
+        String rawPath=request.getRequestURI().getRawPath();
+        if(v2Handler!=null && rawPath!=null && rawPath.startsWith(ControlServer.V2_ROOT)) {
+            // Same pipeline as the instance console: loopback Host/Origin checks, page token, strict schema.
+            try(request) { v2Handler.handle(request, port()); }
+            return;
+        }
         try(request) {
             String host=request.getRequestHeaders().getFirst("Host");
             String origin=request.getRequestHeaders().getFirst("Origin");
@@ -55,7 +70,7 @@ public final class ConsoleServer implements AutoCloseable {
             String path=request.getRequestURI().getPath(), method=request.getRequestMethod();
             if(path.equals("/api/status") && method.equals("GET")) { reply(request,200,coordinator.snapshot()); return; }
             if(path.startsWith("/api/native/")) { nativeExchange(request,path,method); return; }
-            if(method.equals("GET") && WebAppAssets.tryServe(request, path, "", "console")) {
+            if(method.equals("GET") && WebAppAssets.tryServe(request, path, pageToken, v2Handler!=null ? "v2" : "console")) {
                 return;
             }
             if(!method.equals("POST")) { reply(request,404,Map.of("error","NOT_FOUND"));return; }

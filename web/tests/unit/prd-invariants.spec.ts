@@ -62,14 +62,14 @@ describe('PRD behavioral invariants & Review Focus', () => {
     const labStore = useLabStore();
     const first = await labStore.openOrReuseLab('scene-default', 'view-1', {
       protocol: 'GB28181',
-      initiator: { kind: 'PEER', id: 'peer-gb-upper-local', name: '本地上级' },
-      responder: { kind: 'DEVICE', id: 'dev-ipc-001', name: 'IPC-001' },
+      initiator: { kind: 'DEVICE', id: 'dev-ipc-001', sceneId: 'scene-default' },
+      responder: { kind: 'PEER', id: 'peer-gb-upper-local', sceneId: 'scene-default' },
       channelId: 'ch-01',
     });
     const second = await labStore.openOrReuseLab('scene-default', 'view-1', {
       protocol: 'GB28181',
-      initiator: { kind: 'PEER', id: 'peer-gb-upper-local', name: '本地上级' },
-      responder: { kind: 'DEVICE', id: 'dev-ipc-001', name: 'IPC-001' },
+      initiator: { kind: 'DEVICE', id: 'dev-ipc-001', sceneId: 'scene-default' },
+      responder: { kind: 'PEER', id: 'peer-gb-upper-local', sceneId: 'scene-default' },
       channelId: 'ch-01',
     });
     expect(first?.lab.labId).toBe(second?.lab.labId);
@@ -77,8 +77,8 @@ describe('PRD behavioral invariants & Review Focus', () => {
 
     await labStore.openOrReuseLab('scene-default', 'view-1', {
       protocol: 'GB28181',
-      initiator: { kind: 'PEER', id: 'peer-gb-upper-local', name: '本地上级' },
-      responder: { kind: 'DEVICE', id: 'dev-ipc-001', name: 'IPC-001' },
+      initiator: { kind: 'DEVICE', id: 'dev-ipc-001', sceneId: 'scene-default' },
+      responder: { kind: 'PEER', id: 'peer-gb-upper-local', sceneId: 'scene-default' },
       channelId: 'ch-02',
     });
     expect(labStore.tabs).toHaveLength(2);

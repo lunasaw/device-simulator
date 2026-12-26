@@ -99,10 +99,10 @@ test.describe('Device Simulator Vben Web Functional Replay (Offline Frozen Contr
     await page.locator('.ant-modal-close').click();
     await expect(page.getByText('纯只读提取')).toBeHidden();
 
-    // Test Center: verify Ephemeral + Fixed defaults
+    // Test Center: verify Temporary + Fixed defaults (OpenAPI DS2Pressure enum)
     await navTo(page, '测试中心');
     await expect(page.getByRole('heading', { name: '测试中心' })).toBeVisible();
-    await expect(page.getByTestId('pressure-source-radio').locator('input[value="EPHEMERAL"]')).toBeChecked();
+    await expect(page.getByTestId('pressure-source-radio').locator('input[value="TEMPORARY"]')).toBeChecked();
     await expect(page.getByTestId('pressure-identity-radio').locator('input[value="FIXED"]')).toBeChecked();
 
     // Scenes: Page Decision 11 (no scene export button)

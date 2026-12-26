@@ -85,7 +85,7 @@ class M7ReportAndRuntimeTest {
 
         try (OperationEngine ops = new OperationEngine(store, runtime.instanceId(), runtime.runId())) {
             // Create temporary scene S2, add device + peer, run compatibility test -> auto-creates report
-            ObjectNode scOp = await(ops, scenes.createScene(ops, "sc-1", "fp-sc1", "可删验收场景", "验收后删除场景"));
+            ObjectNode scOp = await(ops, scenes.createScene(ops, "sc-1", "fp-sc1", "可删验收场景", "EMPTY"));
             String s2 = scOp.path("sceneId").asText();
             String devS2 = devices.createDeviceDirectly(s2, StrictJson.obj().put("templateId", "fixed").put("startNow", true), null);
             String peerS2 = peers.createPeerDirectly(s2, StrictJson.obj().put("name", "国标上级").put("source", "LOCAL").put("role", "GB_UPPER"), true);

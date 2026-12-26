@@ -56,6 +56,10 @@ function statusText(state: string): string {
   switch (state) {
     case 'SUCCEEDED':
       return '通过';
+    case 'PRESENTED':
+      return '播放器已呈现';
+    case 'PRESENTED_HISTORY':
+      return '曾呈现（已停播）';
     case 'TIMEOUT':
       return '超时';
     case 'FAILED':
@@ -66,9 +70,35 @@ function statusText(state: string): string {
       return '未开始';
     case 'SKIPPED':
       return '跳过';
+    case 'SENT':
+      return '已发送';
+    case 'LOCAL':
+      return '本地记录';
     default:
       return state;
   }
+}
+
+function stepsOf(ev: Record<string, unknown>): Array<Record<string, unknown>> {
+  return Array.isArray(ev.steps) && ev.steps.length ? (ev.steps as Array<Record<string, unknown>>) : [ev];
+}
+
+function detailFieldsOf(ev: Record<string, unknown> | null): Array<{ key: string; value: string }> {
+  if (!ev || !Array.isArray(ev.fields)) return [];
+  return (ev.fields as Array<{ key?: unknown; value?: unknown }>)
+    .filter((f) => f && f.key !== undefined && f.value !== undefined)
+    .map((f) => ({ key: String(f.key), value: String(f.value) }));
+}
+
+function stepArrow(step: Record<string, unknown>, group: Record<string, unknown>): string {
+  const stepFrom = String(step.from || '');
+  const groupFrom = String(group.from || '');
+  if (step.direction === 'INBOUND' || (groupFrom && stepFrom && stepFrom !== groupFrom)) return '←';
+  return '→';
+}
+
+function stepRowKey(step: Record<string, unknown>, idx: number): string {
+  return String(step.evidenceId || step.seq || idx);
 }
 </script>
 
@@ -146,7 +176,9 @@ function statusText(state: string): string {
                       ? 'green'
                       : ev.status === 'FAILED' || ev.status === 'TIMEOUT'
                         ? 'red'
-                        : 'orange'
+                        : ev.status === 'LOCAL'
+                          ? 'blue'
+                          : 'orange'
                   "
                   class="m-0 text-xs"
                 >
@@ -184,36 +216,49 @@ function statusText(state: string): string {
         <!-- 5-stage progress pills when present -->
         <div v-if="Array.isArray(ev.stages) && ev.stages.length" class="flex flex-wrap gap-1.5 pl-6">
           <span
-            v-for="st in ev.stages as DS2Stage[]"
+            v-for="st in ev.stages as Array<DS2Stage & { detail?: string }>"
             :key="st.name"
             class="ds-stage-pill"
-            :data-state="st.state"
+            :data-state="st.state === 'PRESENTED' ? 'SUCCEEDED' : st.state === 'PRESENTED_HISTORY' ? 'LOCAL' : st.state"
+            :title="
+              st.state === 'PRESENTED'
+                ? '由当前浏览器 video 元素解码并呈现真实帧确认（后端原始证据保持 UNCONFIRMED）'
+                : st.state === 'PRESENTED_HISTORY'
+                  ? '该会话停播前曾在本标签页真实呈现过画面；后端原始 session.stages[PRESENT] 保持 UNCONFIRMED'
+                  : undefined
+            "
           >
             <span>{{ stageLabels[st.name] || st.name }}</span>
             <span>· {{ statusText(st.state) }}</span>
+            <span v-if="st.detail" class="ds-mono opacity-85">{{ st.detail }}</span>
             <span v-if="st.durationMs !== undefined" class="ds-mono opacity-75">{{ st.durationMs }}ms</span>
           </span>
         </div>
 
-        <!-- Layer 2: Inline Compact 2-Column Sequence Diagram -->
+        <!-- Layer 2: Inline Compact Sequence Diagram (all real captured rows) -->
         <div
           v-if="expandedIds[String(ev.evidenceId || ev.seq)]"
-          class="ml-6 mt-2 p-2.5 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] text-xs space-y-2"
+          class="ml-6 mt-2 p-2.5 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] text-xs space-y-1"
         >
           <div class="grid grid-cols-3 font-medium text-[var(--ds-text-muted)] border-b border-[var(--ds-border)] pb-1">
             <span>{{ ev.from || '发起端' }}</span>
-            <span class="text-center">方向与消息</span>
+            <span class="text-center">方向与消息（共 {{ stepsOf(ev).length }} 条）</span>
             <span class="text-right">{{ ev.to || '对端' }}</span>
           </div>
           <div
+            v-for="(step, sIdx) in stepsOf(ev)"
+            :key="stepRowKey(step, sIdx)"
             class="grid grid-cols-3 items-center py-1 px-1.5 rounded hover:bg-[var(--ds-primary-soft)] cursor-pointer"
-            @click="detailEvent = ev"
+            @click="detailEvent = step"
           >
-            <span class="ds-mono text-[11px]">+{{ ev.durationMs || 0 }}ms</span>
+            <span class="ds-mono text-[11px]">+{{ step.durationMs ?? 0 }}ms</span>
             <span class="text-center font-medium text-[var(--ds-primary)]">
-              {{ ev.direction === 'INBOUND' ? '←' : '→' }} {{ ev.messageName || ev.action }}
+              {{ stepArrow(step, ev) }} {{ step.messageName || step.action }}
+              <span v-if="step.protocol" class="opacity-60 text-[10px] ml-1">{{ step.protocol }}</span>
             </span>
-            <span class="text-right ds-caption">点击查脱敏原文</span>
+            <span class="text-right ds-caption">
+              {{ step.raw ? '查看脱敏原文' : '无原始报文' }}
+            </span>
           </div>
         </div>
       </div>
@@ -235,10 +280,22 @@ function statusText(state: string): string {
             <span class="ds-mono">{{ detailEvent.operationId || '-' }} / {{ detailEvent.sessionId || '-' }}</span>
           </a-descriptions-item>
         </a-descriptions>
+        <div v-if="detailFieldsOf(detailEvent).length">
+          <div class="font-medium mb-1">结构化观测字段</div>
+          <a-descriptions :column="1" size="small" bordered>
+            <a-descriptions-item
+              v-for="f in detailFieldsOf(detailEvent)"
+              :key="f.key"
+              :label="f.key"
+            >
+              <span class="ds-mono break-all">{{ f.value }}</span>
+            </a-descriptions-item>
+          </a-descriptions>
+        </div>
         <div>
-          <div class="font-medium mb-1">脱敏报文原文（口令与认证头已自动脱敏）</div>
-          <pre class="p-3 rounded-lg bg-slate-950 text-slate-100 ds-mono overflow-x-auto text-[11px]">{{
-            detailEvent.raw || '（无原始报文体）'
+          <div class="font-medium mb-1">脱敏原始报文（仅展示实际采集的协议报文；未采集时留空）</div>
+          <pre class="p-3 rounded-lg bg-slate-950 text-slate-100 ds-mono overflow-x-auto text-[11px] whitespace-pre-wrap">{{
+            detailEvent.raw || '（未采集原始协议报文：当前仅记录观测摘要，不以 loopback 状态对象伪造报文体）'
           }}</pre>
         </div>
       </div>
@@ -253,18 +310,33 @@ function statusText(state: string): string {
       @cancel="zoomedEvent = null"
     >
       <div v-if="zoomedEvent" class="space-y-3 text-xs">
-        <div class="font-medium text-sm">{{ zoomedEvent.summary }}</div>
-        <div class="p-4 rounded-xl bg-[var(--ds-canvas)] border border-[var(--ds-border)] space-y-3">
-          <div class="flex justify-between font-semibold">
+        <div class="font-medium text-sm">{{ zoomedEvent.action }} · {{ zoomedEvent.summary }}</div>
+        <div class="p-4 rounded-xl bg-[var(--ds-canvas)] border border-[var(--ds-border)] space-y-2">
+          <div class="grid grid-cols-3 font-semibold pb-1 border-b border-[var(--ds-border)]">
             <span>{{ zoomedEvent.from || '发起端' }}</span>
-            <span>{{ zoomedEvent.to || '对端' }}</span>
+            <span class="text-center">实际交互序列（{{ stepsOf(zoomedEvent).length }} 条）</span>
+            <span class="text-right">{{ zoomedEvent.to || '对端' }}</span>
           </div>
-          <div class="border-t border-dashed border-[var(--ds-primary)] py-2 text-center ds-mono">
-            {{ zoomedEvent.messageName || zoomedEvent.action }}（{{ zoomedEvent.durationMs || 0 }}ms）
+          <div
+            v-for="(step, sIdx) in stepsOf(zoomedEvent)"
+            :key="stepRowKey(step, sIdx)"
+            class="space-y-1.5 py-2 border-b border-dashed border-[var(--ds-border)] last:border-b-0"
+          >
+            <div class="grid grid-cols-3 items-center gap-2 cursor-pointer" @click="detailEvent = step">
+              <span class="ds-mono text-[11px]">+{{ step.durationMs ?? 0 }}ms</span>
+              <span class="text-center ds-mono font-medium text-[var(--ds-primary)]">
+                {{ stepArrow(step, zoomedEvent) }} {{ step.messageName || step.action }}
+              </span>
+              <span class="text-right ds-caption">{{ step.protocol || '-' }} · {{ step.observation || '-' }}</span>
+            </div>
+            <pre
+              v-if="step.raw"
+              class="p-2.5 rounded-lg bg-slate-950 text-slate-100 ds-mono overflow-x-auto text-[11px] whitespace-pre-wrap"
+            >{{ step.raw }}</pre>
+            <div v-else class="text-[11px] text-[var(--ds-text-muted)] text-center">
+              （未采集原始协议报文：当前仅记录观测摘要，不以 loopback 状态对象伪造报文体）
+            </div>
           </div>
-          <pre class="p-3 rounded-lg bg-slate-950 text-slate-100 ds-mono overflow-x-auto text-[11px]">{{
-            zoomedEvent.raw || ''
-          }}</pre>
         </div>
       </div>
     </a-modal>

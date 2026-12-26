@@ -19,6 +19,13 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Shared physical state: serialized PTZ queue, alarms & deliveries, WGS84 position/track, scoped faults, and archive segments. */
 public final class PhysicalStateService {
+    @FunctionalInterface
+    public interface AlarmObserver {
+        void onAlarm(String sceneId, String labId, String opId, String deviceId, String channelId,
+                     String alarmId, String action, String type,
+                     List<io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence> deliveries);
+    }
+
     private final DeviceService devices;
     private final StagedFileStore files;
     private final Clock clock;
@@ -27,6 +34,7 @@ public final class PhysicalStateService {
     private final AtomicLong faultSeq = new AtomicLong();
     private final AtomicLong segSeq = new AtomicLong();
     private volatile PlanEngine plans;
+    private volatile AlarmObserver alarmObserver;
 
     public PhysicalStateService(DeviceService devices, StagedFileStore files, Clock clock) {
         this.devices = devices;
@@ -36,6 +44,7 @@ public final class PhysicalStateService {
     }
 
     public void setPlanEngine(PlanEngine plans) { this.plans = plans; }
+    public void setAlarmObserver(AlarmObserver observer) { this.alarmObserver = observer; }
 
     public synchronized void clearAll() {
         faultsByDevice.clear();
@@ -141,7 +150,7 @@ public final class PhysicalStateService {
             synchronized (devices) {
                 DeviceService.DeviceRecord rec = devices.requireRecord(sceneId, deviceId);
                 rec.position = (ObjectNode) body.path("point").deepCopy();
-                rec.trajectory = StrictJson.obj().put("state", "MANUAL").put("pointIndex", 0).put("progress", 0.0);
+                rec.trajectory = StrictJson.obj().put("state", "STOPPED").put("mode", "MANUAL").put("pointIndex", 0);
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
                 return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", deviceId));
@@ -162,16 +171,21 @@ public final class PhysicalStateService {
                 DeviceService.DeviceRecord rec = devices.requireRecord(sceneId, deviceId);
                 String action = body.path("action").asText();
                 JsonNode pts = rec.active.path("track").path("points");
-                if (rec.trajectory == null) rec.trajectory = StrictJson.obj().put("state", "IDLE").put("pointIndex", 0).put("progress", 0.0);
+                String mode = rec.active.path("track").path("mode").asText("FIXED");
+                if (rec.trajectory == null) {
+                    rec.trajectory = StrictJson.obj().put("state", "STOPPED").put("mode", mode).put("pointIndex", 0);
+                } else {
+                    rec.trajectory.put("mode", mode);
+                }
                 switch (action) {
                     case "START" -> {
                         int nextIdx = Math.min(rec.trajectory.path("pointIndex").asInt(0) + (pts.size() > 1 ? 1 : 0), Math.max(0, pts.size() - 1));
-                        rec.trajectory.put("state", "MOVING").put("pointIndex", nextIdx).put("progress", pts.size() <= 1 ? 1.0 : (double) nextIdx / (pts.size() - 1));
+                        rec.trajectory.put("state", "MOVING").put("pointIndex", nextIdx);
                         if (pts.size() > nextIdx) rec.position = (ObjectNode) pts.get(nextIdx).deepCopy();
                     }
                     case "PAUSE" -> rec.trajectory.put("state", "PAUSED");
                     case "STOP" -> {
-                        rec.trajectory.put("state", "IDLE").put("pointIndex", 0).put("progress", 0.0);
+                        rec.trajectory.put("state", "STOPPED").put("pointIndex", 0);
                         if (pts.size() > 0) rec.position = (ObjectNode) pts.get(0).deepCopy();
                     }
                     default -> throw V2Exception.invalidInput("无效轨迹动作: " + action, "/action");
@@ -217,7 +231,9 @@ public final class PhysicalStateService {
                 rec.revision++;
                 rec.activeRevision = rec.revision;
                 rec.position = (ObjectNode) track.path("points").get(0).deepCopy();
-                rec.trajectory = StrictJson.obj().put("state", "IDLE").put("pointIndex", 0).put("progress", 0.0);
+                rec.trajectory = StrictJson.obj().put("state", "STOPPED")
+                        .put("mode", track.path("mode").asText("FIXED"))
+                        .put("pointIndex", 0);
                 devices.persistDeviceLocked(rec);
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
@@ -284,28 +300,56 @@ public final class PhysicalStateService {
                 DeviceService.DeviceRecord rec = devices.requireRecord(sceneId, deviceId);
                 List<ObjectNode> list = rec.alarmsByChannel.computeIfAbsent(channelId, k -> new ArrayList<>());
                 String alarmId;
-                if ("TRIGGER".equals(body.path("action").asText())) {
+                String action = body.path("action").asText();
+                String alarmType = body.path("type").asText("");
+                String labId = body.hasNonNull("labId") ? body.path("labId").asText(null) : null;
+                List<io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence> deliveryEvidence = new ArrayList<>();
+                if ("TRIGGER".equals(action)) {
                     alarmId = "AL" + alarmSeq.incrementAndGet();
                     ObjectNode al = StrictJson.obj()
                             .put("alarmId", alarmId)
                             .put("channelId", channelId)
-                            .put("type", body.path("type").asText())
+                            .put("type", alarmType)
                             .put("state", "ACTIVE")
                             .put("changedAt", StrictJson.formatUtc(clock.instant()));
                     ArrayNode delivs = al.putArray("deliveries");
-                    List<ObjectNode> gwDeliveries = devices.deviceGateway().deliverAlarm(
-                            sceneId, deviceId, channelId, al.deepCopy(), new ArrayList<>(rec.bindingsByPeer.values()));
-                    if (gwDeliveries != null) {
-                        gwDeliveries.forEach(d -> delivs.add(d.deepCopy()));
+                    List<ObjectNode> bindingsList = new ArrayList<>(rec.bindingsByPeer.values());
+                    var detailed = devices.deviceGateway().deliverAlarmDetailed(
+                            sceneId, deviceId, channelId, al.deepCopy(), bindingsList);
+                    if (detailed != null) {
+                        deliveryEvidence.addAll(detailed);
+                        for (var ev : detailed) {
+                            ObjectNode d = StrictJson.obj()
+                                    .put("protocol", ev.protocol())
+                                    .put("state", ev.state())
+                                    .put("sentAt", ev.sentAt());
+                            d.set("target", StrictJson.obj().put("kind", "PEER").put("id", ev.peerId()).put("sceneId", sceneId));
+                            delivs.add(d);
+                        }
                     } else {
-                        for (ObjectNode b : rec.bindingsByPeer.values()) {
-                            if ("REGISTERED".equals(b.path("state").asText())) {
-                                ObjectNode d = StrictJson.obj()
-                                        .put("protocol", "GB28181")
-                                        .put("state", "SENT")
-                                        .put("sentAt", StrictJson.formatUtc(clock.instant()));
-                                d.set("target", StrictJson.obj().put("kind", "PEER").put("id", b.path("peerId").asText()).put("sceneId", sceneId));
-                                delivs.add(d);
+                        List<ObjectNode> gwDeliveries = devices.deviceGateway().deliverAlarm(
+                                sceneId, deviceId, channelId, al.deepCopy(), bindingsList);
+                        if (gwDeliveries != null) {
+                            for (ObjectNode d : gwDeliveries) {
+                                delivs.add(d.deepCopy());
+                                deliveryEvidence.add(new io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence(
+                                        d.path("target").path("id").asText(""), "", d.path("protocol").asText("GB28181"),
+                                        d.path("state").asText("SENT"), null, 0L, null, d.path("sentAt").asText(StrictJson.nowUtc())));
+                            }
+                        } else {
+                            for (ObjectNode b : bindingsList) {
+                                if ("REGISTERED".equals(b.path("state").asText())) {
+                                    String sentAt = StrictJson.formatUtc(clock.instant());
+                                    String pid = b.path("peerId").asText();
+                                    ObjectNode d = StrictJson.obj()
+                                            .put("protocol", "GB28181")
+                                            .put("state", "SENT")
+                                            .put("sentAt", sentAt);
+                                    d.set("target", StrictJson.obj().put("kind", "PEER").put("id", pid).put("sceneId", sceneId));
+                                    delivs.add(d);
+                                    deliveryEvidence.add(new io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence(
+                                            pid, b.path("bindingId").asText(""), "GB28181", "SENT", null, 0L, null, sentAt));
+                                }
                             }
                         }
                     }
@@ -314,11 +358,16 @@ public final class PhysicalStateService {
                     alarmId = body.path("alarmId").asText();
                     for (ObjectNode al : list) {
                         if (alarmId.equals(al.path("alarmId").asText())) {
+                            if (alarmType.isBlank()) alarmType = al.path("type").asText("ALARM");
                             al.put("state", "CLEARED").put("changedAt", StrictJson.formatUtc(clock.instant()));
                         }
                     }
                     devices.deviceGateway().onPhysicalChange(deviceId, "alarm", channelId,
                             StrictJson.obj().put("alarmId", alarmId).put("state", "CLEARED"));
+                }
+                AlarmObserver obs = this.alarmObserver;
+                if (obs != null) {
+                    obs.onAlarm(sceneId, labId, handle.operationId(), deviceId, channelId, alarmId, action, alarmType, deliveryEvidence);
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", StrictJson.obj().put("kind", "ALARM").put("id", alarmId)

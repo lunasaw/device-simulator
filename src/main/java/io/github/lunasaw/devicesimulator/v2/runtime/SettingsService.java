@@ -21,6 +21,8 @@ public final class SettingsService {
     private final InstanceRuntime runtime;
     private final PlanEngine plans;
     private final Consumer<ObjectNode> runtimeApplier;
+    private volatile Consumer<ObjectNode> dynamicRuntimeApplier;
+    private volatile java.util.function.Function<ObjectNode, List<ObjectNode>> settingsValidator;
     private ObjectNode active;
     private ObjectNode saved;
     private long revision;
@@ -81,6 +83,20 @@ public final class SettingsService {
         return cfg;
     }
 
+    public synchronized void setRuntimeApplier(Consumer<ObjectNode> applier) {
+        this.dynamicRuntimeApplier = applier;
+    }
+
+    public synchronized void setSettingsValidator(java.util.function.Function<ObjectNode, List<ObjectNode>> validator) {
+        this.settingsValidator = validator;
+    }
+
+    private void invokeRuntimeApplier(ObjectNode cfg) {
+        runtimeApplier.accept(cfg.deepCopy());
+        Consumer<ObjectNode> dyn = dynamicRuntimeApplier;
+        if (dyn != null) dyn.accept(cfg.deepCopy());
+    }
+
     public synchronized ObjectNode getState() {
         ObjectNode out = StrictJson.obj();
         out.set("active", active.deepCopy());
@@ -117,7 +133,7 @@ public final class SettingsService {
     }
 
     public synchronized ObjectNode previewConfigure(Long ifMatch, ObjectNode body, String bodyFingerprint) {
-        RevisionGuard.requireMatch(ifMatch, revision, () -> RevisionGuard.diff(active, saved));
+        RevisionGuard.requireMatch(ifMatch, revision, () -> configureConflictDiff(body));
         ObjectNode candidate = (ObjectNode) body.path("config");
         List<ObjectNode> issues = validateSettings(candidate);
         ArrayNode changes = RevisionGuard.diff(saved, candidate);
@@ -136,10 +152,23 @@ public final class SettingsService {
         ObjectNode target = StrictJson.obj().put("kind", "SETTINGS").put("id", "instance");
         return ops.submit(requestId, fingerprint, "configureSettings", List.of(target), () -> {
             synchronized (this) {
-                RevisionGuard.requireMatch(ifMatch, revision, () -> RevisionGuard.diff(active, saved));
+                RevisionGuard.requireMatch(ifMatch, revision, () -> configureConflictDiff(body));
                 plans.verify(planId, "configureSettings", fingerprint, "settings:" + revision, false);
             }
         }, handle -> applyConfigureInternal(body, target));
+    }
+
+    private ArrayNode configureConflictDiff(ObjectNode body) {
+        JsonNode candidate = body == null ? null : body.path("config");
+        if (candidate != null && candidate.isObject()) {
+            try {
+                ArrayNode candidateDiff = RevisionGuard.diff(saved, candidate);
+                if (!candidateDiff.isEmpty()) return candidateDiff;
+            } catch (RuntimeException ignored) {
+                // Keep STALE_REVISION (412) intact when a stale caller also carries malformed config.
+            }
+        }
+        return RevisionGuard.diff(active, saved);
     }
 
     private synchronized OperationEngine.Outcome applyConfigureInternal(ObjectNode body, ObjectNode target) {
@@ -157,7 +186,7 @@ public final class SettingsService {
             return OperationEngine.Outcome.succeeded("PENDING", List.of(res));
         }
         try {
-            runtimeApplier.accept(candidate.deepCopy());
+            invokeRuntimeApplier(candidate);
             active = candidate.deepCopy();
             activeRevision = revision;
             applyState = "ACTIVE";
@@ -225,7 +254,7 @@ public final class SettingsService {
         }
         ObjectNode previousActive = active.deepCopy();
         try {
-            runtimeApplier.accept(saved.deepCopy());
+            invokeRuntimeApplier(saved);
             active = saved.deepCopy();
             activeRevision = revision;
             applyState = "ACTIVE";
@@ -252,12 +281,16 @@ public final class SettingsService {
         }
     }
 
-    private static List<ObjectNode> validateSettings(ObjectNode cfg) {
+    private List<ObjectNode> validateSettings(ObjectNode cfg) {
         List<ObjectNode> issues = new ArrayList<>();
         int p1 = cfg.path("portFirst").asInt();
         int p2 = cfg.path("portLast").asInt();
         if (p1 >= p2) {
             issues.add(V2Exception.invalidInput("portFirst 必须小于 portLast", "/config/portFirst").toIssueNode());
+        }
+        var validator = settingsValidator;
+        if (validator != null) {
+            issues.addAll(validator.apply(cfg));
         }
         return issues;
     }

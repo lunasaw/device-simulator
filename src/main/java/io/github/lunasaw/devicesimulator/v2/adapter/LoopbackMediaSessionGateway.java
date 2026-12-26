@@ -30,10 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     private final LoopbackProtocolRegistry registry;
     private final Map<String, ActiveSession> activeSessions = new ConcurrentHashMap<>();
+    private final Map<String, List<WireStep>> sessionWireSteps = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
 
     private interface ActiveSession {
-        boolean stopAndConfirmRemote();
+        boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace);
         void control(String action, ObjectNode body);
     }
 
@@ -82,7 +83,9 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                     return signalFailed("REJECTED", inv.error() == null ? "信令被拒" : inv.error(), false);
                 }
                 activeSessions.put(ctx.sessionId(), new ActiveSession() {
-                    @Override public boolean stopAndConfirmRemote() { return upper.sendBye(inv.dialogId(), 1500); }
+                    @Override public boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace) {
+                        return upper.sendBye(inv.dialogId(), 1500, trace);
+                    }
                     @Override public void control(String action, ObjectNode body) {}
                 });
             }
@@ -125,8 +128,12 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
             return signalFailed("UNREACHABLE", "无法打开本地 RTP 接收端口: " + ex.getMessage(), true);
         }
 
+        String streamProfile = (ctx.mediaInput() != null && "SUB".equalsIgnoreCase(ctx.mediaInput().path("stream").asText())) ? "SUB" : "MAIN";
+        String inviteMediaArg = isAudio ? mediaType : (mediaType + ":" + streamProfile);
+        List<WireStep> steps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        sessionWireSteps.put(ctx.sessionId(), steps);
         var invite = upper.inviteLive(dev.gbId(), chGb, rxSocket.getLocalPort(), ssrc,
-                ctx.transport(), mediaType, Math.min(2000, Math.max(800, ctx.observationMs())));
+                ctx.transport(), inviteMediaArg, Math.min(2000, Math.max(800, ctx.observationMs())), steps::add);
         long signalMs = elapsedMs(startNs);
         if (invite.sipStatus() != 200 || invite.dialogId() == null) {
             rxSocket.close();
@@ -137,7 +144,8 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
 
         var buf = registry.registerSessionBuffer(
                 new LoopbackProtocolRegistry.SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "GB28181"));
-        CountDownLatch decodedLatch = new CountDownLatch(1);
+        boolean isDownload = "DOWNLOAD".equals(mediaType);
+        CountDownLatch decodedLatch = new CountDownLatch(isDownload ? 3 : 1);
         AtomicBoolean stopping = new AtomicBoolean();
 
         Thread rxThread = new Thread(() -> {
@@ -172,7 +180,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                         }
                         decodedLatch.countDown();
                     } else if (!isAudio && hdr.payloadType() == invite.negotiatedPt()) {
-                        var frame = psDemux.feed(raw, hdr.payloadOffset(), payloadLen);
+                        var frame = psDemux.feed(raw, hdr.payloadOffset(), payloadLen, hdr.marker());
                         if (frame != null) {
                             buf.recordDecodedVideo(frame);
                             decodedLatch.countDown();
@@ -190,9 +198,9 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
 
         activeSessions.put(ctx.sessionId(), new ActiveSession() {
             @Override
-            public boolean stopAndConfirmRemote() {
+            public boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace) {
                 stopping.set(true);
-                boolean remoteOk = upper.sendBye(invite.dialogId(), 1500);
+                boolean remoteOk = upper.sendBye(invite.dialogId(), 1500, trace);
                 if (!rxSocket.isClosed()) {
                     rxSocket.close();
                     registry.onSocketClosed();
@@ -215,14 +223,34 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
 
         int waitMs = Math.max(250, Math.min(ctx.observationMs(), 5000));
         try {
-            decodedLatch.await(waitMs, TimeUnit.MILLISECONDS);
+            decodedLatch.await(isDownload ? Math.min(waitMs, 1500) : waitMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }
-        return buildObservationFromCounters(buf, signalMs, elapsedMs(startNs), ctx.observationMs());
+        long totalMs = elapsedMs(startNs);
+        long recvPkts = buf.recvPackets.get();
+        long sentPkts = buf.sentPackets.get();
+        long frames = buf.decodedFrames.get();
+        if (recvPkts > 0) {
+            steps.add(new WireStep("DEVICE", "PEER", "CONFIRMED", "RTP",
+                    (isAudio ? "RTP PCMA 8kHz (" : "RTP PS (") + recvPkts + " pkts / " + frames + " frames)",
+                    totalMs, null));
+        } else if (sentPkts > 0) {
+            steps.add(new WireStep("DEVICE", "PEER", "SENT", "RTP",
+                    (isAudio ? "RTP PCMA 8kHz sent (" : "RTP PS sent (") + sentPkts + " pkts, recv=0)",
+                    totalMs, null));
+        }
+        return buildObservationFromCounters(buf, signalMs, totalMs, ctx.observationMs());
     }
 
     private Observation runOnvifRtspSession(SessionContext ctx) {
+        String mediaType = ctx.mediaInput() == null ? "LIVE" : ctx.mediaInput().path("type").asText("LIVE");
+        if ("TALK".equals(mediaType) || "BROADCAST".equals(mediaType)) {
+            return signalFailed("UNSUPPORTED",
+                    "ONVIF loopback 暂不支持背向音轨对讲/广播：capabilities.yaml 无 ONVIF 语音能力项，且锁定 onvif-client/server:0.1.4 未提供 audio/backchannel API", true);
+        }
+        boolean isReplayOrDownload = "REPLAY".equals(mediaType) || "DOWNLOAD".equals(mediaType);
+        boolean isDownload = "DOWNLOAD".equals(mediaType);
         long startNs = System.nanoTime();
         var ep = ctx.deviceId() == null ? null : registry.onvifDevice(ctx.deviceId());
         if (ep == null || registry.isNetworkDown(ctx.deviceId())) {
@@ -233,20 +261,46 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         try {
             OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ep.digestAuth());
             OnvifClient.Credentials creds = new OnvifClient.Credentials(ep.username(), ep.password());
-            URI mediaUri = client.mediaService(ep.soapUri(), creds);
-            var profiles = client.profiles(mediaUri, creds);
-            if (profiles.isEmpty()) {
-                return signalFailed("UNSUPPORTED", "ONVIF 设备未返回有效 Profile", true);
+            if (isReplayOrDownload) {
+                var svcs = client.services(ep.soapUri(), creds);
+                URI recUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.RECORDING_SERVICE);
+                URI searchUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.SEARCH_SERVICE);
+                URI replaySvcUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.REPLAY_SERVICE);
+                if (recUri == null || searchUri == null || replaySvcUri == null) {
+                    return signalFailed("UNSUPPORTED", "该 ONVIF 设备未暴露 Profile G Recording/Search/Replay 服务", true);
+                }
+                JsonNode win = ctx.mediaInput() == null ? null : ctx.mediaInput().path("window");
+                if (win == null || !win.has("start") || !win.has("end")) {
+                    return signalFailed("INVALID_INPUT", "ONVIF 录像回放/下载必须提供 window.start 与 window.end", true);
+                }
+                java.time.Instant from = java.time.Instant.parse(win.path("start").asText());
+                java.time.Instant to = java.time.Instant.parse(win.path("end").asText());
+                var rc = new io.github.lunasaw.onvif.client.RecordingClient(client, recUri, replaySvcUri);
+                var covs = rc.search(searchUri, from, to, creds);
+                var matched = covs.stream()
+                        .filter(c -> c.earliest() != null && c.latest() != null
+                                && c.earliest().isBefore(to) && c.latest().isAfter(from))
+                        .findFirst().orElse(null);
+                if (matched == null) {
+                    return signalFailed("NOT_FOUND", "指定时间窗内无可用的 ONVIF 录像片段（不回退实时流）", true);
+                }
+                rtspUri = rc.replayUri(matched.token(), creds);
+            } else {
+                URI mediaUri = client.mediaService(ep.soapUri(), creds);
+                var profiles = client.profiles(mediaUri, creds);
+                if (profiles.isEmpty()) {
+                    return signalFailed("UNSUPPORTED", "ONVIF 设备未返回有效 Profile", true);
+                }
+                boolean wantSub = ctx.mediaInput() != null && "SUB".equalsIgnoreCase(ctx.mediaInput().path("stream").asText());
+                String token = profiles.stream()
+                        .map(OnvifClient.Profile::token)
+                        .filter(t -> wantSub ? t.endsWith("sub") : t.endsWith("main"))
+                        .findFirst()
+                        .orElse(profiles.get(0).token());
+                rtspUri = client.streamUri(mediaUri, token, creds);
             }
-            boolean wantSub = ctx.mediaInput() != null && "SUB".equalsIgnoreCase(ctx.mediaInput().path("stream").asText());
-            String token = profiles.stream()
-                    .map(OnvifClient.Profile::token)
-                    .filter(t -> wantSub ? t.endsWith("sub") : t.endsWith("main"))
-                    .findFirst()
-                    .orElse(profiles.get(0).token());
-            rtspUri = client.streamUri(mediaUri, token, creds);
         } catch (Exception ex) {
-            return signalFailed("UNREACHABLE", "ONVIF GetStreamUri 失败: " + ex.getMessage(), true);
+            return signalFailed("UNREACHABLE", (isReplayOrDownload ? "ONVIF Profile G 回放地址获取失败: " : "ONVIF GetStreamUri 失败: ") + ex.getMessage(), true);
         }
 
         boolean useUdp = "RTSP_UDP".equalsIgnoreCase(ctx.transport()) || "UDP".equalsIgnoreCase(ctx.transport());
@@ -265,7 +319,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         AtomicBoolean closedFlag = new AtomicBoolean();
         activeSessions.put(ctx.sessionId(), new ActiveSession() {
             @Override
-            public boolean stopAndConfirmRemote() {
+            public boolean stopAndConfirmRemote(java.util.function.Consumer<WireStep> trace) {
                 boolean remoteOk = false;
                 if (closedFlag.compareAndSet(false, true)) {
                     remoteOk = rtsp.teardown();
@@ -285,7 +339,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         });
 
         int waitMs = Math.max(250, Math.min(ctx.observationMs(), 4000));
-        rtsp.receiveInto(buf, waitMs);
+        rtsp.receiveInto(buf, isDownload ? Math.min(waitMs, 1500) : waitMs);
         return buildObservationFromCounters(buf, signalMs, elapsedMs(startNs), ctx.observationMs());
     }
 
@@ -318,6 +372,12 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         ObjectNode s = StrictJson.obj().put("packets", sentPkts).put("bytes", sentBytes).put("kbps", kbps).put("firstPacketAt", now);
         ObjectNode r = StrictJson.obj().put("packets", recvPkts).put("bytes", recvBytes).put("kbps", kbps)
                 .put("decodedFrames", frames).put("firstPacketAt", now);
+        byte[] forwardAudio = buf.lastDecodedAudioPcma(false);
+        if (forwardAudio != null && forwardAudio.length > 0) {
+            double dbfs = SyntheticMediaCodec.computeDbfs(forwardAudio);
+            s.put("levelDbfs", dbfs);
+            r.put("levelDbfs", dbfs);
+        }
 
         if (frames == 0) {
             ObjectNode iss = StrictJson.obj().put("code", "DECODE_FAILED")
@@ -359,11 +419,15 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     public ObjectNode stopSession(String sessionId, boolean external) {
         ActiveSession s = activeSessions.remove(sessionId);
         boolean remoteConfirmed = !external;
+        List<WireStep> stopSteps = new java.util.concurrent.CopyOnWriteArrayList<>();
         if (s != null) {
-            boolean ok = s.stopAndConfirmRemote();
+            boolean ok = s.stopAndConfirmRemote(stopSteps::add);
             remoteConfirmed = !external && ok;
         } else {
             registry.removeSessionBuffer(sessionId);
+        }
+        if (!stopSteps.isEmpty()) {
+            sessionWireSteps.computeIfAbsent(sessionId, k -> new java.util.concurrent.CopyOnWriteArrayList<>()).addAll(stopSteps);
         }
         ObjectNode cleanup = StrictJson.obj()
                 .put("local", "RELEASED")
@@ -371,6 +435,45 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                 .put("restored", "NOT_NEEDED");
         cleanup.putArray("remaining");
         return cleanup;
+    }
+
+    @Override
+    public List<WireStep> drainSessionWireSteps(String sessionId) {
+        List<WireStep> drained = sessionWireSteps.remove(sessionId);
+        return drained == null ? List.of() : List.copyOf(drained);
+    }
+
+    @Override
+    public ReverseCounters reverseCounters(String sessionId) {
+        var buf = registry.sessionBuffer(sessionId);
+        if (buf == null) return null;
+        long rSentPkts = buf.reverseSentPackets.get();
+        long rRecvPkts = buf.reverseRecvPackets.get();
+        if (rSentPkts == 0 && rRecvPkts == 0) return null;
+        byte[] revAudio = buf.lastDecodedAudioPcma(true);
+        ObjectNode rs = StrictJson.obj()
+                .put("packets", rSentPkts)
+                .put("bytes", buf.reverseSentBytes.get())
+                .put("kbps", (int) Math.max(8, (buf.reverseSentBytes.get() * 8) / 1000L));
+        ObjectNode rr = StrictJson.obj()
+                .put("packets", rRecvPkts)
+                .put("bytes", buf.reverseRecvBytes.get())
+                .put("kbps", (int) Math.max(8, (buf.reverseRecvBytes.get() * 8) / 1000L));
+        if (revAudio != null && revAudio.length > 0) {
+            double dbfs = SyntheticMediaCodec.computeDbfs(revAudio);
+            rs.put("levelDbfs", dbfs);
+            rr.put("levelDbfs", dbfs);
+        }
+        return new ReverseCounters(rs, rr);
+    }
+
+    @Override
+    public byte[] exportSessionRecordingMp4(String sessionId) {
+        var buf = registry.sessionBuffer(sessionId);
+        if (buf == null) return null;
+        List<byte[]> frames = buf.recentDecodedVideoFrames();
+        if (frames.isEmpty()) return null;
+        return SyntheticMediaCodec.buildFragmentedMp4(frames, 10, false);
     }
 
     @Override
@@ -385,9 +488,10 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         for (String sid : List.copyOf(activeSessions.keySet())) {
             ActiveSession s = activeSessions.remove(sid);
             if (s != null) {
-                try { s.stopAndConfirmRemote(); } catch (RuntimeException ignored) {}
+                try { s.stopAndConfirmRemote(null); } catch (RuntimeException ignored) {}
             }
         }
+        sessionWireSteps.clear();
     }
 
     public int activeSessionCount() { return activeSessions.size(); }

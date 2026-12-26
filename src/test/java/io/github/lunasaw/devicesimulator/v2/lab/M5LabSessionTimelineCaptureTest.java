@@ -146,10 +146,13 @@ class M5LabSessionTimelineCaptureTest {
             assertThat(m1After.path("state").asText()).isEqualTo("RELEASED");
             assertThat(m1After.path("cleanup").path("local").asText()).isEqualTo("RELEASED");
 
-            // Stop capture + read-only extract conforms to DS2Extract
+            // Stop capture (contract body carries only action=STOP) + read-only extract conforms to DS2Extract
+            ObjectNode stopCapBody = StrictJson.obj().put("action", "STOP");
+            assertThat(validator.validate(catalog.operation("stopCapture").requestBodySchema(), stopCapBody)).isEmpty();
             ops.awaitTerminal(labs.stopCapture(ops, "req-capstop", "fp-capstop", "S1", labId, capId,
-                    StrictJson.obj().put("viewId", "V1")).path("operationId").asText(), 3000);
+                    stopCapBody).path("operationId").asText(), 3000);
             ObjectNode capDoc = labs.getCapture("S1", labId, capId);
+            assertThat(capDoc.path("state").asText()).isEqualTo("STOPPED");
             assertThat(validator.validate(catalog.schema("DS2Capture"), capDoc)).isEmpty();
             assertThat(capDoc.path("operationCount").asInt()).isGreaterThanOrEqualTo(3);
 
@@ -170,6 +173,93 @@ class M5LabSessionTimelineCaptureTest {
             ops.awaitTerminal(labs.closeLab(ops, "req-closelab", "fp-closelab", "S1", labId,
                     StrictJson.obj().put("viewId", "V1")).path("operationId").asText(), 3000);
             assertThat(labs.getSession("S1", m2Id).path("state").asText()).isEqualTo("ACTIVE");
+
+            // 6. quickPair accepts the contract body (target + role) and opens a device/peer lab tab
+            ObjectNode qpBody = StrictJson.obj().put("protocol", "GB28181").put("role", "GB_UPPER").put("viewId", "V3");
+            qpBody.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", "C1").put("sceneId", "S1").put("deviceId", ipcId));
+            assertThat(validator.validate(catalog.operation("quickPair").requestBodySchema(), qpBody)).isEmpty();
+            ObjectNode qpOp = ops.awaitTerminal(labs.quickPair(ops, "req-qp1", "fp-qp1", "S1", qpBody).path("operationId").asText(), 3000);
+            assertThat(qpOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            ObjectNode qpLab = labs.getLab("S1", qpOp.path("labId").asText());
+            assertThat(validator.validate(catalog.schema("DS2Lab"), qpLab)).isEmpty();
+            assertThat(qpLab.path("viewId").asText()).isEqualTo("V3");
+            assertThat(qpLab.path("pair").path("channelId").asText()).isEqualTo("C1");
+            assertThat(qpLab.path("pair").path("initiator").path("id").asText()).isEqualTo(ipcId);
+            assertThat(qpLab.path("pair").path("responder").path("kind").asText()).isEqualTo("PEER");
+
+            // quickPair with a DEVICE target defaults to its first channel; a role that cannot face a device is rejected
+            ObjectNode qpDevBody = StrictJson.obj().put("protocol", "GB28181").put("role", "GB_UPPER").put("viewId", "V4");
+            qpDevBody.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", ipcId).put("sceneId", "S1"));
+            ObjectNode qpDevOp = ops.awaitTerminal(labs.quickPair(ops, "req-qp2", "fp-qp2", "S1", qpDevBody).path("operationId").asText(), 3000);
+            assertThat(labs.getLab("S1", qpDevOp.path("labId").asText()).path("pair").path("channelId").asText()).isEqualTo("C1");
+            ObjectNode qpBadRole = qpDevBody.deepCopy().put("role", "ONVIF_CLIENT");
+            assertThatThrownBy(() -> labs.quickPair(ops, "req-qp3", "fp-qp3", "S1", qpBadRole))
+                    .isInstanceOf(V2Exception.class)
+                    .extracting("httpStatus", "code").containsExactly(422, "ROLE_MISMATCH");
+
+            // 7. remotePtz takes the command object itself as the request body
+            ObjectNode rptz = StrictJson.obj().put("action", "SAVE_PRESET").put("presetId", "p1").put("name", "门口");
+            assertThat(validator.validate(catalog.operation("remotePtz").requestBodySchema(), rptz)).isEmpty();
+            ObjectNode rptzOp = ops.awaitTerminal(labs.remotePtz(ops, "req-rptz", "fp-rptz", "S1", qpOp.path("labId").asText(), rptz)
+                    .path("operationId").asText(), 3000);
+            assertThat(rptzOp.path("state").asText()).isEqualTo("SUCCEEDED");
+
+            // 8. AC-54: external manual step records MANUAL/UNCONFIRMED and redacts platform credentials
+            //    (unquoted, quoted, escaped JSON, Cookie, api_key/api-key, pwd, Digest/Token auth, URL creds, Chinese)
+            //    across timeline, extract, and raw exported JSON file bytes while keeping ordinary fields intact.
+            String[] fakeSecrets = {
+                    "FakePass987", "FakeBearerTok654", "FakeUrlCred321", "FakeNestedTok111",
+                    "FakeDoubleQ222", "FakeSingleQ333", "FakeSpacedTok444", "FakeEscJson555",
+                    "FakeApiKey666", "FakeApiDash777", "FakePwd888", "FakeJsession999",
+                    "FakeCookieCustom000", "FakeDigestRespAAA", "FakeDigestNonceBBB",
+                    "FakeAuthTokenCCC", "FakeCnPwdDDD"
+            };
+            String noteText = "核对 deviceId=D1 bypass=true "
+                    + "https://admin:FakeUrlCred321@voglander.local/diag "
+                    + "password=FakePass987 password=\"FakeDoubleQ222\" secret='FakeSingleQ333' "
+                    + "token: \"FakeSpacedTok444\" token=FakeNestedTok111 "
+                    + "{\\\"password\\\":\\\"FakeEscJson555\\\"} "
+                    + "api_key=FakeApiKey666 api-key=FakeApiDash777 pwd=FakePwd888 密码：FakeCnPwdDDD "
+                    + "Authorization: Bearer FakeBearerTok654; "
+                    + "Authorization: Digest username=\"admin\", nonce=\"FakeDigestNonceBBB\", response=\"FakeDigestRespAAA\"; "
+                    + "Authorization: Token FakeAuthTokenCCC; "
+                    + "Cookie: JSESSIONID=FakeJsession999; custom=FakeCookieCustom000";
+            ObjectNode noteBody = StrictJson.obj()
+                    .put("viewId", "V2")
+                    .put("intent", "VERIFY_RESULT")
+                    .put("note", noteText);
+            ObjectNode noteOp = ops.awaitTerminal(labs.noteManualStep(ops, "req-note-sec", "fp-note-sec",
+                    "S1", extLabId, noteBody).path("operationId").asText(), 3000);
+            assertThat(noteOp.path("state").asText()).isEqualTo("SUCCEEDED");
+
+            String tlJson = timeline.query("S1", 0L, 200, extLabId, null, null, null, true, 0).toString();
+            assertThat(tlJson).doesNotContain(fakeSecrets);
+
+            ObjectNode extExtract = labs.extract("S1", extLabId, StrictJson.obj().put("scope", "ALL"));
+            assertThat(validator.validate(catalog.schema("DS2Extract"), extExtract)).isEmpty();
+            String extExtractJson = extExtract.toString();
+            assertThat(extExtractJson)
+                    .contains("\"owner\":\"MANUAL\"")
+                    .contains("\"UNCONFIRMED\"")
+                    .contains("deviceId=D1")
+                    .contains("bypass=true")
+                    .contains("***")
+                    .doesNotContain(fakeSecrets);
+
+            ObjectNode expOp = ops.awaitTerminal(labs.exportHistory(ops, "req-exp-sec", "fp-exp-sec",
+                    "S1", extLabId, StrictJson.obj().put("scope", "ALL")).path("operationId").asText(), 3000);
+            assertThat(expOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            String expFileId = expOp.path("fileId").asText();
+            String exportedRaw = new String(
+                    java.util.Base64.getDecoder().decode(files.readExport(expFileId).path("contentBase64").asText()),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(exportedRaw)
+                    .contains("\"owner\":\"MANUAL\"")
+                    .contains("deviceId=D1")
+                    .contains("bypass=true")
+                    .contains("***")
+                    .doesNotContain(fakeSecrets);
+            assertThat(devices.getDevice("S1", ipcId).path("status").path("power").asText()).isEqualTo("ON");
         }
     }
 }

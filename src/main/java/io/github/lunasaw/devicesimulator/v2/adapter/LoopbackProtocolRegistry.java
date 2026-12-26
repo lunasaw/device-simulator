@@ -73,7 +73,9 @@ public final class LoopbackProtocolRegistry {
         public final AtomicLong reverseSentBytes = new AtomicLong();
         public final AtomicLong reverseRecvPackets = new AtomicLong();
         public final AtomicLong reverseRecvBytes = new AtomicLong();
+        private static final int MAX_RECENT_FRAMES = 12;
         private volatile SyntheticMediaCodec.DecodedFrame lastDecodedVideo;
+        private final java.util.Deque<byte[]> recentVideoFrames = new java.util.ArrayDeque<>();
         private volatile byte[] lastDecodedAudioPcma;
         private volatile byte[] lastReverseAudioPcma;
         private volatile boolean active = true;
@@ -88,7 +90,17 @@ public final class LoopbackProtocolRegistry {
         public void recordDecodedVideo(SyntheticMediaCodec.DecodedFrame frame) {
             if (frame != null && frame.validVideoFrame()) {
                 this.lastDecodedVideo = frame;
+                synchronized (recentVideoFrames) {
+                    if (recentVideoFrames.size() >= MAX_RECENT_FRAMES) recentVideoFrames.removeFirst();
+                    recentVideoFrames.addLast(frame.annexB().clone());
+                }
                 this.decodedFrames.incrementAndGet();
+            }
+        }
+
+        public List<byte[]> recentDecodedVideoFrames() {
+            synchronized (recentVideoFrames) {
+                return List.copyOf(recentVideoFrames);
             }
         }
 
@@ -113,7 +125,16 @@ public final class LoopbackProtocolRegistry {
 
         InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
                                 long ssrc, String transport, String mediaType, int timeoutMs);
+        default InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
+                                        long ssrc, String transport, String mediaType, int timeoutMs,
+                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            return inviteLive(deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs);
+        }
         boolean sendBye(String dialogId, int timeoutMs);
+        default boolean sendBye(String dialogId, int timeoutMs,
+                                java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            return sendBye(dialogId, timeoutMs);
+        }
         boolean sendManSrtsp(String dialogId, String method, String extraHeader, int timeoutMs);
         boolean isDeviceRegistered(String deviceGbId);
     }

@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.v2;
 
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway;
@@ -169,6 +170,20 @@ public final class V2Application implements AutoCloseable {
 
         wireCrossServiceHooks();
         wireAdapterBridges();
+        settings.setSettingsValidator(cfg -> {
+            List<ObjectNode> issues = new ArrayList<>();
+            String ip = cfg.path("network").path("bindIp").asText("").strip();
+            if (!ip.isBlank()) {
+                try {
+                    policy.validateBindAddress(ip, "/config/network/bindIp");
+                    policy.resolveAdvertisedIp(ip, cfg.path("network"));
+                } catch (io.github.lunasaw.devicesimulator.v2.http.V2Exception ex) {
+                    issues.add(ex.toIssueNode());
+                }
+            }
+            return issues;
+        });
+        settings.setRuntimeApplier(peers::rebindInheritingPeers);
 
         this.router = new V2Router(catalog);
         M1Routes.register(router, catalog, runtime, ops, plans, cursors, settings, policy, files, backups, caps);
@@ -245,6 +260,74 @@ public final class V2Application implements AutoCloseable {
 
     private void wireCrossServiceHooks() {
         devices.setFaultAndSessionHooks(physical::findActivePowerLossFault, labs::activeSessionIdsForDevice);
+        devices.setRegistrationObserver((sceneId, labId, opId, devId, peerId, bindingId, action,
+                                         observation, msg, phase, elapsedMs, fields, rawRedacted, stageState, issue) -> {
+            ObjectNode devTarget = StrictJson.obj().put("kind", "DEVICE").put("id", devId).put("sceneId", sceneId);
+            ObjectNode peerTarget = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
+            String evId = timeline.append(sceneId, devTarget, peerTarget,
+                    observation, "SIP", msg, phase, opId, labId, null, bindingId, null, null,
+                    "reg-" + opId, rawRedacted, elapsedMs, fields);
+            if (labId != null && !labId.isBlank()) {
+                ObjectNode st = StrictJson.obj().put("phase", phase).put("state", stageState).put("elapsedMs", elapsedMs);
+                if (issue != null) st.set("issue", issue.deepCopy());
+                List<ObjectNode> params = List.of(
+                        StrictJson.obj().put("key", "/action").put("value", action).put("type", "STRING").put("location", "BODY"),
+                        StrictJson.obj().put("key", "/bindingId").put("value", bindingId).put("type", "STRING").put("location", "PATH"));
+                labs.recordExternalAction(sceneId, labId, opId, "registration", devTarget, peerTarget,
+                        params, List.of(st), List.of("核对 binding.state、sipStatus 与 upperRegistered"), evId);
+            }
+        });
+        physical.setAlarmObserver((sceneId, labId, opId, devId, channelId, alarmId, action, type, deliveries) -> {
+            ObjectNode devTarget = StrictJson.obj().put("kind", "DEVICE").put("id", devId).put("sceneId", sceneId);
+            List<ObjectNode> params = List.of(
+                    StrictJson.obj().put("key", "/action").put("value", action).put("type", "STRING").put("location", "BODY"),
+                    StrictJson.obj().put("key", "/channelId").put("value", channelId).put("type", "STRING").put("location", "PATH"));
+            if (deliveries != null && !deliveries.isEmpty()) {
+                for (var d : deliveries) {
+                    ObjectNode peerTarget = StrictJson.obj().put("kind", "PEER").put("id", d.peerId()).put("sceneId", sceneId);
+                    String observation = "CONFIRMED".equals(d.state()) ? "CONFIRMED"
+                            : ("UNCONFIRMED".equals(d.state()) ? "SENT" : "RECEIVED");
+                    List<ObjectNode> fields = new ArrayList<>();
+                    fields.add(StrictJson.obj().put("key", "alarmId").put("value", alarmId));
+                    if (type != null && !type.isBlank()) fields.add(StrictJson.obj().put("key", "alarmType").put("value", type));
+                    fields.add(StrictJson.obj().put("key", "action").put("value", action));
+                    fields.add(StrictJson.obj().put("key", "channelId").put("value", channelId));
+                    fields.add(StrictJson.obj().put("key", "deliveryState").put("value", d.state()));
+                    if (d.sipStatus() != null) fields.add(StrictJson.obj().put("key", "sipStatus").put("value", String.valueOf(d.sipStatus())));
+                    String msg = "Alarm " + (type == null || type.isBlank() ? alarmId : type)
+                            + " -> " + d.state() + (d.sipStatus() != null ? " (SIP " + d.sipStatus() + ")" : "");
+                    String evId = timeline.append(sceneId, devTarget, peerTarget,
+                            observation, "GB28181".equals(d.protocol()) ? "SIP" : "CONTROL", msg,
+                            "NOTIFY", opId, labId, null, d.bindingId().isBlank() ? null : d.bindingId(), null, null,
+                            "alarm-" + alarmId, d.rawRedacted(), d.elapsedMs(), fields);
+                    if (labId != null && !labId.isBlank()) {
+                        String stState = "CONFIRMED".equals(d.state()) ? "SUCCEEDED"
+                                : ("UNCONFIRMED".equals(d.state()) ? "UNCONFIRMED" : "FAILED");
+                        labs.recordExternalAction(sceneId, labId, opId, "alarm", devTarget, peerTarget, params,
+                                List.of(StrictJson.obj().put("phase", "NOTIFY").put("state", stState)),
+                                List.of("核对 alarm.deliveries[].state 与上级实际收到通知"), evId);
+                    }
+                }
+            } else {
+                List<ObjectNode> fields = new ArrayList<>();
+                fields.add(StrictJson.obj().put("key", "alarmId").put("value", alarmId));
+                if (type != null && !type.isBlank()) fields.add(StrictJson.obj().put("key", "alarmType").put("value", type));
+                fields.add(StrictJson.obj().put("key", "action").put("value", action));
+                fields.add(StrictJson.obj().put("key", "channelId").put("value", channelId));
+                fields.add(StrictJson.obj().put("key", "deliveryCount").put("value", "0"));
+                String msg = "CLEAR".equals(action)
+                        ? "Alarm " + alarmId + " cleared (local)"
+                        : "Alarm " + (type == null || type.isBlank() ? alarmId : type) + " (local only, no registered peer)";
+                String evId = timeline.append(sceneId, devTarget, devTarget,
+                        "LOCAL", "CONTROL", msg, "TRIGGER", opId, labId, null, null, null, null,
+                        "alarm-" + alarmId, null, 0L, fields);
+                if (labId != null && !labId.isBlank()) {
+                    labs.recordExternalAction(sceneId, labId, opId, "alarm", devTarget, devTarget, params,
+                            List.of(StrictJson.obj().put("phase", "TRIGGER").put("state", "UNCONFIRMED")),
+                            List.of("当前无已注册上级，报警仅在设备本地记录"), evId);
+                }
+            }
+        });
         testCenter.setReportHook(reports::createReportFromTask);
 
         scenes.setHooks(new SceneService.SceneHooks() {
@@ -295,8 +378,13 @@ public final class V2Application implements AutoCloseable {
                             ObjectNode req = (ObjectNode) d.deepCopy();
                             req.put("startNow", false);
                             if (!req.has("templateId")) req.put("templateId", "ipc-hd");
-                            devices.createDeviceDirectly(targetSceneId, req,
-                                    "PRESERVE".equals(identityMode) && req.has("identity") ? (ObjectNode) req.path("identity") : null);
+                            ObjectNode explicitId = "PRESERVE".equals(identityMode) && req.has("identity")
+                                    ? (ObjectNode) req.path("identity") : null;
+                            if ("PRESERVE".equals(identityMode)) {
+                                devices.createDeviceForPreserveImport(targetSceneId, req, explicitId);
+                            } else {
+                                devices.createDeviceDirectly(targetSceneId, req, null);
+                            }
                         }
                     }
                 }
@@ -304,19 +392,42 @@ public final class V2Application implements AutoCloseable {
 
             @Override public Map<String, String> provisionDemoObjects(String sceneId, String protocol, String viewId) {
                 boolean isOnvif = "ONVIF".equals(protocol);
-                String devId = devices.createDeviceDirectly(sceneId, StrictJson.obj()
-                        .put("name", isOnvif ? "演示ONVIF球机" : "演示国标球机")
-                        .put("templateId", "ptz")
-                        .put("startNow", true), null);
                 String peerRole = isOnvif ? "ONVIF_CLIENT" : "GB_UPPER";
+                // Start the local peer BEFORE the device so GB28181 demo devices bind and register on startup.
                 String peerId = peers.createPeerDirectly(sceneId, StrictJson.obj()
                         .put("name", isOnvif ? "演示ONVIF客户端" : "演示国标上级")
                         .put("source", "LOCAL")
                         .put("role", peerRole), true);
+                ObjectNode devReq = StrictJson.obj()
+                        .put("name", isOnvif ? "演示ONVIF球机" : "演示国标球机")
+                        .put("templateId", "ptz")
+                        .put("startNow", true);
+                if (!isOnvif) {
+                    devReq.putObject("overrides").putArray("uppers")
+                            .add(StrictJson.obj().put("peerId", peerId));
+                }
+                String devId = devices.createDeviceDirectly(sceneId, devReq, null);
                 Map<String, String> out = new LinkedHashMap<>();
                 out.put("deviceId", devId);
                 out.put("peerId", peerId);
+                if (viewId != null && !viewId.isBlank()) {
+                    ObjectNode devTarget = StrictJson.obj().put("kind", "DEVICE").put("id", devId).put("sceneId", sceneId);
+                    ObjectNode peerTarget = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
+                    ObjectNode pair = StrictJson.obj().put("protocol", isOnvif ? "ONVIF" : "GB28181").put("channelId", "C1");
+                    if (isOnvif) {
+                        pair.set("initiator", peerTarget);
+                        pair.set("responder", devTarget);
+                    } else {
+                        pair.set("initiator", devTarget);
+                        pair.set("responder", peerTarget);
+                    }
+                    out.put("labId", labs.openLabDirectly(sceneId, viewId, pair));
+                }
                 return out;
+            }
+
+            @Override public void provisionTemplateObjects(String sceneId, String template) {
+                provisionSceneTemplate(sceneId, template);
             }
 
             @Override public List<ObjectNode> resolveCandidates(String kind, String name, String sceneId) {
@@ -366,6 +477,203 @@ public final class V2Application implements AutoCloseable {
                 },
                 labs::allActiveSessionIds
         );
+    }
+
+    /**
+     * Provisions stopped, schema-compliant objects/rules/recipes matching each built-in DS2CreateSceneInput.template.
+     * No ports are reserved and no external traffic or load tasks are started at scene creation time.
+     */
+    private void provisionSceneTemplate(String sceneId, String template) {
+        switch (template) {
+            case "EMPTY" -> { /* Intentionally zero objects. */ }
+            case "DEMO" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                createLocalPeer(sceneId, "本地 ONVIF 客户端", "ONVIF_CLIENT", "S");
+                createTemplateDevice(sceneId, "示例双协议云台球机", "ptz",
+                        List.of("GB28181", "ONVIF"), List.of("S"), List.of(upperId), null);
+            }
+            case "GB28181" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                createTemplateDevice(sceneId, "国标模拟枪机", "fixed",
+                        List.of("GB28181"), List.of(), List.of(upperId), null);
+            }
+            case "ONVIF" -> {
+                createLocalPeer(sceneId, "本地 ONVIF 客户端", "ONVIF_CLIENT", "S");
+                createTemplateDevice(sceneId, "ONVIF 模拟枪机", "fixed",
+                        List.of("ONVIF"), List.of("S"), List.of(), null);
+            }
+            case "DUAL" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                createLocalPeer(sceneId, "本地 ONVIF 客户端", "ONVIF_CLIENT", "S");
+                createTemplateDevice(sceneId, "双协议模拟 IPC", "fixed",
+                        List.of("GB28181", "ONVIF"), List.of("S"), List.of(upperId), null);
+            }
+            case "NVR" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                createLocalPeer(sceneId, "本地 ONVIF 客户端", "ONVIF_CLIENT", "S");
+                String ipcId = createTemplateDevice(sceneId, "关联模拟 IPC", "fixed",
+                        List.of("GB28181", "ONVIF"), List.of("S"), List.of(upperId), null);
+                ArrayNode channels = StrictJson.arr();
+                channels.add(nvrChannel("C1", "内置通道 1", StrictJson.obj().put("type", "BUILTIN")));
+                channels.add(nvrChannel("C2", "关联 IPC 直连",
+                        StrictJson.obj().put("type", "IPC").put("ipcId", ipcId).put("access", "DIRECT")));
+                channels.add(nvrChannel("C3", "关联 IPC ONVIF/RTSP",
+                        StrictJson.obj().put("type", "IPC").put("ipcId", ipcId).put("access", "ONVIF_RTSP")));
+                channels.add(nvrChannel("C4", "内置通道 2", StrictJson.obj().put("type", "BUILTIN")));
+                ObjectNode ov = StrictJson.obj();
+                ov.set("channels", channels);
+                ObjectNode extra = StrictJson.obj().put("channelCount", 4);
+                extra.set("overrides", ov);
+                createTemplateDevice(sceneId, "混合通道 NVR", "nvr-4",
+                        List.of("GB28181", "ONVIF"), List.of("S"), List.of(upperId), extra);
+            }
+            case "CASCADE" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                String ipcId = createTemplateDevice(sceneId, "下级国标 IPC", "fixed",
+                        List.of("GB28181"), List.of(), List.of(), null);
+                ObjectNode lowerCfg = StrictJson.obj()
+                        .put("name", "本地模拟下级")
+                        .put("source", "LOCAL")
+                        .put("role", "GB_LOWER")
+                        .put("version", "2022")
+                        .put("autoStart", false);
+                lowerCfg.putArray("uppers").add(StrictJson.obj().put("peerId", upperId));
+                lowerCfg.putArray("sharedSources").add(StrictJson.obj()
+                        .put("channelId", "C1")
+                        .put("deviceId", ipcId)
+                        .put("sourceChannelId", "C1"));
+                peers.createPeerDirectly(sceneId, lowerCfg, false);
+            }
+            case "MOBILE" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                createLocalPeer(sceneId, "本地 ONVIF 客户端", "ONVIF_CLIENT", "S");
+                ObjectNode track = StrictJson.obj().put("mode", "ROUTE").put("speedMps", 5.0).put("repeat", "LOOP");
+                ArrayNode pts = track.putArray("points");
+                pts.add(StrictJson.obj().put("longitude", 120.1551).put("latitude", 30.2741)
+                        .put("altitudeM", 15).put("dwellSeconds", 2));
+                pts.add(StrictJson.obj().put("longitude", 120.1651).put("latitude", 30.2841)
+                        .put("altitudeM", 15).put("dwellSeconds", 2));
+                ObjectNode ov = StrictJson.obj();
+                ov.set("track", track);
+                createTemplateDevice(sceneId, "移动轨迹终端", "mobile",
+                        List.of("GB28181", "ONVIF"), List.of("S"), List.of(upperId),
+                        StrictJson.obj().set("overrides", ov));
+            }
+            case "ALARM" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                createLocalPeer(sceneId, "本地 ONVIF 客户端", "ONVIF_CLIENT", "S");
+                ArrayNode alarmRules = StrictJson.arr();
+                alarmRules.add(StrictJson.obj()
+                        .put("type", "MOTION")
+                        .put("clearAfterSeconds", 30)
+                        .put("channelId", "C1")
+                        .set("schedule", StrictJson.obj().put("trigger", "MANUAL")));
+                alarmRules.add(StrictJson.obj()
+                        .put("type", "TAMPER")
+                        .put("clearAfterSeconds", 60)
+                        .put("channelId", "C1")
+                        .set("schedule", StrictJson.obj().put("trigger", "SCENE").put("event", "START")));
+                ObjectNode ov = StrictJson.obj();
+                ov.set("alarmRules", alarmRules);
+                createTemplateDevice(sceneId, "报警模拟 IPC", "fixed",
+                        List.of("GB28181", "ONVIF"), List.of("S"), List.of(upperId),
+                        StrictJson.obj().set("overrides", ov));
+            }
+            case "FAULT" -> {
+                String upperId = createLocalPeer(sceneId, "本地国标上级", "GB_UPPER", null);
+                createLocalPeer(sceneId, "本地 ONVIF 客户端", "ONVIF_CLIENT", "S");
+                ArrayNode faultRules = StrictJson.arr();
+                ObjectNode devFault = StrictJson.obj();
+                devFault.set("target", StrictJson.obj().put("scope", "DEVICE"));
+                devFault.set("rule", StrictJson.obj().put("type", "NETWORK_LOSS").put("durationSeconds", 30)
+                        .set("schedule", StrictJson.obj().put("trigger", "MANUAL")));
+                faultRules.add(devFault);
+                ObjectNode protoFault = StrictJson.obj();
+                protoFault.set("target", StrictJson.obj().put("scope", "PROTOCOL").put("protocol", "GB28181"));
+                protoFault.set("rule", StrictJson.obj().put("type", "NETWORK_LOSS").put("durationSeconds", 30)
+                        .set("schedule", StrictJson.obj().put("trigger", "MANUAL")));
+                faultRules.add(protoFault);
+                ObjectNode ov = StrictJson.obj();
+                ov.set("faultRules", faultRules);
+                createTemplateDevice(sceneId, "故障模拟 IPC", "fixed",
+                        List.of("GB28181", "ONVIF"), List.of("S"), List.of(upperId),
+                        StrictJson.obj().set("overrides", ov));
+            }
+            case "LOAD" -> {
+                String upperId = createLocalPeer(sceneId, "压测本地上级", "GB_UPPER", null);
+                ObjectNode gen = StrictJson.obj();
+                gen.set("rule", StrictJson.obj()
+                        .put("startGbId", "34020000001320002001")
+                        .put("increment", 1)
+                        .put("prefix", "压测IPC")
+                        .put("seed", "load-" + sceneId));
+                gen.putArray("populations").add(StrictJson.obj()
+                        .put("templateId", "fixed")
+                        .put("count", 10)
+                        .put("initialPower", "OFF"));
+                recipes.saveRecipeDirectly(sceneId, "批量生成规则（10 台国标枪机）",
+                        StrictJson.obj().put("type", "GENERATION").set("generation", gen.deepCopy()));
+
+                ObjectNode pressure = StrictJson.obj()
+                        .put("peerId", upperId)
+                        .put("protocol", "GB28181")
+                        .put("role", "GB_DEVICE")
+                        .put("version", "2022");
+                pressure.set("devices", StrictJson.obj()
+                        .put("source", "TEMPORARY")
+                        .put("identityPolicy", "FIXED")
+                        .set("generation", gen));
+                pressure.set("load", StrictJson.obj()
+                        .put("mode", "ACTIVE")
+                        .put("action", "REGISTER")
+                        .put("concurrency", 5)
+                        .put("ratePerSecond", 5)
+                        .put("durationSeconds", 30));
+                recipes.saveRecipeDirectly(sceneId, "注册压测参数（默认不启动）",
+                        StrictJson.obj().put("type", "PRESSURE").set("pressure", pressure));
+            }
+            default -> throw io.github.lunasaw.devicesimulator.v2.http.V2Exception
+                    .invalidInput("不支持的场景模板: " + template, "/template");
+        }
+    }
+
+    private String createLocalPeer(String sceneId, String name, String role, String onvifProfile) {
+        ObjectNode cfg = StrictJson.obj()
+                .put("name", name)
+                .put("source", "LOCAL")
+                .put("role", role)
+                .put("autoStart", false);
+        if ("GB_UPPER".equals(role)) cfg.put("version", "2022");
+        if (onvifProfile != null) cfg.putArray("profiles").add(onvifProfile);
+        return peers.createPeerDirectly(sceneId, cfg, false);
+    }
+
+    private String createTemplateDevice(String sceneId, String name, String templateId,
+                                        List<String> protocols, List<String> profiles,
+                                        List<String> upperPeerIds, ObjectNode extra) {
+        ObjectNode req = extra == null ? StrictJson.obj() : extra.deepCopy();
+        req.put("name", name).put("templateId", templateId).put("startNow", false);
+        ObjectNode ov = req.has("overrides") && req.get("overrides").isObject()
+                ? (ObjectNode) req.get("overrides")
+                : req.putObject("overrides");
+        ov.put("name", name).put("autoStart", false);
+        ArrayNode protoArr = ov.putArray("protocols");
+        protocols.forEach(protoArr::add);
+        ArrayNode profArr = ov.putArray("profiles");
+        profiles.forEach(profArr::add);
+        ArrayNode upperArr = ov.putArray("uppers");
+        upperPeerIds.forEach(pid -> upperArr.add(StrictJson.obj().put("peerId", pid)));
+        return devices.createDeviceDirectly(sceneId, req, null);
+    }
+
+    private static ObjectNode nvrChannel(String channelId, String name, ObjectNode source) {
+        ObjectNode ch = StrictJson.obj()
+                .put("channelId", channelId)
+                .put("name", name)
+                .put("enabled", true);
+        ch.set("source", source);
+        ch.putArray("capabilities").add("AUDIO").add("EVENTS").add("REPLAY");
+        return ch;
     }
 
     private void reloadAllAfterRestore() {

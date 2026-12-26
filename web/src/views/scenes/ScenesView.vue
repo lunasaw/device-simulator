@@ -1,29 +1,23 @@
 <script setup lang="ts">
 import { Copy, Play, Plus, RotateCcw, Square, Trash2 } from 'lucide-vue-next';
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import { ds2Client } from '@/api/ds2';
 import type { DS2Plan, DS2Scene } from '@/api/types';
 import PlanConfirmModal from '@/components/PlanConfirmModal.vue';
-import { useSceneStore } from '@/stores/scene';
+import { useInstanceStore } from '@/stores/instance';
+import { BUILTIN_SCENE_TEMPLATES, type DS2SceneTemplate, requireSucceeded, useSceneStore } from '@/stores/scene';
 
 const router = useRouter();
 const sceneStore = useSceneStore();
+const instanceStore = useInstanceStore();
 
-const BUILTIN_SCENE_TEMPLATES = [
-  { id: 'EMPTY', name: '空白场景', desc: '零设备起步，不自动创建对象' },
-  { id: 'GB28181', name: 'GB28181 标准场景', desc: '模拟 IPC + 本地测试上级' },
-  { id: 'ONVIF', name: 'ONVIF 标准场景', desc: '模拟 IPC + 本地 ONVIF 客户端' },
-  { id: 'DUAL', name: '双协议混合场景', desc: '同设备同时启用国标与 ONVIF' },
-  { id: 'NVR', name: 'NVR 混合通道场景', desc: '内置虚拟通道 + 关联模拟 IPC' },
-  { id: 'CASCADE', name: '国标级联场景', desc: '本地上级 + 本地模拟下级平台' },
-  { id: 'MOBILE', name: '移动设备轨迹场景', desc: 'WGS84 轨迹与位置订阅验证' },
-  { id: 'LOAD', name: '大规模压测场景', desc: '预置规则与压测参数（打开不启动负载）' },
-];
+/** The unified console (18090) without DS_V2_ENABLED=1 does not mount /sim/v2, so scene CRUD cannot work there. */
+const v2Unavailable = computed(() => instanceStore.entryMode === 'console' && !instanceStore.offlineMock);
 
 const createOpen = ref(false);
-const createForm = reactive({ name: '', templateId: 'EMPTY', autoStart: false });
+const createForm = reactive({ name: '', template: 'EMPTY' as DS2SceneTemplate, autoStart: false });
 const creating = ref(false);
 
 const copyOpen = ref(false);
@@ -42,10 +36,15 @@ const planAction = ref<(() => Promise<void>) | null>(null);
 const planExecuting = ref(false);
 
 onMounted(() => {
+  if (v2Unavailable.value) return;
   sceneStore.loadScenes();
 });
 
 async function handleCreateScene() {
+  if (v2Unavailable.value) {
+    message.warning('当前服务未挂载 /sim/v2 控制接口，无法新建场景');
+    return;
+  }
   if (!createForm.name.trim()) {
     message.warning('请输入场景名称');
     return;
@@ -54,11 +53,12 @@ async function handleCreateScene() {
   try {
     await sceneStore.createScene({
       name: createForm.name.trim(),
-      templateId: createForm.templateId,
+      template: createForm.template,
       autoStart: createForm.autoStart,
     });
     createOpen.value = false;
     createForm.name = '';
+    createForm.autoStart = false;
     message.success('场景已创建');
   } catch (e) {
     message.error(e instanceof Error ? e.message : '创建场景失败');
@@ -78,10 +78,14 @@ async function handleCopyScene() {
   if (!copyTarget.value || !copyForm.name.trim()) return;
   copying.value = true;
   try {
-    await sceneStore.copyScene(copyTarget.value.sceneId, {
-      name: copyForm.name.trim(),
-      identity: copyForm.identity,
-    });
+    await sceneStore.copyScene(
+      copyTarget.value.sceneId,
+      {
+        name: copyForm.name.trim(),
+        identity: copyForm.identity,
+      },
+      copyTarget.value.revision,
+    );
     copyOpen.value = false;
     message.success(
       copyForm.identity === 'REALLOCATE'
@@ -98,10 +102,25 @@ async function handleCopyScene() {
 async function toggleScenePower(sc: DS2Scene) {
   try {
     const action = sc.state === 'RUNNING' ? 'STOP' : 'START';
-    await ds2Client.executeAndWait('runScene', {
+    const plan = await ds2Client.preview('runScene', {
       pathParams: { sceneId: sc.sceneId },
+      revision: sc.revision,
       body: { action },
     });
+    if (!plan.executable) {
+      const reason = plan.issues?.map((i) => i.message || i.code).filter(Boolean).join('；') || '存在冲突或前置条件未满足';
+      message.error(`无法${action === 'STOP' ? '停止' : '启动'}场景：${reason}`);
+      return;
+    }
+    requireSucceeded(
+      await ds2Client.executeAndWait('runScene', {
+        pathParams: { sceneId: sc.sceneId },
+        revision: sc.revision,
+        planId: plan.planId,
+        body: { action },
+      }),
+      action === 'STOP' ? '停止场景' : '启动场景',
+    );
     await sceneStore.loadScenes(sceneStore.currentSceneId);
     message.success(action === 'STOP' ? '场景已停止' : '场景已启动');
   } catch (e) {
@@ -114,17 +133,22 @@ async function requestDeleteScene(sc: DS2Scene) {
     const plan = await ds2Client.preview('deleteScene', {
       pathParams: { sceneId: sc.sceneId },
       revision: sc.revision,
+      body: { confirm: 'DELETE' },
     });
     planTitle.value = `删除场景「${sc.name}」`;
     planObj.value = plan;
     planConfirmWord.value = 'DELETE';
     planAction.value = async () => {
-      await ds2Client.executeAndWait('deleteScene', {
-        pathParams: { sceneId: sc.sceneId },
-        revision: sc.revision,
-        planId: plan.planId,
-        confirm: 'DELETE',
-      });
+      requireSucceeded(
+        await ds2Client.executeAndWait('deleteScene', {
+          pathParams: { sceneId: sc.sceneId },
+          revision: sc.revision,
+          planId: plan.planId,
+          confirm: 'YES',
+          body: { confirm: 'DELETE' },
+        }),
+        '删除场景',
+      );
       await sceneStore.loadScenes();
       message.success('场景已删除（该场景已生成的历史报告在实例级报告库中继续保留）');
     };
@@ -136,16 +160,25 @@ async function requestDeleteScene(sc: DS2Scene) {
 
 async function requestResetDemo(sc: DS2Scene) {
   try {
-    const plan = await ds2Client.preview('resetDemo', { pathParams: { sceneId: sc.sceneId } });
+    const plan = await ds2Client.preview('resetDemo', {
+      pathParams: { sceneId: sc.sceneId },
+      revision: sc.revision,
+      body: { confirm: 'RESET' },
+    });
     planTitle.value = '重置体验环境';
     planObj.value = plan;
     planConfirmWord.value = 'RESET';
     planAction.value = async () => {
-      await ds2Client.executeAndWait('resetDemo', {
-        pathParams: { sceneId: sc.sceneId },
-        planId: plan.planId,
-        confirm: 'RESET',
-      });
+      requireSucceeded(
+        await ds2Client.executeAndWait('resetDemo', {
+          pathParams: { sceneId: sc.sceneId },
+          revision: sc.revision,
+          planId: plan.planId,
+          confirm: 'YES',
+          body: { confirm: 'RESET' },
+        }),
+        '重置体验环境',
+      );
       await sceneStore.loadScenes();
       message.success('体验环境已重置，其他长期场景未受影响');
     };
@@ -180,12 +213,28 @@ async function executeConfirmedPlan() {
         </p>
       </div>
       <div class="flex items-center gap-2">
-        <a-button type="primary" data-testid="create-scene-btn" @click="createOpen = true">
+        <a-button type="primary" data-testid="create-scene-btn" :disabled="v2Unavailable" @click="createOpen = true">
           <Plus class="w-4 h-4 inline mr-1" />
           新建场景
         </a-button>
       </div>
     </div>
+
+    <a-alert
+      v-if="v2Unavailable"
+      type="warning"
+      show-icon
+      message="统一控制台未挂载设备实例接口，场景管理不可用"
+      description="场景管理依赖 /sim/v2 控制接口。请在以 --web 启动的设备实例控制台中使用（README 示例为 http://127.0.0.1:19760/），或以 DS_V2_ENABLED=1 重启统一控制台。"
+      data-testid="scenes-v2-unavailable"
+    />
+    <a-alert
+      v-else-if="sceneStore.error"
+      type="error"
+      show-icon
+      :message="`场景列表加载失败：${sceneStore.error}`"
+      data-testid="scenes-load-error"
+    />
 
     <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
       <div
@@ -283,7 +332,7 @@ async function executeConfirmedPlan() {
           <a-input v-model:value="createForm.name" placeholder="例如：国标2022回归环境" />
         </a-form-item>
         <a-form-item label="内置场景模板">
-          <a-select v-model:value="createForm.templateId">
+          <a-select v-model:value="createForm.template">
             <a-select-option v-for="t in BUILTIN_SCENE_TEMPLATES" :key="t.id" :value="t.id">
               {{ t.name }} — {{ t.desc }}
             </a-select-option>

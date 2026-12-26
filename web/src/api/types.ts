@@ -37,6 +37,13 @@ export interface DS2Stage {
   [k: string]: unknown;
 }
 
+export interface DS2Change {
+  path: string;
+  before?: string;
+  after?: string;
+  [k: string]: unknown;
+}
+
 export interface DS2ErrorBody {
   code: string;
   message: string;
@@ -44,6 +51,7 @@ export interface DS2ErrorBody {
   retryable?: boolean;
   issues?: DS2Issue[];
   currentRevision?: number;
+  changes?: DS2Change[];
   diff?: Array<{ field: string; before?: unknown; after?: unknown; [k: string]: unknown }>;
   [k: string]: unknown;
 }
@@ -132,7 +140,7 @@ export interface DS2ChannelState {
   online: boolean;
   capabilities: string[];
   activeStreams: number;
-  recording: Record<string, unknown>;
+  recording: boolean;
   ptz?: Record<string, unknown>;
   issue?: DS2Issue;
   sourceStages?: DS2Stage[];
@@ -169,7 +177,7 @@ export interface DS2DeviceConfig {
   network: Record<string, unknown>;
   protocols: string[];
   uppers: DS2UpperBindingConfig[];
-  profiles: Record<string, unknown>;
+  profiles: Array<'S' | 'T' | 'G' | 'M' | string>;
   channels: DS2ChannelConfig[];
   media: Record<string, unknown>;
   archive: Record<string, unknown>;

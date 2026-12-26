@@ -61,11 +61,16 @@ public final class LoopbackPreviewStreamGateway implements PreviewStreamGateway 
     private StreamPayload openLocalVideoStream(ObjectNode previewInput) {
         String deviceId = previewInput.path("deviceId").asText("local");
         String channelId = previewInput.path("channelId").asText("C1");
-        long seq = localFrameSeq.incrementAndGet();
-        byte[] annexB = SyntheticMediaCodec.buildH264AccessUnit(
-                "LOCAL:" + deviceId + ":" + channelId, seq, System.currentTimeMillis());
-        byte[] fmp4 = SyntheticMediaCodec.buildFragmentedMp4(annexB, allowFfmpeg);
-        return new StreamPayload("video/mp4", "avc1.42E01E", fmp4);
+        long baseSeq = localFrameSeq.getAndAdd(8);
+        long now = System.currentTimeMillis();
+        java.util.List<byte[]> frames = new java.util.ArrayList<>(8);
+        for (int i = 0; i < 8; i++) {
+            frames.add(SyntheticMediaCodec.buildH264AccessUnit(
+                    "LOCAL:" + deviceId + ":" + channelId, baseSeq + i + 1, now + i * 100L));
+        }
+        // Pure-Java fMP4 produces real decodable Constrained Baseline I_PCM frames without spawning ffmpeg per request.
+        byte[] fmp4 = SyntheticMediaCodec.buildFragmentedMp4(frames, 10, false);
+        return new StreamPayload("video/mp4", "avc1.42C01E", fmp4);
     }
 
     private StreamPayload openReceiverVideoStream(ObjectNode previewInput) {
@@ -76,9 +81,10 @@ public final class LoopbackPreviewStreamGateway implements PreviewStreamGateway 
                     "接收端尚无已解码画面，严禁回退本地图 (sessionId=" + sessionId + ")",
                     "等待首帧解码成功后再试");
         }
-        byte[] decodedAnnexB = buf.lastDecodedVideo().annexB();
-        byte[] fmp4 = SyntheticMediaCodec.buildFragmentedMp4(decodedAnnexB, allowFfmpeg);
-        return new StreamPayload("video/mp4", "avc1.42E01E", fmp4);
+        java.util.List<byte[]> recent = buf.recentDecodedVideoFrames();
+        if (recent.isEmpty()) recent = java.util.List.of(buf.lastDecodedVideo().annexB());
+        byte[] fmp4 = SyntheticMediaCodec.buildFragmentedMp4(recent, 10, false);
+        return new StreamPayload("video/mp4", "avc1.42C01E", fmp4);
     }
 
     private StreamPayload openAudioStream(ObjectNode previewInput) {
@@ -88,6 +94,11 @@ public final class LoopbackPreviewStreamGateway implements PreviewStreamGateway 
         if (sessionId != null && !sessionId.isBlank()) {
             var buf = registry.sessionBuffer(sessionId);
             if (buf != null) pcma = buf.lastDecodedAudioPcma(reverse);
+            if (pcma == null || pcma.length == 0) {
+                throw V2Exception.unprocessable("PRECONDITION",
+                        "接收端尚无已解码音频帧，禁止用合成提示音替代 (sessionId=" + sessionId + ")",
+                        "确认对讲/广播会话已收到 PCMA RTP 包后再试听");
+            }
         }
         if (pcma == null || pcma.length == 0) {
             pcma = SyntheticMediaCodec.encodePcmaTone(reverse ? 4000L : 0L, 1600);

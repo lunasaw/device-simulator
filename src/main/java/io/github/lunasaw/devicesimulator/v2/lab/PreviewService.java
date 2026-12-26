@@ -123,12 +123,17 @@ public final class PreviewService {
         String viewId = body.path("viewId").asText();
         String action = body.path("action").asText();
         return ops.submit(requestId, fingerprint, "previewLease", List.of(target), () -> {
-            requireValidLease(sceneId, previewId, viewId, "RENEW".equals(action));
+            if ("RENEW".equals(action)) {
+                requireValidLease(sceneId, previewId, viewId, true);
+            } else {
+                // Idempotent RELEASE: verify ownership without failing 410 if stopSession already released the lease.
+                requireLeaseOwnership(sceneId, previewId, viewId);
+            }
         }, handle -> {
             Lease lease = leases.get(previewId);
             if ("RENEW".equals(action)) {
                 lease.expiresAt = clock.instant().plus(LEASE_TTL);
-            } else {
+            } else if (!"RELEASED".equals(lease.state)) {
                 lease.state = "RELEASED";
                 gateway.onLeaseReleased(previewId);
             }
@@ -157,7 +162,20 @@ public final class PreviewService {
         }
     }
 
-    private Lease requireValidLease(String sceneId, String previewId, String viewId, boolean enforceExpiry) {
+    /** Releases all preview leases bound to a stopped media session so stale READY leases cannot linger. */
+    public void releaseForSession(String sceneId, String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return;
+        for (Lease l : leases.values()) {
+            if (sceneId.equals(l.sceneId)
+                    && sessionId.equals(l.sourceInput.path("sessionId").asText())
+                    && !"RELEASED".equals(l.state)) {
+                l.state = "RELEASED";
+                gateway.onLeaseReleased(l.previewId);
+            }
+        }
+    }
+
+    private Lease requireLeaseOwnership(String sceneId, String previewId, String viewId) {
         scenes.requireExists(sceneId);
         Lease lease = leases.get(previewId);
         if (lease == null || !sceneId.equals(lease.sceneId)) {
@@ -166,6 +184,11 @@ public final class PreviewService {
         if (viewId == null || !lease.viewId.equals(viewId)) {
             throw V2Exception.targetDenied("预览租约归属其他视图，拒绝跨视图访问");
         }
+        return lease;
+    }
+
+    private Lease requireValidLease(String sceneId, String previewId, String viewId, boolean enforceExpiry) {
+        Lease lease = requireLeaseOwnership(sceneId, previewId, viewId);
         if ("RELEASED".equals(lease.state) || (enforceExpiry && clock.instant().isAfter(lease.expiresAt))) {
             lease.state = "RELEASED";
             gateway.onLeaseReleased(previewId);
