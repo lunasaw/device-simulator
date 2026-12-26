@@ -94,12 +94,7 @@ abstract class PeerLabFixture {
         }
         app = new V2Application(dir, "run-peer-lab", "test", "test-page", false, props,
                 DeviceProtocolGateway.defaultLocalGateway(), new SilentPeer(), PreviewStreamGateway.defaultSyntheticGateway(),
-                (session, protocol, input, window, observable) -> {
-                    outbound.add("play");
-                    receiverFlags.add(observable);
-                    return observable ? MediaSessionGateway.Observation.decoded(25, 2048, 25, 2048, 12)
-                            : MediaSessionGateway.Observation.receiverUnobservable(25, 2048);
-                }, Clock.fixed(Instant.parse("2026-12-26T00:00:00Z"), ZoneOffset.UTC));
+                mediaGateway(), Clock.fixed(Instant.parse("2026-12-26T00:00:00Z"), ZoneOffset.UTC));
         labs = app.labs();
         validator = new OpenApiSchemaValidator(app.catalog());
         peer(UPPER, config("LOCAL", "GB_UPPER").put("gbId", "34020000002000000701"));
@@ -137,6 +132,15 @@ abstract class PeerLabFixture {
                 .allSatisfy(r -> assertThat(r.at("/state/state").asText()).isEqualTo("REGISTERED"));
         outbound.clear();
         // Alias configuration never proves registration. The injected adapter supplies separate lease snapshots.
+    }
+
+    MediaSessionGateway mediaGateway() {
+        return (session, protocol, input, window, observable) -> {
+            outbound.add("play");
+            receiverFlags.add(observable);
+            return observable ? MediaSessionGateway.Observation.decoded(25, 2048, 25, 2048, 12)
+                    : MediaSessionGateway.Observation.receiverUnobservable(25, 2048);
+        };
     }
 
     @AfterEach
