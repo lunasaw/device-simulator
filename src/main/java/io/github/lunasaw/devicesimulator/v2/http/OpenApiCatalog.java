@@ -52,7 +52,8 @@ public final class OpenApiCatalog {
 
     private OpenApiCatalog(JsonNode root) {
         this.root = root;
-        this.contractVersion = root.path("info").path("version").asText("2.0.0-rc.3");
+        this.contractVersion = root.path("info").path("version").asText("");
+        if (contractVersion.isBlank()) throw new IllegalStateException("Missing contract version in /v2/openapi.json");
         Map<String, JsonNode> s = new LinkedHashMap<>();
         root.path("components").path("schemas").fields().forEachRemaining(e -> s.put(e.getKey(), e.getValue()));
         this.schemas = Collections.unmodifiableMap(s);

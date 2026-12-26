@@ -9,6 +9,7 @@ import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.RevisionGuard;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.OpenApiCatalog;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.lab.LabService;
 import io.github.lunasaw.devicesimulator.v2.lab.TimelineService;
@@ -604,7 +605,7 @@ public final class ReportService {
         cond.set("standard", standard != null ? standard : StrictJson.obj().put("protocol", "GB28181").put("version", "2022"));
         cond.putArray("targets").add(StrictJson.obj().put("kind", "SCENE").put("id", sceneId));
         cond.putArray("configuration");
-        cond.putArray("versions").add(StrictJson.obj().put("key", "simulator").put("value", "2.0.0-rc.3"));
+        cond.putArray("versions").add(StrictJson.obj().put("key", "simulator").put("value", OpenApiCatalog.load().contractVersion()));
         if (idPolicy != null) cond.put("identityPolicy", idPolicy);
         return cond;
     }
