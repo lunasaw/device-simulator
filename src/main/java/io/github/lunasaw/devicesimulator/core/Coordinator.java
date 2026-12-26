@@ -20,6 +20,9 @@ import java.util.function.Function;
 public final class Coordinator implements AutoCloseable {
     enum State { IDLE, INITIALIZING, READY, RAMPING, STEADY, DRAINING, DESTROYING, DESTROYED, FAILED }
     private static final int WINDOW = 128;
+    /** Opt-in env switch. Only the exact value "1" enables the streaming window; default keeps the batched drain. */
+    static final String STREAMING_WINDOW_ENV = "DS_COORDINATOR_STREAMING_WINDOW";
+    private final boolean streamingWindow;
     private static final long TICK_PERIOD_NS = TimeUnit.SECONDS.toNanos(5);
     private final int maxDevices;
     private final ProtocolEngine gbEngine, onvifEngine;
@@ -54,12 +57,18 @@ public final class Coordinator implements AutoCloseable {
             released=new AtomicInteger(), uncertain=new AtomicInteger(), inFlight=new AtomicInteger();
         final AtomicReference<String> error=new AtomicReference<>("");
         volatile boolean stop, fenced, steadyComplete, localClean;
+        volatile boolean streamingWindow;
         volatile List<Device> devices = List.of();
         Run(int gb, int onvif, int rate, int seconds) { this.gb=gb; this.onvif=onvif; this.rate=rate; this.seconds=seconds; }
     }
 
     public Coordinator(int max, ProtocolEngine gb, ProtocolEngine onvif) { this(max, gb, onvif, null); }
     public Coordinator(int max, ProtocolEngine gb, ProtocolEngine onvif, Path fence) {
+        this(max, gb, onvif, fence, streamingWindowFlag(System.getenv(STREAMING_WINDOW_ENV)));
+    }
+    static boolean streamingWindowFlag(String value) { return "1".equals(value); }
+    Coordinator(int max, ProtocolEngine gb, ProtocolEngine onvif, Path fence, boolean streamingWindow) {
+        this.streamingWindow=streamingWindow;
         if (max < 1 || max > 1_000_000) throw new IllegalArgumentException("invalid fleet cap");
         this.maxDevices=max; gbEngine=gb; onvifEngine=onvif; this.fence=fence;
         this.directory=fence==null?null:fence.toAbsolutePath().getParent();
@@ -80,6 +89,7 @@ public final class Coordinator implements AutoCloseable {
             throw new IllegalArgumentException("CAPACITY_OR_SCENARIO_INVALID");
         if ((fence!=null && Files.exists(fence)) || closed || !(state==State.IDLE || state==State.DESTROYED) || (run!=null && run.uncertain.get()!=0)) return false;
         var r=new Run(gb,onvif,rate,seconds);
+        r.streamingWindow=streamingWindow;
         run=r; state=State.INITIALIZING;
         flow.execute(() -> {
             var devices=new ArrayList<Device>(gb+onvif);
@@ -200,6 +210,7 @@ public final class Coordinator implements AutoCloseable {
     @FunctionalInterface private interface Result { void accept(Device d,boolean success); }
     private static void operations(Run r,List<Device> batch,int rate,boolean cleanup,
                                    Function<Device,CompletableFuture<Boolean>> action,Result result) {
+        if (r.streamingWindow) { streamingOperations(r,batch,rate,cleanup,action,result); return; }
         long at=System.nanoTime();
         var pending=new ArrayList<CompletableFuture<?>>(WINDOW);
         int i=0;
@@ -220,6 +231,37 @@ public final class Coordinator implements AutoCloseable {
             if(pending.size()>=WINDOW) drain(pending);
         }
         drain(pending);
+    }
+
+    /**
+     * Opt-in variant: at most WINDOW operations in flight, but a slow response only holds its own slot
+     * instead of stalling the whole batch every WINDOW sends. Waits for all slots at the phase boundary.
+     */
+    private static void streamingOperations(Run r,List<Device> batch,int rate,boolean cleanup,
+                                            Function<Device,CompletableFuture<Boolean>> action,Result result) {
+        long at=System.nanoTime();
+        var slots=new java.util.concurrent.Semaphore(WINDOW);
+        int i=0;
+        try {
+            for (var d:batch) {
+                if (!cleanup && r.stop) break;
+                waitUntil(r,at+TimeUnit.SECONDS.toNanos(i++)/rate,cleanup);
+                if (!cleanup && r.stop) break;
+                slots.acquireUninterruptibly();
+                if (!cleanup && r.stop) { slots.release(); break; }
+                r.inFlight.incrementAndGet();
+                CompletableFuture<Boolean> f;
+                try { f=action.apply(d); }
+                catch(LinkageError ex) { r.error.compareAndSet("","PROTOCOL_DEPENDENCY_UNAVAILABLE"); f=CompletableFuture.completedFuture(false); }
+                catch(RuntimeException ex) { f=CompletableFuture.completedFuture(false); }
+                f.orTimeout(3,TimeUnit.SECONDS).whenComplete((ok,failure) -> {
+                    try { result.accept(d, failure==null && Boolean.TRUE.equals(ok)); }
+                    finally { r.inFlight.decrementAndGet(); slots.release(); }
+                });
+            }
+        } finally {
+            slots.acquireUninterruptibly(WINDOW);
+        }
     }
 
     private static void drain(List<CompletableFuture<?>> refs) {
