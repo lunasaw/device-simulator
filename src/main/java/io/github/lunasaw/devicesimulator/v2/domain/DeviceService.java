@@ -1420,8 +1420,24 @@ public final class DeviceService {
         return issues;
     }
 
+    private List<DeviceRecord> sceneStartOrder(String sceneId) {
+        // Source IPCs must be online before NVRs try to resolve them.
+        return byScene.getOrDefault(sceneId, Map.of()).values().stream()
+                .sorted(Comparator.comparing(rec -> "NVR".equals(rec.active.path("kind").asText()))).toList();
+    }
+
+    public synchronized void planScenePorts(String sceneId, SceneService.StartPorts preview) {
+        for (DeviceRecord rec : sceneStartOrder(sceneId)) {
+            if ("ON".equals(rec.power)) continue;
+            var wanted = missingListeners(rec);
+            if (!wanted.isEmpty()) {
+                preview.add(rec.deviceId, networkReservation(rec, rec.active, wanted, new EnumMap<>(Listener.class)));
+            }
+        }
+    }
+
     public synchronized void startSceneDevices(String sceneId) {
-        List<DeviceRecord> sceneDevices = new ArrayList<>(byScene.getOrDefault(sceneId, Map.of()).values());
+        List<DeviceRecord> sceneDevices = sceneStartOrder(sceneId);
         // Pre-check all devices in the scene against global ownership and against each other before starting any.
         synchronized (ids) {
             Map<String, String> seenSerial = new HashMap<>();
@@ -1446,11 +1462,34 @@ public final class DeviceService {
                 }
             }
         }
-        for (DeviceRecord rec : sceneDevices) {
-            if ("IPC".equals(rec.active.path("kind").asText())) startDeviceLocked(rec);
-        }
-        for (DeviceRecord rec : sceneDevices) {
-            if ("NVR".equals(rec.active.path("kind").asText())) startDeviceLocked(rec);
+        Deque<Runnable> undo = new ArrayDeque<>();
+        try {
+            for (DeviceRecord rec : sceneDevices) {
+                if ("ON".equals(rec.power)) continue;
+                var wanted = missingListeners(rec);
+                var unclaimed = Set.copyOf(rec.unclaimedIdentities);
+                var claimed = startListenersLocked(rec, wanted, true);
+                undo.push(() -> {
+                    // A protocol may already have been started independently while power was OFF.
+                    if (wanted.contains(Listener.ONVIF_SOAP)) stopProtocolLocked(rec, false);
+                    if (wanted.contains(Listener.SIP)) stopProtocolLocked(rec, true);
+                    rec.power = "OFF";
+                    for (var channel : rec.channels.values()) channel.put("online", false);
+                    if (!claimed.isEmpty() || !unclaimed.equals(rec.unclaimedIdentities)) {
+                        rollbackClaimedIdentitiesLocked(rec, claimed, unclaimed);
+                        persistDeviceLocked(rec);
+                    }
+                });
+            }
+        } catch (RuntimeException failure) {
+            for (var rollback : undo) {
+                try {
+                    rollback.run();
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
         }
     }
 
@@ -1771,6 +1810,7 @@ public final class DeviceService {
                                         EnumMap<Listener, Integer> result) {
         ObjectNode defaults = settings.activeSettings();
         ObjectNode owner = StrictJson.obj().put("kind", "DEVICE").put("id", rec.deviceId).put("sceneId", rec.sceneId);
+        var preferred = new EnumMap<>(rec.lastAutoPorts);
         JsonNode net = config.path("network");
         String bindIp = net.path("bindIp").asText("127.0.0.1").strip();
         return () -> {
@@ -1783,7 +1823,7 @@ public final class DeviceService {
                             && (listener == Listener.SIP || listener == Listener.ONVIF_SOAP);
                     int port = ports.reserve(bindIp, requested, listener.transport, listener.name(), shared,
                             shared ? net.path("listenerId").asText() : null, owner,
-                            new ResourceRegistry.AutoPort(defaults, rec.lastAutoPorts.get(listener)));
+                            new ResourceRegistry.AutoPort(defaults, preferred.get(listener)));
                     result.put(listener, port);
                 }
             }
@@ -1831,14 +1871,18 @@ public final class DeviceService {
         }
     }
 
-    private void startDeviceLocked(DeviceRecord rec) {
-        if ("ON".equals(rec.power)) return;
+    private static EnumSet<Listener> missingListeners(DeviceRecord rec) {
         JsonNode enabled = rec.active.path("protocols");
-        startListenersLocked(rec, listeners(containsText(enabled, "GB28181") && !"READY".equals(rec.gbState),
-                containsText(enabled, "ONVIF") && !"READY".equals(rec.onvifState)), true);
+        return listeners(containsText(enabled, "GB28181") && !"READY".equals(rec.gbState),
+                containsText(enabled, "ONVIF") && !"READY".equals(rec.onvifState));
     }
 
-    private void startListenersLocked(DeviceRecord rec, EnumSet<Listener> wanted, boolean powerOn) {
+    private void startDeviceLocked(DeviceRecord rec) {
+        if ("ON".equals(rec.power)) return;
+        startListenersLocked(rec, missingListeners(rec), true);
+    }
+
+    private List<String> startListenersLocked(DeviceRecord rec, EnumSet<Listener> wanted, boolean powerOn) {
         if (wanted.contains(Listener.SIP)) validateSipTransports(rec.active);
         Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
         List<String> claimedNow = ensureIdentitiesClaimedLocked(rec, rec.active, "/identity");
@@ -1881,6 +1925,7 @@ public final class DeviceService {
             }
             change.commit();
             rec.rememberPorts(assigned);
+            return claimedNow;
         } catch (RuntimeException ex) {
             if (wanted.contains(Listener.SIP) && "READY".equals(rec.gbState)) {
                 try { gateway.stopProtocol(rec.deviceId, "GB28181", rec.generation); } catch (RuntimeException ignored) {}

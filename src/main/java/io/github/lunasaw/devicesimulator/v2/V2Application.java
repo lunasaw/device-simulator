@@ -345,9 +345,15 @@ public final class V2Application implements AutoCloseable {
             @Override public List<String> activeSessions(String sceneId) { return labs.activeSessionIdsForScene(sceneId); }
             @Override public List<ObjectNode> previewStartIssues(String sceneId) { return devices.previewStartConflicts(sceneId); }
 
+            @Override public void checkStartPorts(String sceneId) {
+                var preview = new SceneService.StartPorts();
+                peers.planScenePorts(sceneId, preview);
+                devices.planScenePorts(sceneId, preview);
+                preview.check(sceneId, ports);
+            }
+
             @Override public void startSceneObjects(String sceneId) {
-                peers.startScenePeers(sceneId);
-                devices.startSceneDevices(sceneId);
+                peers.startScenePeers(sceneId, () -> devices.startSceneDevices(sceneId));
             }
 
             @Override public void stopSceneObjects(String sceneId) {

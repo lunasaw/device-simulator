@@ -10,6 +10,7 @@ import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.ResourceRegistry;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -73,9 +74,29 @@ final class PeerConfiguration {
             if (explicit) {
                 if ("GB_UPPER".equals(role) && !cfg.has("authMode")) cfg.put("authMode", "DIGEST");
                 if ("GB_LOWER".equals(role) && !cfg.has("realm")) cfg.put("realm", defaultRealm(cfg));
+            } else if (previous != null && previous.path("gbId").equals(cfg.path("gbId"))
+                    && previous.path("credentialRef").equals(cfg.path("credentialRef"))) {
+                retainLegacyDefaults(previous, cfg);
             }
         }
         return cfg;
+    }
+
+    /** Editing a projected legacy peer with KEEP echoes defaults that were absent on disk. */
+    private static void retainLegacyDefaults(ObjectNode previous, ObjectNode cfg) {
+        var projected = previous.deepCopy();
+        applyGbDefaults(projected);
+        var security = List.of("realm", "authMode", "registrationPolicy");
+        if (!security.stream().allMatch(key -> projected.path(key).equals(cfg.path(key)))) return;
+        cfg.remove(security);
+        if (!previous.has("responsePolicy") && projected.path("responsePolicy").equals(cfg.path("responsePolicy"))) {
+            cfg.remove("responsePolicy");
+        }
+        for (String key : List.of("uppers", "sharedSources")) {
+            if (!previous.has(key) && cfg.path(key).isArray() && cfg.path(key).isEmpty()) cfg.remove(key);
+        }
+        if (!previous.has("network") && cfg.path("network").size() == 1
+                && "SHARED_IP".equals(cfg.at("/network/mode").asText())) cfg.remove("network");
     }
 
     static void assignGbId(ObjectNode cfg, String peerId, ObjectNode previous) {

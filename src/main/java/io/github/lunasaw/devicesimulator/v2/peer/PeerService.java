@@ -33,6 +33,8 @@ public final class PeerService {
         String savedSecret;
         String activeSecret;
         ObjectNode running;
+        // A rollback must restore the material that actually started this generation.
+        private PeerProtocolGateway.Launch runningLaunch;
         ObjectNode issue;
         Integer lastAutoSipPort;
         long revision;
@@ -56,6 +58,7 @@ public final class PeerService {
             applyState = old.applyState;
             generation = old.generation;
             running = old.running;
+            runningLaunch = old.runningLaunch;
             issue = old.issue;
             lastAutoSipPort = old.lastAutoSipPort;
             discoveredCount = old.discoveredCount;
@@ -446,6 +449,9 @@ public final class PeerService {
         } catch (RuntimeException failure) {
             if (change.replacePassword) secrets.retire(next.savedSecret);
             if (!restart || failure instanceof V2Exception v && "PERSIST_FAILED".equals(v.code)) throw failure;
+            if (failure instanceof V2Exception v && "RESTORE_FAILED".equals(v.code)) {
+                return failedRestore(target, v);
+            }
             PeerRecord rollback = new PeerRecord(rec);
             rollback.saved = rec.active.deepCopy();
             rollback.savedSecret = rec.activeSecret;
@@ -463,6 +469,18 @@ public final class PeerService {
         }
         publish(rec, next);
         return success(target, change.pending ? "PENDING" : "APPLIED");
+    }
+
+    private static OperationEngine.Outcome failedRestore(ObjectNode target, V2Exception failure) {
+        ObjectNode issue = failure.toIssueNode();
+        ObjectNode result = StrictJson.obj().put("state", "FAILED").put("effect", "PARTIAL")
+                .put("before", "READY").put("after", "FAILED");
+        result.set("target", target.deepCopy());
+        result.set("issue", issue.deepCopy());
+        ObjectNode cleanup = StrictJson.obj().put("local", "RELEASED").put("remote", "NOT_NEEDED")
+                .put("restored", "FAILED");
+        cleanup.putArray("remaining").add(result.deepCopy());
+        return OperationEngine.Outcome.of("FAILED", "PARTIAL", List.of(result), List.of(), issue, cleanup, Map.of());
     }
 
     private void publish(PeerRecord previous, PeerRecord next) {
@@ -497,7 +515,14 @@ public final class PeerService {
                 PeerRecord rec = requireRecord(sceneId, peerId);
                 if ("STOP".equals(action)) stopPeerLocked(rec);
                 else if ("START".equals(action) || !"READY".equals(rec.state)) startPeerLocked(rec);
-                else switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
+                else {
+                    try {
+                        switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
+                    } catch (V2Exception failure) {
+                        if ("RESTORE_FAILED".equals(failure.code)) return failedRestore(target, failure);
+                        throw failure;
+                    }
+                }
                 return success(target, "APPLIED");
             }
         });
@@ -732,21 +757,43 @@ public final class PeerService {
         }
     }
 
-    public synchronized void startScenePeers(String sceneId) {
-        List<PeerRecord> started = new ArrayList<>();
-        try {
-            for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
-                if (!"LOCAL".equals(rec.active.path("source").asText()) || "READY".equals(rec.state)) continue;
-                startPeerLocked(rec);
-                started.add(rec);
+    public synchronized void planScenePorts(String sceneId, SceneService.StartPorts preview) {
+        for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
+            if (!"LOCAL".equals(rec.active.path("source").asText()) || "READY".equals(rec.state)) continue;
+            var candidate = prepared(rec, rec.active, rec.activeSecret, defaults);
+            if (isSipPeerRole(rec.active.path("role").asText())) {
+                preview.add(rec.peerId, portReservation(rec, candidate.effective(), candidate.range()));
             }
+        }
+    }
+
+    public void startScenePeers(String sceneId) {
+        startScenePeers(sceneId, () -> {});
+    }
+
+    public void startScenePeers(String sceneId, Runnable startDevices) {
+        record Started(String id, long generation) {}
+        Deque<Started> started = new ArrayDeque<>();
+        try {
+            synchronized (this) {
+                for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
+                    if (!"LOCAL".equals(rec.active.path("source").asText()) || "READY".equals(rec.state)) continue;
+                    startPeerLocked(rec);
+                    started.push(new Started(rec.peerId, rec.generation));
+                }
+            }
+            // Device startup can call back into peers. Never hold the peer monitor across it.
+            startDevices.run();
         } catch (RuntimeException failure) {
-            Collections.reverse(started);
-            for (PeerRecord rec : started) {
-                try {
-                    stopPeerLocked(rec);
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
+            synchronized (this) {
+                for (var attempt : started) {
+                    var rec = byScene.getOrDefault(sceneId, Map.of()).get(attempt.id());
+                    if (rec == null || rec.generation != attempt.generation()) continue;
+                    try {
+                        stopPeerLocked(rec);
+                    } catch (RuntimeException cleanupFailure) {
+                        failure.addSuppressed(cleanupFailure);
+                    }
                 }
             }
             throw failure;
@@ -878,21 +925,23 @@ public final class PeerService {
                 changed.add(rec);
             }
         }
-        List<PeerRecord> applied = new ArrayList<>();
-        Map<PeerRecord, Integer> priorPorts = new HashMap<>();
+        record Rebound(PeerRecord peer, PeerConfiguration.Prepared prior, Integer priorAutoPort) {}
+        List<Rebound> applied = new ArrayList<>();
         try {
             for (var rec : changed) {
-                priorPorts.put(rec, rec.lastAutoSipPort);
+                var prior = new PeerConfiguration.Prepared(rec.running, rec.runningLaunch, new ResourceRegistry.AutoPort(defaults, null));
+                var rebound = new Rebound(rec, prior, rec.lastAutoSipPort);
                 switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, nextSettings), () -> {});
-                applied.add(rec);
+                applied.add(rebound);
             }
             defaults = nextSettings.deepCopy();
         } catch (RuntimeException failure) {
             Collections.reverse(applied);
-            for (var rec : applied) {
+            for (var rebound : applied) {
+                var rec = rebound.peer();
                 try {
-                    rec.lastAutoSipPort = priorPorts.get(rec);
-                    switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
+                    rec.lastAutoSipPort = rebound.priorAutoPort();
+                    switchRuntimeLocked(rec, rec, rebound.prior(), () -> {});
                 } catch (RuntimeException rollbackFailure) {
                     stopPeerLocked(rec);
                     rec.state = "FAILED";
@@ -939,18 +988,17 @@ public final class PeerService {
     private void previewPort(PeerRecord rec, PeerConfiguration.Prepared candidate) {
         ObjectNode effective = candidate.effective().deepCopy();
         if (!isSipPeerRole(effective.path("role").asText())) return;
-        ports.previewReplacement(rec.peerId, () -> reservePort(rec, effective, candidate.range()));
+        ports.previewReplacement(rec.peerId, portReservation(rec, effective, candidate.range()));
     }
 
-    private void reservePort(PeerRecord rec, ObjectNode effective, ResourceRegistry.AutoPort range) {
-        if (!isSipPeerRole(effective.path("role").asText())) return;
+    private Runnable portReservation(PeerRecord rec, ObjectNode effective, ResourceRegistry.AutoPort range) {
+        if (!isSipPeerRole(effective.path("role").asText())) return () -> {};
         ObjectNode net = (ObjectNode) effective.path("network");
         String ip = net.path("bindIp").asText();
         Integer requested = net.has("sipPort") ? net.path("sipPort").asInt() : null;
         var allocation = new ResourceRegistry.AutoPort(range.first(), range.last(), rec.lastAutoSipPort);
-        int actual = ports.reserve(ip, requested, "UDP", "SIP_PEER", false, null,
-                peerTarget(rec.sceneId, rec.peerId), allocation);
-        net.put("sipPort", actual);
+        var owner = peerTarget(rec.sceneId, rec.peerId);
+        return () -> net.put("sipPort", ports.reserve(ip, requested, "UDP", "SIP_PEER", false, null, owner, allocation));
     }
 
     /**
@@ -960,11 +1008,10 @@ public final class PeerService {
     private void switchRuntimeLocked(PeerRecord previous, PeerRecord next, PeerConfiguration.Prepared candidate, Runnable persist) {
         boolean running = "READY".equals(previous.state);
         ObjectNode oldListener = previous.running;
-        PeerProtocolGateway.Launch oldLaunch = running
-                ? prepared(previous, previous.active, previous.activeSecret, defaults).launch() : null;
+        PeerProtocolGateway.Launch oldLaunch = previous.runningLaunch;
         ObjectNode effective = candidate.effective().deepCopy();
         boolean automatic = isSipPeerRole(effective.path("role").asText()) && !effective.path("network").has("sipPort");
-        try (var change = ports.replace(previous.peerId, () -> reservePort(previous, effective, candidate.range()))) {
+        try (var change = ports.replace(previous.peerId, portReservation(previous, effective, candidate.range()))) {
             if (running) stopGateway(previous);
             try {
                 launch(next, effective, candidate.launch(), automatic ? change : null);
@@ -982,6 +1029,11 @@ public final class PeerService {
                         stopGateway(previous);
                         ports.releaseOwner(previous.peerId);
                         previous.state = "FAILED";
+                        syncLowerBindingsLocked(previous);
+                        var unavailable = V2Exception.of(200, "RESTORE_FAILED", "新旧监听均未能启动，测试端已停止",
+                                "RESTORE", true, "核对监听和凭据后用 peerPower START 重试");
+                        previous.issue = unavailable.toIssueNode();
+                        throw unavailable;
                     }
                 }
                 throw failure;
@@ -1019,6 +1071,7 @@ public final class PeerService {
             }
         }
         rec.running = effective.deepCopy();
+        rec.runningLaunch = launch;
         rec.state = "READY";
         rec.issue = null;
         syncLowerBindingsLocked(rec);
@@ -1041,6 +1094,7 @@ public final class PeerService {
             throw V2Exception.of(200, "RELEASE_PENDING", "测试端停止失败", "RELEASE", true, "检查资源占用并重试");
         }
         rec.running = null;
+        rec.runningLaunch = null;
         rec.issue = null;
         rec.state = "STOPPED";
         authorityObserver.accept(AuthorityChange.peer(rec.sceneId, rec.peerId));

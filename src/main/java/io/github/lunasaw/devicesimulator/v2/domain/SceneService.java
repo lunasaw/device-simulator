@@ -13,6 +13,7 @@ import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.InstanceRuntime;
+import io.github.lunasaw.devicesimulator.v2.runtime.ResourceRegistry;
 import io.github.lunasaw.devicesimulator.v2.runtime.SettingsService;
 import io.github.lunasaw.devicesimulator.v2.store.StagedFileStore;
 import io.github.lunasaw.devicesimulator.v2.store.V2FileStore;
@@ -37,6 +38,7 @@ public final class SceneService {
         int peerCount(String sceneId);
         List<String> activeSessions(String sceneId);
         List<ObjectNode> previewStartIssues(String sceneId);
+        default void checkStartPorts(String sceneId) {}
         void startSceneObjects(String sceneId);
         void stopSceneObjects(String sceneId);
         void deleteSceneObjects(String sceneId);
@@ -46,6 +48,28 @@ public final class SceneService {
         Map<String, String> provisionDemoObjects(String sceneId, String protocol, String viewId);
         default void provisionTemplateObjects(String sceneId, String template) {}
         List<ObjectNode> resolveCandidates(String kind, String name, String sceneId);
+    }
+
+    /** Collect immutable allocation inputs before taking the registry lock. No gateway runs in a preview. */
+    public static final class StartPorts {
+        private record Reservation(String ownerId, Runnable reserve) {}
+        private final List<Reservation> requested = new ArrayList<>();
+
+        public void add(String ownerId, Runnable reserve) {
+            requested.add(new Reservation(ownerId, reserve));
+        }
+
+        public void check(String sceneId, ResourceRegistry ports) {
+            // Scene IDs own no listeners. The outer preview protects and resets the automatic port cursor.
+            ports.previewReplacement(sceneId, () -> {
+                Deque<ResourceRegistry.Change> staged = new ArrayDeque<>();
+                try {
+                    for (var item : requested) staged.push(ports.extend(item.ownerId(), item.reserve()));
+                } finally {
+                    while (!staged.isEmpty()) staged.pop().close();
+                }
+            });
+        }
     }
 
     private static final SceneHooks NOOP_HOOKS = new SceneHooks() {
@@ -370,7 +394,15 @@ public final class SceneService {
         long rev = sc.path("revision").asLong();
         RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
         String action = body.path("action").asText();
-        List<ObjectNode> issues = "START".equals(action) ? hooks.previewStartIssues(sceneId) : List.of();
+        List<ObjectNode> issues = new ArrayList<>();
+        if ("START".equals(action)) {
+            issues.addAll(hooks.previewStartIssues(sceneId));
+            try {
+                hooks.checkStartPorts(sceneId);
+            } catch (V2Exception unavailable) {
+                issues.add(unavailable.toIssueNode());
+            }
+        }
         List<String> sessions = hooks.activeSessions(sceneId);
         ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", sceneId);
         ObjectNode revNode = StrictJson.obj().put("revision", rev);
@@ -389,8 +421,11 @@ public final class SceneService {
             RevisionGuard.requireMatch(ifMatch, rev, StrictJson::arr);
             String action = body.path("action").asText();
             plans.verify(planId, "runScene", fingerprint, "run:" + sceneId + ":" + rev + ":" + action + ":" + hooks.activeSessions(sceneId), false);
-            if ("START".equals(action) && !hooks.previewStartIssues(sceneId).isEmpty()) {
-                throw V2Exception.resourceConflict("场景启动存在端口或身份冲突，请先释放占用", "/sceneId", target);
+            if ("START".equals(action)) {
+                if (!hooks.previewStartIssues(sceneId).isEmpty()) {
+                    throw V2Exception.resourceConflict("场景启动存在端口或身份冲突，请先释放占用", "/sceneId", target);
+                }
+                hooks.checkStartPorts(sceneId);
             }
         }, handle -> {
             String action = body.path("action").asText();
