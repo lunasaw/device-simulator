@@ -1,3 +1,5 @@
+import { canonical, createPeerLab, safeLog } from './mock-peer-lab';
+import { makePeer, peerConfig, Refusal, validateDeviceLinks } from './mock-peer-config';
 import { DS2_CONTRACT_VERSION } from './catalog';
 import type { DS2Transport, DS2TransportRequest, DS2TransportResponse } from './client';
 import type {
@@ -10,8 +12,6 @@ import type {
   DS2Operation,
   DS2Peer,
   DS2Plan,
-  DS2Preview,
-  DS2Relation,
   DS2Report,
   DS2Runtime,
   DS2Scene,
@@ -49,35 +49,38 @@ function makeDevice(
   const channels = Array.from({ length: channelCount }, (_, idx) => {
     const chNum = String(idx + 1).padStart(2, '0');
     const chId = `ch-${deviceId}-${chNum}`;
-    const isIpcLinked = kind === 'NVR' && idx === 1;
+    const isIpcLinked = kind === 'NVR' && idx === 1 && sceneId === 'scene-default';
     return {
       channelId: chId,
-      code: `34020000001310000${String(idx + 1).padStart(3, '0')}`,
+      enabled: true,
+      gbId: '340200000013' + String(opts.port ?? 5060).padStart(5, '0') + chNum.padStart(3, '0'),
       name: isIpcLinked ? `关联通道 ${chNum} (IPC-001)` : `通道 ${chNum}`,
-      source: isIpcLinked ? 'IPC' : 'BUILTIN',
-      access: isIpcLinked ? 'DIRECT' : undefined,
-      capabilities: kind === 'PTZ_DOME' ? ['LIVE', 'PTZ', 'RECORDING', 'ALARM'] : ['LIVE', 'RECORDING', 'ALARM'],
+      source: isIpcLinked ? { type: 'IPC', ipcId: 'dev-ipc-001', access: 'DIRECT' } : { type: 'BUILTIN' },
+      capabilities: kind === 'PTZ_DOME' ? ['PTZ', 'REPLAY', 'EVENTS'] : ['REPLAY', 'EVENTS'],
     };
   });
   const channelStates = channels.map((c, idx) => ({
     channelId: c.channelId,
     name: c.name,
-    code: c.code,
-    source: c.source,
+    code: c.gbId,
+    source: c.source.type,
     online: power === 'RUNNING' && !(kind === 'NVR' && idx === 11),
     capabilities: c.capabilities,
     activeStreams: power === 'RUNNING' && idx === 0 ? 1 : 0,
     recording: power === 'RUNNING' || power === 'ON',
-    ptz: kind === 'PTZ_DOME' ? { pan: 12.5, tilt: -4.0, zoom: 2.0, presets: [{ id: '1', name: '大门预置位' }] } : undefined,
-    issue: kind === 'NVR' && idx === 11 ? { code: 'CHANNEL_OFFLINE', message: '通道 12 模拟断流' } : undefined,
+    ptz: kind === 'PTZ_DOME' ? {
+      pose: { panDeg: 12.5, tiltDeg: -4, zoom: 2 }, moving: false, direction: 'STOP', speed: 0,
+      presets: [{ presetId: '1', name: '大门预置位', pose: { panDeg: 12.5, tiltDeg: -4, zoom: 2 } }],
+    } : undefined,
+    issue: kind === 'NVR' && idx === 11 ? { code: 'UNREACHABLE', message: '通道 12 模拟断流', phase: 'SEND', retryable: true, next: '检查通道状态' } : undefined,
     lastFrameAt: nowIso(),
   }));
 
   const config = {
     name,
-    kind,
+    kind: kind === 'NVR' ? 'NVR' : 'IPC',
     identity: {
-      vendor: 'DeviceSimulator',
+      manufacturer: 'DeviceSimulator', hardware: 'mock', firmware: 'mock',
       model: kind === 'NVR' ? 'DS-NVR16' : kind === 'PTZ_DOME' ? 'DS-PTZ200' : kind === 'MOBILE' ? 'DS-MOB01' : 'DS-IPC100',
       serial: `SN-${deviceId.toUpperCase()}`,
       mac: '02:11:22:33:44:55',
@@ -89,25 +92,27 @@ function makeDevice(
         }
         return `34020000001320${String((h >>> 0) % 900000 + 100000)}`;
       })(),
-      onvifUuid: `urn:uuid:00000000-0000-4000-8000-${deviceId.slice(-12).padStart(12, '0')}`,
+      onvifUuid: '00000000-0000-4000-8000-' + String(opts.port ?? 5060).padStart(12, '0'),
     },
     network: {
       mode: 'SHARED_IP',
       bindIp: '127.0.0.1',
       sipPort: opts.port ?? 5060,
-      onvifPort: (opts.port ?? 5060) + 3000,
+      soapPort: (opts.port ?? 5060) + 3000,
       rtspPort: (opts.port ?? 5060) + 3500,
     },
     protocols,
-    uppers: uppers.map((u) => ({ bindingId: u.bindingId, peerId: u.peerId })),
+    uppers: uppers.map((u) => ({ peerId: u.peerId })),
     profiles: ['S', 'G'],
-    channels,
-    media: { mode: 'ON_DEMAND', mainStream: '1080p/H264', subStream: '720p/H264' },
-    archive: { enabled: true, retentionHours: 24 },
-    clock: { timezone: 'Asia/Shanghai', offsetSeconds: 0 },
-    alarmRules: [{ ruleId: 'ar-1', name: '移动侦测报警', trigger: 'MANUAL' }],
+    channels: channels as unknown as DS2Device['active']['channels'],
+    media: { mode: 'ON_DEMAND', audio: 'BUILTIN',
+      main: { codec: 'H264', width: 1920, height: 1080, fps: 25, bitrateKbps: 2048 },
+      sub: { codec: 'H264', width: 1280, height: 720, fps: 25, bitrateKbps: 1024 } },
+    archive: { enabled: true, health: 'HEALTHY', capacityBytes: 1073741824, windows: [], gaps: [] },
+    clock: { timeZone: 'Asia/Shanghai', offsetMs: 0 },
+    alarmRules: [{ type: 'MOTION', schedule: { trigger: 'MANUAL' } }],
     faultRules: [],
-    track: kind === 'MOBILE' ? { mode: 'ROUTE', repeat: 'LOOP', speedMps: 6.5, pointIndex: 1 } : undefined,
+    track: kind === 'MOBILE' ? { mode: 'ROUTE', repeat: 'LOOP', speedMps: 6.5, points: [{ longitude: 120, latitude: 30 }, { longitude: 121, latitude: 31 }] } : undefined,
     groupIds: opts.groupIds ?? [],
     autoStart: false,
   };
@@ -138,7 +143,7 @@ function makeDevice(
       channels: channelStates,
       activeStreams: channelStates.reduce((acc, c) => acc + c.activeStreams, 0),
       activeFaults: 0,
-      position: kind === 'MOBILE' ? { longitude: 120.1551, latitude: 30.2741, altitudeM: 28, pointIndex: 1 } : undefined,
+      position: kind === 'MOBILE' ? { longitude: 120.1551, latitude: 30.2741, altitudeM: 28 } : undefined,
     },
   };
 }
@@ -165,40 +170,8 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
   let sessionsByScene: Record<string, DS2Session[]>;
   let capturesByScene: Record<string, DS2Capture[]>;
   let eventsByScene: Record<string, Array<Record<string, unknown>>>;
-  let activeFaults: Record<string, { deviceId: string; channelId?: string; type?: string }> = {};
-  let queryResults: Record<string, Record<string, unknown>> = {};
-
-  /** Contract-shaped DS2Evidence for lab actions (actor/recipient taken from the lab pair). */
-  function pushEvidence(
-    sceneId: string,
-    labId: string | undefined,
-    operationId: string,
-    sessionId: string | undefined,
-    msg: string,
-    observation: 'SENT' | 'RECEIVED' | 'CONFIRMED' | 'LOCAL',
-    phase: string,
-  ) {
-    const lab = (labsByScene[sceneId] || []).find((l) => l.labId === labId);
-    const seq = ++evSeq;
-    (eventsByScene[sceneId] ||= []).push({
-      evidenceId: `ev-${seq}`,
-      seq,
-      runId: instance.runId,
-      sceneId,
-      at: nowIso(),
-      elapsedMs: 1,
-      actor: lab?.pair.responder || { kind: 'PEER', id: 'peer-gb-upper-local', sceneId },
-      recipient: lab?.pair.initiator || { kind: 'DEVICE', id: 'dev-ipc-001', sceneId },
-      observation,
-      protocol: lab?.pair.protocol === 'ONVIF' ? 'SOAP' : observation === 'LOCAL' ? 'CONTROL' : 'SIP',
-      message: msg,
-      fields: [],
-      operationId,
-      labId,
-      sessionId,
-      phase,
-    });
-  }
+  const devicePlans = new Map<string, string>();
+  let peerLab: ReturnType<typeof createPeerLab>;
   let tasks: DS2Task[];
   let reports: DS2Report[];
   let templates: DS2Template[];
@@ -206,7 +179,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
   let settings: DS2SettingsState;
   let operations: Record<string, DS2Operation>;
   let plans: Record<string, DS2Plan>;
-  let previews: Record<string, DS2Preview>;
   let pressurePlans: Record<string, { sceneId: string; bodyKey: string; executable: boolean; plannedCount: number }>;
 
   function initState() {
@@ -288,95 +260,40 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
       'scene-empty': [],
       'scene-cascade': [],
     };
+    const upper = peerConfig({ name: '本地测试上级甲', source: 'LOCAL', role: 'GB_UPPER', gbId: '34020000002000000001',
+      network: { mode: 'SHARED_IP', bindIp: '127.0.0.1', sipPort: 15060 } }, [], [], 1);
+    const outside = peerConfig({ name: '外部上级乙', source: 'EXTERNAL', role: 'GB_UPPER',
+      targetRef: 'voglander-dev-sip', credentialRef: 'cred-gb-upper-b' }, [], [], 2);
+    const cascade = makePeer('scene-cascade', 'peer-gb-upper-cascade',
+      peerConfig({ name: '级联上级', role: 'GB_UPPER', source: 'LOCAL' }, [], [], 3), true);
+    const mobile = devicesByScene['scene-cascade'][0];
+    mobile.saved.uppers = mobile.active.uppers = [];
+    mobile.status.uppers = [];
+    const lower = peerConfig({ name: '本地模拟下级平台', source: 'LOCAL', role: 'GB_LOWER',
+      gbId: '34020000002000000002', uppers: [{ peerId: 'peer-gb-upper-cascade' }],
+      sharedSources: [{ channelId: 'hall', deviceId: mobile.deviceId, sourceChannelId: mobile.active.channels[0].channelId }] },
+      [cascade], [mobile], 4);
     peersByScene = {
       'scene-default': [
-        {
-          peerId: 'peer-gb-upper-local',
-          sceneId: 'scene-default',
-          revision: 1,
-          activeRevision: 1,
-          applyState: 'ACTIVE',
-          saved: { name: '本地测试上级甲', source: 'LOCAL', role: 'GB_UPPER', sipId: '34020000002000000001', bindIp: '127.0.0.1', port: 15060 },
-          active: { name: '本地测试上级甲', source: 'LOCAL', role: 'GB_UPPER', sipId: '34020000002000000001', bindIp: '127.0.0.1', port: 15060 },
-          status: { state: 'RUNNING', registeredDevices: 3, channelCount: 18, lastHeartbeatAt: nowIso() },
-        },
-        {
-          peerId: 'peer-onvif-client-local',
-          sceneId: 'scene-default',
-          revision: 1,
-          activeRevision: 1,
-          applyState: 'ACTIVE',
-          saved: { name: '本地 ONVIF 客户端', source: 'LOCAL', role: 'ONVIF_CLIENT' },
-          active: { name: '本地 ONVIF 客户端', source: 'LOCAL', role: 'ONVIF_CLIENT' },
-          status: { state: 'RUNNING', discoveredCount: 2, lastResult: 'GetDeviceInformation 200 OK' },
-        },
-        {
-          peerId: 'peer-ext-voglander',
-          sceneId: 'scene-default',
-          revision: 1,
-          activeRevision: 1,
-          applyState: 'ACTIVE',
-          saved: { name: '外部上级乙', source: 'EXTERNAL', role: 'GB_UPPER', targetRef: 'voglander-dev-sip', credentialRef: 'cred-gb-upper-b' },
-          active: { name: '外部上级乙', source: 'EXTERNAL', role: 'GB_UPPER', targetRef: 'voglander-dev-sip', credentialRef: 'cred-gb-upper-b' },
-          status: { state: 'OBSERVED_REJECTED', lastResult: '401 Unauthorized' },
-        },
+        makePeer('scene-default', 'peer-gb-upper-local', upper, true),
+        makePeer('scene-default', 'peer-onvif-client-local', { name: '本地 ONVIF 客户端', source: 'LOCAL', role: 'ONVIF_CLIENT' }, true),
+        makePeer('scene-default', 'peer-ext-voglander', outside),
       ],
       'scene-empty': [],
-      'scene-cascade': [
-        {
-          peerId: 'peer-gb-lower-local',
-          sceneId: 'scene-cascade',
-          revision: 1,
-          activeRevision: 1,
-          applyState: 'ACTIVE',
-          saved: { name: '本地模拟下级平台', source: 'LOCAL', role: 'GB_LOWER', sipId: '34020000002000000002' },
-          active: { name: '本地模拟下级平台', source: 'LOCAL', role: 'GB_LOWER', sipId: '34020000002000000002' },
-          status: { state: 'RUNNING', sharedChannels: 2 },
-        },
-      ],
+      'scene-cascade': [makePeer('scene-cascade', 'peer-gb-lower-local', lower, true), cascade],
     };
     labsByScene = { 'scene-default': [], 'scene-empty': [], 'scene-cascade': [] };
     sessionsByScene = { 'scene-default': [], 'scene-empty': [], 'scene-cascade': [] };
     capturesByScene = { 'scene-default': [], 'scene-empty': [], 'scene-cascade': [] };
-    activeFaults = {};
-    queryResults = {};
+    devicePlans.clear();
+    const sceneId = 'scene-default';
     eventsByScene = {
-      'scene-default': [
-        {
-          evidenceId: 'ev-1',
-          seq: 1,
-          at: nowIso(),
-          operationId: 'op-seed-reg',
-          action: 'REGISTER',
-          protocol: 'GB28181',
-          direction: 'OUTBOUND',
-          from: 'IPC-001',
-          to: '本地测试上级甲',
-          messageName: 'REGISTER / 200 OK',
-          summary: '国标设备注册成功，200 OK，租期 3600s',
-          status: 'SUCCEEDED',
-          durationMs: 18,
-          isHeartbeat: false,
-          raw: 'REGISTER sip:34020000002000000001@127.0.0.1:15060 SIP/2.0\nAuthorization: Digest [REDACTED]',
-        },
-        {
-          evidenceId: 'ev-2',
-          seq: 2,
-          at: nowIso(),
-          operationId: 'op-seed-reg-fail',
-          action: 'REGISTER',
-          protocol: 'GB28181',
-          direction: 'OUTBOUND',
-          from: 'IPC-001',
-          to: '外部上级乙',
-          messageName: 'REGISTER / 401 Unauthorized',
-          summary: '外部上级乙拒绝鉴权（401 Unauthorized）',
-          status: 'FAILED',
-          durationMs: 42,
-          isHeartbeat: false,
-          raw: 'SIP/2.0 401 Unauthorized\nWWW-Authenticate: Digest realm="3402000000" [REDACTED]',
-        },
-      ],
+      'scene-default': ['peer-gb-upper-local', 'peer-ext-voglander'].map((id, i) => ({
+        evidenceId: 'ev-' + (i + 1), seq: i + 1, runId: instance.runId, sceneId, at: nowIso(), elapsedMs: 0,
+        actor: { kind: 'DEVICE', id: 'dev-ipc-001', sceneId }, recipient: { kind: 'PEER', id, sceneId },
+        phase: 'REGISTER', protocol: 'CONTROL', observation: 'LOCAL', bindingId: 'bind-ipc-' + (i + 1),
+        origin: 'LOCAL_DEVICE', fields: [], message: i ? '离线 Mock · 外部上级无应答' : '离线 Mock · 本地注册 200 OK',
+      })),
       'scene-empty': [],
       'scene-cascade': [],
     };
@@ -549,8 +466,11 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
     };
     operations = {};
     plans = {};
-    previews = {};
     pressurePlans = {};
+    peerLab = createPeerLab({ runId: instance.runId, scenes, devices: devicesByScene, peers: peersByScene,
+      labs: labsByScene, sessions: sessionsByScene, events: eventsByScene, operations,
+      nextSequence: () => ++evSeq, makeOp, makePlan });
+    scenes.forEach(row => peerLab.initScene(row.sceneId));
   }
 
   initState();
@@ -617,6 +537,7 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
     return jsonRes(status, {
       runId: instance.runId,
       requestId: requestId || `req-${++opSeq}`,
+      at: nowIso(), effect: 'NONE',
       error: {
         code,
         message,
@@ -1027,10 +948,50 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
     const opId = req.operation.operationId;
     const params = extractParams(req.operation.path, req.url);
     const body = req.bodyText ? JSON.parse(req.bodyText) : undefined;
-    requestLog.push({ operationId: opId, method: req.method, url: req.url, headers: { ...req.headers }, body });
+    requestLog.push(safeLog({ operationId: opId, method: req.method, url: req.url, headers: req.headers, body }) as OfflineMockController['requestLog'][number]);
+    const handled = await peerLab.handle(req, params, body);
+    if (handled) return handled;
 
     const mode = req.headers['X-DS-Mode'];
     const sceneId = params.sceneId || 'scene-default';
+    const deviceWrite = ['createDevice', 'configureDevice', 'applyDevice', 'deleteDevice'].includes(opId);
+    if (deviceWrite) {
+      if (req.headers['X-DS-Run'] && req.headers['X-DS-Run'] !== instance.runId) {
+        return ds2Err(403, 'INSTANCE_MISMATCH', '设备所属运行实例已变化');
+      }
+      if (!scenes.some(s => s.sceneId === sceneId)) return ds2Err(404, 'NOT_FOUND', '场景不存在');
+      if (JSON.stringify(safeLog(body || {})) !== JSON.stringify(body || {})) return ds2Err(400, 'INVALID_INPUT', '设备配置不接受口令');
+      const planId = req.headers['X-DS-Plan'];
+      if (mode === 'EXECUTE' && planId) {
+        if (!plans[planId] || Date.parse(plans[planId].expiresAt) <= Date.now() ||
+          devicePlans.get(planId) !== canonical([req.url, req.headers['If-Match'], body])) {
+          return ds2Err(409, 'STALE_PLAN', '设备计划已失效，请重新预览');
+        }
+      }
+    }
+    function devicePlan(extra: Partial<DS2Plan>) {
+      const plan = makePlan(opId, extra);
+      devicePlans.set(plan.planId, canonical([req.url, req.headers['If-Match'], body]));
+      return jsonRes(200, structuredClone(plan));
+    }
+    function verifyDeviceLinks(changes: Record<string, unknown>, base: Record<string, unknown>, path: string) {
+      try {
+        // The standalone drawer fixture injects a config-only upper into the empty scene.
+        // It is never installed in the runtime registry or granted a registration lease.
+        const peers = peersByScene[sceneId];
+        const refs = sceneId === 'scene-empty' && !peers.length && path === '/overrides'
+          ? [makePeer(sceneId, 'P9', { name: '本地测试上级', source: 'LOCAL', role: 'GB_UPPER' })] : peers;
+        validateDeviceLinks(changes, base, refs, devicesByScene[sceneId], path);
+        if (body.apply !== 'LATER') {
+          const self = devicesByScene[sceneId].find(d => d.status.deviceId === params.deviceId);
+          peerLab.checkDeviceListener({ ...base, ...changes }, self);
+        }
+      } catch (err) {
+        if (!(err instanceof Refusal)) throw err;
+        return jsonRes(err.status, { runId: instance.runId, at: nowIso(), requestId: req.headers['Idempotency-Key'], effect: 'NONE',
+          error: { code: err.code, message: err.message, field: err.field, phase: 'VALIDATE', retryable: false, next: '请核对设备配置' } });
+      }
+    }
 
     if (mode === 'PREVIEW' && !['configureSettings', 'applySettings', 'restore', 'deleteBackup', 'startPressure', 'createDevice', 'configureDevice', 'applyDevice', 'copyDevice', 'deleteTemplate', 'applyTemplate', 'deleteDevice', 'injectFault'].includes(opId)) {
       return jsonRes(
@@ -1045,22 +1006,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
     switch (opId) {
       case 'instance':
         return jsonRes(200, instance);
-      case 'capabilities':
-        return jsonRes(200, {
-          protocols: [
-            { protocol: 'GB28181', version: '2016', level: 'CONDITIONAL', notes: '注册/心跳/目录/点播/回放/云台/报警/订阅' },
-            { protocol: 'GB28181', version: '2022', level: 'CONDITIONAL', notes: 'GB18030 基础适配，扩展项按项验证' },
-            { protocol: 'GB28181', version: '2011', level: 'UNVERIFIED', notes: '尚未独立互操作验证' },
-            { protocol: 'ONVIF', version: 'Profile S', level: 'CONDITIONAL', notes: 'Device/Media1/PTZ/Events/RTSP' },
-            { protocol: 'ONVIF', version: 'Profile G', level: 'CONDITIONAL', notes: '模拟录像查询与回放' },
-            { protocol: 'ONVIF', version: 'Profile T', level: 'UNSUPPORTED', notes: '未实现 Media2 动作' },
-            { protocol: 'ONVIF', version: 'Profile M', level: 'UNVERIFIED', notes: '不支持标准元数据流' },
-          ],
-        });
-      case 'operation':
-        return jsonRes(200, operations[params.operationId] || makeOp('unknown', { operationId: params.operationId }));
-      case 'operations':
-        return jsonRes(200, { items: Object.values(operations).slice(-50) });
       case 'scenes':
         return jsonRes(200, { items: scenes });
       case 'scene': {
@@ -1143,19 +1088,13 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
           });
         }
         const id = `scene-${Date.now().toString(36)}-${opSeq}`;
-        const makePeer = (peerId: string, name: string, role: string): DS2Peer => ({
-          saved: { name, source: 'LOCAL', role },
-          active: { name, source: 'LOCAL', role },
-          revision: 1,
-          activeRevision: 1,
-          applyState: 'ACTIVE',
-          status: { peerId, sceneId: id, name, source: 'LOCAL', role, state: 'STOPPED', credentialReady: true },
-        });
+        const templatePeer = (peerId: string, name: string, role: string) =>
+          makePeer(id, peerId, peerConfig({ name, source: 'LOCAL', role }, [], [], ++opSeq));
         const newPeers: DS2Peer[] = [];
         const newDevs: DS2Device[] = [];
         const addDualPeers = () => {
-          newPeers.push(makePeer(`${id}-gb-upper`, '本地国标上级', 'GB_UPPER'));
-          newPeers.push(makePeer(`${id}-onvif-cli`, '本地 ONVIF 客户端', 'ONVIF_CLIENT'));
+          newPeers.push(templatePeer(`${id}-gb-upper`, '本地国标上级', 'GB_UPPER'));
+          newPeers.push(templatePeer(`${id}-onvif-cli`, '本地 ONVIF 客户端', 'ONVIF_CLIENT'));
         };
         switch (tpl) {
           case 'EMPTY':
@@ -1165,11 +1104,11 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
             newDevs.push(makeDevice(`${id}-d1`, id, '示例双协议云台球机', 'PTZ_DOME', { power: 'STOPPED', protocols: ['GB28181', 'ONVIF'] }));
             break;
           case 'GB28181':
-            newPeers.push(makePeer(`${id}-gb-upper`, '本地国标上级', 'GB_UPPER'));
+            newPeers.push(templatePeer(`${id}-gb-upper`, '本地国标上级', 'GB_UPPER'));
             newDevs.push(makeDevice(`${id}-d1`, id, '国标模拟枪机', 'IPC', { power: 'STOPPED', protocols: ['GB28181'] }));
             break;
           case 'ONVIF':
-            newPeers.push(makePeer(`${id}-onvif-cli`, '本地 ONVIF 客户端', 'ONVIF_CLIENT'));
+            newPeers.push(templatePeer(`${id}-onvif-cli`, '本地 ONVIF 客户端', 'ONVIF_CLIENT'));
             newDevs.push(makeDevice(`${id}-d1`, id, 'ONVIF 模拟枪机', 'IPC', { power: 'STOPPED', protocols: ['ONVIF'], uppers: [] }));
             break;
           case 'DUAL':
@@ -1182,8 +1121,8 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
             newDevs.push(makeDevice(`${id}-d2`, id, '混合通道 NVR', 'NVR', { power: 'STOPPED', protocols: ['GB28181', 'ONVIF'], channelCount: 4 }));
             break;
           case 'CASCADE':
-            newPeers.push(makePeer(`${id}-gb-upper`, '本地国标上级', 'GB_UPPER'));
-            newPeers.push(makePeer(`${id}-gb-lower`, '本地模拟下级', 'GB_LOWER'));
+            newPeers.push(templatePeer(`${id}-gb-upper`, '本地国标上级', 'GB_UPPER'));
+            newPeers.push(templatePeer(`${id}-gb-lower`, '本地模拟下级', 'GB_LOWER'));
             newDevs.push(makeDevice(`${id}-d1`, id, '下级国标 IPC', 'IPC', { power: 'STOPPED', protocols: ['GB28181'], uppers: [] }));
             break;
           case 'MOBILE':
@@ -1199,7 +1138,7 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
             newDevs.push(makeDevice(`${id}-d1`, id, '故障模拟 IPC', 'IPC', { power: 'STOPPED', protocols: ['GB28181', 'ONVIF'] }));
             break;
           case 'LOAD':
-            newPeers.push(makePeer(`${id}-gb-upper`, '压测本地上级', 'GB_UPPER'));
+            newPeers.push(templatePeer(`${id}-gb-upper`, '压测本地上级', 'GB_UPPER'));
             break;
         }
         const created: DS2Scene = {
@@ -1217,10 +1156,14 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         devicesByScene[id] = newDevs;
         groupsByScene[id] = [];
         peersByScene[id] = newPeers;
+        for (const d of newDevs) {
+          for (const entry of [...d.saved.uppers, ...d.active.uppers, ...(d.status.uppers ?? [])]) entry.peerId = id + '-gb-upper';
+        }
         labsByScene[id] = [];
         sessionsByScene[id] = [];
         capturesByScene[id] = [];
         eventsByScene[id] = [];
+        peerLab.initScene(id);
         const op = makeOp('createScene', { sceneId: id, results: [{ target: { kind: 'SCENE', sceneId: id, id } }] });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
@@ -1274,72 +1217,67 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         });
         devicesByScene[id] = copiedDevs;
         groupsByScene[id] = [];
-        peersByScene[id] = structuredClone(peersByScene[sceneId] || []);
+        const sourceDevices = devicesByScene[sceneId] ?? [];
+        peersByScene[id] = peersByScene[sceneId].map(p => {
+          const config = structuredClone(p.saved);
+          if (Array.isArray(config.sharedSources)) {
+            for (const row of config.sharedSources) {
+              const index = sourceDevices.findIndex(d => d.status.deviceId === row.deviceId);
+              const ch = sourceDevices[index]?.active.channels.findIndex(c => c.channelId === row.sourceChannelId);
+              row.deviceId = copiedDevs[index]?.status.deviceId;
+              row.sourceChannelId = copiedDevs[index]?.active.channels[ch]?.channelId;
+            }
+          }
+          return makePeer(id, String(p.status.peerId), config);
+        });
         labsByScene[id] = [];
         sessionsByScene[id] = [];
         capturesByScene[id] = [];
         eventsByScene[id] = [];
+        for (const [i, d] of copiedDevs.entries()) {
+          d.active.uppers = structuredClone(sourceDevices[i].saved.uppers);
+          d.saved.uppers = structuredClone(d.active.uppers);
+        }
+        peerLab.initScene(id);
         const op = makeOp('copyScene', { sceneId: id, results: [{ target: { kind: 'SCENE', sceneId: id, id } }] });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
       case 'demo': {
-        let demoScene = scenes.find((s) => s.demo);
-        if (!demoScene) {
-          demoScene = {
-            sceneId: 'scene-demo',
-            name: '快速体验环境',
-            revision: 1,
-            autoStart: false,
-            demo: true,
-            state: 'RUNNING',
-            deviceCount: 1,
-            peerCount: 1,
-          };
-          scenes.push(demoScene);
-          devicesByScene['scene-demo'] = [makeDevice('dev-demo-1', 'scene-demo', '体验 IPC-01', 'PTZ_DOME', { port: 5090 })];
-          peersByScene['scene-demo'] = [
-            {
-              peerId: 'peer-demo-upper',
-              sceneId: 'scene-demo',
-              revision: 1,
-              activeRevision: 1,
-              applyState: 'ACTIVE',
-              saved: { name: '体验本地测试上级', source: 'LOCAL', role: body?.protocol === 'ONVIF' ? 'ONVIF_CLIENT' : 'GB_UPPER' },
-              active: { name: '体验本地测试上级', source: 'LOCAL', role: body?.protocol === 'ONVIF' ? 'ONVIF_CLIENT' : 'GB_UPPER' },
-              status: { state: 'RUNNING' },
-            },
-          ];
-          labsByScene['scene-demo'] = [];
-          sessionsByScene['scene-demo'] = [];
-          capturesByScene['scene-demo'] = [];
-          eventsByScene['scene-demo'] = [];
+        const protocol = body?.protocol;
+        if (!['GB28181', 'ONVIF'].includes(protocol)) return ds2Err(400, 'INVALID_INPUT', '请选择有效协议');
+        const gb = protocol === 'GB28181';
+        const sid = gb ? 'scene-demo' : 'scene-demo-onvif';
+        const id = gb ? 'peer-demo-upper' : 'peer-demo-client';
+        const deviceId = 'dev-demo-1';
+        if (!scenes.some(row => row.sceneId === sid)) {
+          scenes.push({ sceneId: sid, name: '快速体验环境', revision: 1, autoStart: false, demo: true,
+            state: 'RUNNING', deviceCount: 1, peerCount: 1 });
+          const cfg = peerConfig({ name: '体验本地测试端', source: 'LOCAL', role: gb ? 'GB_UPPER' : 'ONVIF_CLIENT' }, [], [], ++opSeq);
+          devicesByScene[sid] = [makeDevice(deviceId, sid, '体验 IPC-01', 'PTZ_DOME', {
+            port: gb ? 5090 : 5092, protocols: [protocol],
+            uppers: gb ? [{ bindingId: 'demo-binding', peerId: id, peerName: cfg.name, state: 'REGISTERED' }] : [],
+          })];
+          peersByScene[sid] = [makePeer(sid, id, cfg, true)];
+          labsByScene[sid] = [];
+          sessionsByScene[sid] = [];
+          groupsByScene[sid] = [];
+          capturesByScene[sid] = [];
+          eventsByScene[sid] = [];
+          peerLab.initScene(sid);
         }
-        const lab: DS2Lab = {
-          labId: `lab-demo-${Date.now().toString(36)}`,
-          sceneId: 'scene-demo',
-          viewId: body?.viewId || 'view-web',
-          pair: {
-            protocol: body?.protocol || 'GB28181',
-            initiator: { kind: 'PEER', id: 'peer-demo-upper', name: '体验本地测试上级' },
-            responder: { kind: 'DEVICE', id: 'dev-demo-1', name: '体验 IPC-01' },
-            channelId: 'ch-dev-demo-1-01',
-          },
-          openedAt: nowIso(),
-          sessionIds: [],
-          activeFaultIds: [],
-          captureIds: [],
-          externalView: {},
-        };
-        labsByScene['scene-demo'].push(lab);
-        const op = makeOp('demo', { sceneId: 'scene-demo', labId: lab.labId, deviceId: 'dev-demo-1' });
+        const managed = { kind: 'DEVICE', sceneId: sid, id: deviceId };
+        const controller = { kind: 'PEER', sceneId: sid, id };
+        const viewId = body.viewId || 'view-web';
+        const lab = labsByScene[sid].find(l => !l.closedAt && l.viewId === viewId);
+        const labId = lab?.labId ?? 'demo-' + ++opSeq;
+        if (!lab) labsByScene[sid].push({ sceneId: sid, labId, viewId, openedAt: nowIso(), sessionIds: [],
+          activeFaultIds: [], captureIds: [], externalView: 'NOT_APPLICABLE' as unknown as DS2Lab['externalView'],
+          pair: { protocol, initiator: gb ? managed : controller, responder: gb ? controller : managed } });
+        const op = makeOp('demo', { sceneId: sid, labId, deviceId });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
       case 'devices':
         return jsonRes(200, { items: structuredClone(devicesByScene[sceneId] || []) });
-      case 'device': {
-        const d = (devicesByScene[sceneId] || []).find((x) => (x.status?.deviceId || x.deviceId) === params.deviceId);
-        return d ? jsonRes(200, structuredClone(d)) : jsonRes(404, { error: { code: 'NOT_FOUND', message: '设备不存在' } });
-      }
       case 'createDevice': {
         // Strict mirror of DS2CreateDevice (openapi.json) + DeviceService.requiresPreviewForCreate.
         const CREATE_KEYS = new Set(['templateId', 'templateRevision', 'overrides', 'channelCount', 'startNow']);
@@ -1442,8 +1380,14 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
           effNetwork = { ...net };
         }
 
+        if (b.channelCount !== undefined && (!Number.isInteger(b.channelCount) || Number(b.channelCount) < 1 ||
+          (Array.isArray(ov.channels) && b.channelCount !== ov.channels.length))) {
+          return ds2Err(400, 'INVALID_INPUT', '通道数量与配置不一致');
+        }
+        const invalid = verifyDeviceLinks(ov, { ...tplDefs, kind: effKind, protocols: effProtocols, profiles: effProfiles, uppers: effUppers }, '/overrides');
+        if (invalid) return invalid;
         if (mode === 'PREVIEW') {
-          return jsonRes(200, makePlan('createDevice', { executable: issues.length === 0, issues }));
+          return devicePlan({ executable: issues.length === 0, issues });
         }
         if (mode !== 'EXECUTE') {
           return ds2Err(428, 'PLAN_REQUIRED', '该操作必须显式传入 X-DS-Mode: EXECUTE', '/X-DS-Mode');
@@ -1461,11 +1405,13 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         }
 
         const list = (devicesByScene[sceneId] ||= []);
-        const deviceId = `D${list.length + 1}`;
+        let ordinal = list.length + 1;
+        while (list.some(d => d.status.deviceId === 'D' + ordinal)) ordinal++;
+        const deviceId = 'D' + ordinal;
         const startNow = b.startNow !== false;
         const chCount = typeof b.channelCount === 'number' ? b.channelCount : Number(tplVal.channelCount || 1);
         const tplChannels = Array.isArray(tplDefs.channels) ? (tplDefs.channels as Array<Record<string, unknown>>) : [];
-        const channelsCfg = Array.from({ length: Math.max(1, chCount) }, (_, idx) => {
+        const channelsCfg = Array.isArray(ov.channels) ? ov.channels : Array.from({ length: Math.max(1, chCount) }, (_, idx) => {
           const base = tplChannels[idx] ? structuredClone(tplChannels[idx]) : {
             channelId: `C${idx + 1}`,
             name: chCount === 1 ? '主通道' : `通道 ${idx + 1}`,
@@ -1490,13 +1436,16 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
           kind: effKind,
           identity: {
             manufacturer: 'DeviceSimulator',
+            hardware: 'mock', firmware: 'mock',
             model: effKind,
             serial: `SN-${deviceId}`,
             mac: '02:11:22:33:44:55',
             ...(hasGb ? { gbId: addBigIntGbId('34020000001320000001', list.length) } : {}),
-            ...(hasOnvif ? { onvifUuid: `urn:uuid:00000000-0000-4000-8000-${deviceId.padStart(12, '0')}` } : {}),
+            ...(hasOnvif ? { onvifUuid: formatMockUuid(sceneId, ordinal) } : {}),
+            ...(ov.identity as Record<string, unknown> ?? {}),
           },
           network: effNetwork,
+          ...(ov.onvifCredentialRef ? { onvifCredentialRef: String(ov.onvifCredentialRef) } : {}),
           protocols: effProtocols,
           uppers: effUppers as unknown as DS2Device['saved']['uppers'],
           profiles: effProfiles as string[],
@@ -1534,6 +1483,7 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
           },
         };
         list.push(created);
+        peerLab.syncDevice(created, true);
         const sc = scenes.find((s) => s.sceneId === sceneId);
         if (sc) sc.deviceCount = list.length;
         const op = makeOp('createDevice', {
@@ -1606,8 +1556,10 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         if (patch.profiles !== undefined && !Array.isArray(patch.profiles)) {
           return ds2Err(400, 'INVALID_INPUT', 'profiles 必须是 S/T/G/M 数组', '/patch/profiles');
         }
+        const invalid = verifyDeviceLinks(patch, d.saved, '/patch');
+        if (invalid) return invalid;
         if (mode === 'PREVIEW') {
-          return jsonRes(200, makePlan('configureDevice', { requiresConfirmation: false }));
+          return devicePlan({ requiresConfirmation: false });
         }
         if (mode !== 'EXECUTE' || !req.headers['X-DS-Plan'] || plans[req.headers['X-DS-Plan']]?.action !== 'configureDevice') {
           return ds2Err(428, 'PLAN_REQUIRED', 'configureDevice 必须先 PREVIEW 并携带 X-DS-Plan');
@@ -1630,6 +1582,7 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
           d.activeRevision = d.revision;
           d.applyState = 'ACTIVE';
         }
+        if (b.apply === 'NOW') peerLab.syncDevice(d);
         const op = makeOp('configureDevice', { sceneId, deviceId: d.status?.deviceId || d.deviceId });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
@@ -1644,8 +1597,13 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         if (b.revision !== d.revision || !['APPLY', 'DISCARD'].includes(String(b.action))) {
           return ds2Err(400, 'INVALID_INPUT', 'applyDevice 必须传匹配的 revision 和 action(APPLY|DISCARD)');
         }
+        if (d.applyState !== 'PENDING') return ds2Err(422, 'PRECONDITION', '没有待生效配置');
+        if (b.action === 'APPLY') {
+          const invalid = verifyDeviceLinks({ uppers: d.saved.uppers, channels: d.saved.channels }, d.saved, '/patch');
+          if (invalid) return invalid;
+        }
         if (mode === 'PREVIEW') {
-          return jsonRes(200, makePlan('applyDevice', { requiresConfirmation: false }));
+          return devicePlan({ requiresConfirmation: false });
         }
         if (mode !== 'EXECUTE' || !req.headers['X-DS-Plan'] || plans[req.headers['X-DS-Plan']]?.action !== 'applyDevice') {
           return ds2Err(428, 'PLAN_REQUIRED', 'applyDevice 必须先 PREVIEW 并携带 X-DS-Plan');
@@ -1658,6 +1616,7 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         d.revision += 1;
         d.activeRevision = d.revision;
         d.applyState = 'ACTIVE';
+        peerLab.syncDevice(d);
         const op = makeOp('applyDevice', { sceneId, deviceId: params.deviceId });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
@@ -1693,18 +1652,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         const op = makeOp('copyDevice', { sceneId, deviceId: newId });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
-      case 'power': {
-        const d = (devicesByScene[sceneId] || []).find((x) => (x.status?.deviceId || x.deviceId) === params.deviceId);
-        if (d) {
-          const contractShape = d.status.power === 'ON' || d.status.power === 'OFF';
-          const onVal = contractShape ? 'ON' : 'RUNNING';
-          const offVal = contractShape ? 'OFF' : 'STOPPED';
-          d.status.power = body?.action === 'STOP' ? offVal : onVal;
-          d.status.online = d.status.power === onVal;
-        }
-        const op = makeOp('power', { sceneId, deviceId: params.deviceId });
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
       case 'deleteDevice': {
         const list = devicesByScene[sceneId] || [];
         const d = list.find((x) => (x.status?.deviceId || x.deviceId) === params.deviceId);
@@ -1714,8 +1661,11 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
           return jsonRes(412, { runId: instance.runId, effect: 'NONE', error: { code: 'STALE_REVISION', message: '设备版本已过期', currentRevision: d.revision } });
         }
         if (body?.confirm !== 'DELETE') return ds2Err(400, 'INVALID_INPUT', 'confirm 必须为 DELETE', '/confirm');
+        const referenced = peersByScene[sceneId].some(p => [p.active, p.saved].some(c =>
+          Array.isArray(c.sharedSources) && c.sharedSources.some(item => item.deviceId === params.deviceId)));
+        if (referenced) return ds2Err(409, mode === 'PREVIEW' ? 'BUSY' : 'STALE_PLAN', '下级仍在使用设备通道');
         if (mode === 'PREVIEW') {
-          return jsonRes(200, makePlan('deleteDevice', { requiresConfirmation: true }));
+          return devicePlan({ requiresConfirmation: true });
         }
         if (req.headers['X-DS-Confirm'] && req.headers['X-DS-Confirm'] !== 'YES') {
           return ds2Err(400, 'INVALID_INPUT', 'X-DS-Confirm 仅允许传入 YES', '/X-DS-Confirm');
@@ -1960,198 +1910,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         const op = makeOp('deleteTemplate', { results: [{ state: 'SUCCEEDED', effect: 'APPLIED', target: { kind: 'TEMPLATE', id: cur.templateId } }] });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
-      case 'peers':
-        return jsonRes(200, { items: peersByScene[sceneId] || [] });
-      case 'relations': {
-        const devs = devicesByScene[sceneId] || [];
-        const rels: DS2Relation[] = [];
-        for (const d of devs) {
-          for (const u of d.status.uppers || []) {
-            rels.push({
-              relationId: `rel-${d.deviceId}-${u.peerId}`,
-              pair: {
-                protocol: 'GB28181',
-                initiator: { kind: 'DEVICE', id: d.deviceId, name: d.saved.name },
-                responder: { kind: 'PEER', id: u.peerId, name: u.peerName || u.peerId },
-                channelId: d.status.channels?.[0]?.channelId,
-              },
-              source: u.peerId.includes('ext') ? 'EXTERNAL' : 'LOCAL',
-              state: u.state,
-              eligible: true,
-              lastAt: u.lastHeartbeatAt,
-              issue: u.issue,
-            });
-          }
-          if (d.saved.protocols.includes('ONVIF')) {
-            rels.push({
-              relationId: `rel-onvif-${d.deviceId}`,
-              pair: {
-                protocol: 'ONVIF',
-                initiator: { kind: 'PEER', id: 'peer-onvif-client-local', name: '本地 ONVIF 客户端' },
-                responder: { kind: 'DEVICE', id: d.deviceId, name: d.saved.name },
-                channelId: d.status.channels?.[0]?.channelId,
-              },
-              source: 'LOCAL',
-              state: 'READY',
-              eligible: true,
-              lastAt: nowIso(),
-            });
-          }
-        }
-        return jsonRes(200, { items: rels });
-      }
-      case 'labs':
-        return jsonRes(200, { items: labsByScene[sceneId] || [] });
-      case 'openLab':
-      case 'quickPair': {
-        // Contract shapes: openLab {viewId, pair}; quickPair {target, protocol, role, viewId}.
-        const list = (labsByScene[sceneId] ||= []);
-        let pair = body?.pair;
-        if (!pair) {
-          const t = body?.target || {};
-          const deviceId = t.kind === 'CHANNEL' ? t.deviceId : t.id;
-          const channelId = t.kind === 'CHANNEL' ? t.id : 'ch-dev-ipc-001-01';
-          const protocol = body?.protocol || 'GB28181';
-          const peerId = protocol === 'ONVIF' ? 'peer-onvif-client-local' : 'peer-gb-upper-local';
-          const dev = { kind: 'DEVICE', id: deviceId || 'dev-ipc-001', sceneId };
-          const peer = { kind: 'PEER', id: peerId, sceneId };
-          pair = protocol === 'ONVIF'
-            ? { protocol, initiator: peer, responder: dev, channelId }
-            : { protocol, initiator: dev, responder: peer, channelId };
-        }
-        const viewId = body?.viewId || 'view-web';
-        const same = list.find((l) => !l.closedAt && l.viewId === viewId && JSON.stringify(l.pair) === JSON.stringify(pair));
-        const lab: DS2Lab = same || {
-          labId: `lab-${Date.now().toString(36)}-${list.length}`,
-          sceneId,
-          viewId,
-          pair,
-          openedAt: nowIso(),
-          sessionIds: [],
-          activeFaultIds: [],
-          captureIds: [],
-          externalView: {},
-        };
-        if (!same) list.push(lab);
-        const op = makeOp(opId, { sceneId, labId: lab.labId });
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'closeLab': {
-        const lab = (labsByScene[sceneId] || []).find((l) => l.labId === params.labId);
-        if (lab) lab.closedAt = nowIso();
-        const op = makeOp('closeLab', { sceneId, labId: params.labId });
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'injectFault': {
-        if (mode === 'PREVIEW') {
-          return jsonRes(200, makePlan('injectFault', { requiresConfirmation: false }));
-        }
-        const faultId = `fault-${++evSeq}`;
-        const channelId = body?.target?.channelId;
-        activeFaults[faultId] = { deviceId: params.deviceId, channelId, type: body?.rule?.type };
-        const op = makeOp('injectFault', { sceneId, deviceId: params.deviceId, faultId });
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'recoverFault': {
-        delete activeFaults[params.faultId];
-        const op = makeOp('recoverFault', { sceneId, deviceId: params.deviceId, faultId: params.faultId });
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'query': {
-        const op = makeOp('query', { sceneId, labId: params.labId });
-        queryResults[op.operationId] = {
-          operationId: op.operationId,
-          type: body?.type || 'CATALOG',
-          complete: true,
-          total: 1,
-          entries: [{ name: 'ch-dev-ipc-001-01', online: true }],
-        };
-        pushEvidence(sceneId, params.labId, op.operationId, undefined, `Query ${body?.type || 'CATALOG'}`, 'CONFIRMED', 'BUSINESS');
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'queryResult':
-        return jsonRes(200, queryResults[params.operationId] || { operationId: params.operationId, type: 'CATALOG', complete: true, total: 0, entries: [] });
-      case 'play': {
-        // Contract body: {media:{type,...}, observationMs?, transport?}; a STREAM_LOSS fault on the lab channel
-        // suppresses media and yields an honest FIRST_PACKET timeout.
-        const lab = (labsByScene[sceneId] || []).find((l) => l.labId === params.labId);
-        const devTarget = lab?.pair.initiator?.kind === 'DEVICE' ? lab.pair.initiator : lab?.pair.responder;
-        const deviceId = String(devTarget?.id || 'dev-ipc-001');
-        const channelId = String(lab?.pair.channelId || 'ch-dev-ipc-001-01');
-        const timedOut = Object.values(activeFaults).some(
-          (f) => f.deviceId === deviceId && f.type === 'STREAM_LOSS' && (!f.channelId || f.channelId === channelId),
-        );
-        const sessId = `sess-${Date.now().toString(36)}-${evSeq}`;
-        const op = makeOp('play', { sceneId, labId: params.labId, sessionId: sessId, state: timedOut ? 'FAILED' : 'SUCCEEDED' });
-        if (timedOut) op.issue = { code: 'TIMEOUT', message: '观察窗口内未收到首包 RTP (packets=0)', phase: 'FIRST_PACKET' } as DS2Operation['issue'];
-        const sess: DS2Session = {
-          runId: instance.runId,
-          sessionId: sessId,
-          operationId: op.operationId,
-          sceneId,
-          generation: 1,
-          labId: params.labId,
-          target: { kind: 'CHANNEL', id: channelId, sceneId, deviceId },
-          type: body?.media?.type || 'LIVE',
-          state: timedOut ? 'FAILED' : 'ACTIVE',
-          protocol: lab?.pair.protocol || 'GB28181',
-          stream: body?.media?.stream || 'MAIN',
-          startedAt: nowIso(),
-          sender: { packets: timedOut ? 0 : 120, bytes: timedOut ? 0 : 184320 },
-          receiver: timedOut ? { packets: 0, bytes: 0 } : { packets: 118, bytes: 181200 },
-          receiverObservation: 'OBSERVED',
-          stages: [
-            { phase: 'SIGNAL', state: 'SUCCEEDED', elapsedMs: 18 },
-            { phase: 'SEND', state: timedOut ? 'FAILED' : 'SUCCEEDED', elapsedMs: 46 },
-            { phase: 'FIRST_PACKET', state: timedOut ? 'TIMEOUT' : 'SUCCEEDED', elapsedMs: timedOut ? undefined : 88, windowMs: body?.observationMs ?? 3000 },
-            { phase: 'DECODE', state: timedOut ? 'NOT_STARTED' : 'SUCCEEDED', elapsedMs: timedOut ? undefined : 145 },
-            { phase: 'PRESENT', state: timedOut ? 'NOT_STARTED' : 'UNCONFIRMED' },
-          ] as unknown as DS2Session['stages'],
-        };
-        if (timedOut) sess.issue = op.issue;
-        (sessionsByScene[sceneId] ||= []).push(sess);
-        lab?.sessionIds.push(sessId);
-        pushEvidence(sceneId, params.labId, op.operationId, sessId, `Play ${sess.type}`, 'SENT', 'SIGNAL');
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'sessions':
-        return jsonRes(200, { items: sessionsByScene[sceneId] || [] });
-      case 'stopSession': {
-        const s = (sessionsByScene[sceneId] || []).find((x) => x.sessionId === params.sessionId);
-        if (s) {
-          s.state = 'RELEASED';
-          s.endedAt = nowIso();
-        }
-        const op = makeOp('stopSession', { sceneId, sessionId: params.sessionId });
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'openPreview': {
-        const previewId = `prev-${Date.now().toString(36)}`;
-        const prev: DS2Preview = {
-          previewId,
-          viewId: body?.viewId || 'view-web',
-          source: body?.source || { mode: 'LOCAL' },
-          expiresAt: new Date(Date.now() + 30_000).toISOString(),
-          state: 'ACTIVE',
-          mediaPath: `/sim/v2/scenes/${sceneId}/previews/${previewId}/content`,
-        };
-        previews[previewId] = prev;
-        const op = makeOp('openPreview', { sceneId, previewId });
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
-      case 'preview':
-        return jsonRes(200, previews[params.previewId] || { previewId: params.previewId, viewId: 'view-web', source: { mode: 'LOCAL' }, expiresAt: nowIso(), state: 'ACTIVE' });
-      case 'timeline': {
-        const labFilter = new URLSearchParams(req.url.split('?')[1] || '').get('labId');
-        const evs = (eventsByScene[sceneId] || []).filter((e) => !labFilter || e.labId === labFilter);
-        return jsonRes(200, {
-          items: evs,
-          earliestSeq: evs.length ? 1 : 0,
-          lastSeq: evs.length ? evs[evs.length - 1].seq : 0,
-          nextAfter: evs.length ? evs[evs.length - 1].seq : 0,
-          history: 'COMPLETE',
-        });
-      }
       case 'captures': {
         const sp = new URLSearchParams(req.url.split('?')[1] || '');
         const state = sp.get('state');
@@ -2168,11 +1926,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         const op = makeOp('stopCapture', { sceneId, labId: params.labId, captureId: params.captureId });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
-      case 'noteManualStep': {
-        const op = makeOp('noteManualStep', { sceneId, labId: params.labId });
-        pushEvidence(sceneId, params.labId, op.operationId, undefined, `Manual step: ${body?.intent || 'VERIFY_RESULT'}`, 'LOCAL', 'PRESENT');
-        return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
-      }
       case 'startCapture': {
         const cap: DS2Capture = {
           captureId: `cap-${Date.now().toString(36)}`,
@@ -2187,25 +1940,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         const op = makeOp('startCapture', { sceneId, labId: params.labId, captureId: cap.captureId });
         return jsonRes(202, { runId: instance.runId, operationId: op.operationId, requestId: op.requestId, action: op.action, state: 'ACCEPTED', replayed: false, acceptedAt: op.acceptedAt });
       }
-      case 'extract':
-        return jsonRes(200, {
-          labId: params.labId,
-          range: { start: nowIso(), end: nowIso() },
-          availability: 'COMPLETE',
-          steps: [
-            {
-              seq: 1,
-              action: 'play',
-              operationId: 'op-play',
-              owner: 'SIMULATOR',
-              at: nowIso(),
-              observed: [{ phase: 'FIRST_PACKET', state: 'SUCCEEDED' }, { phase: 'DECODE', state: 'SUCCEEDED' }],
-              suggestions: ['断言 session.stages 中 FIRST_PACKET 与 DECODE 为 SUCCEEDED'],
-            },
-          ],
-          missingIds: [],
-          evidence: [],
-        });
       case 'tasks':
         return jsonRes(200, { items: tasks });
       case 'startPressure': {
@@ -2326,14 +2060,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
         };
         return jsonRes(200, rt);
       }
-      case 'ports':
-        return jsonRes(200, {
-          items: [
-            { bindIp: '127.0.0.1', port: 5060, transport: 'UDP', protocol: 'GB28181', purpose: 'SIP_SIGNAL', sceneId: 'scene-default', sceneName: '默认双协议场景', ownerId: 'dev-ipc-001', ownerName: 'IPC-001 门口枪机' },
-            { bindIp: '127.0.0.1', port: 5061, transport: 'UDP', protocol: 'GB28181', purpose: 'SIP_SIGNAL', sceneId: 'scene-cascade', sceneName: '级联测试', ownerId: 'dev-mob-101', ownerName: 'MOB-101 车载单兵' },
-            { bindIp: '127.0.0.1', port: 15060, transport: 'UDP', protocol: 'GB28181', purpose: 'PEER_UPPER', sceneId: 'scene-default', sceneName: '默认双协议场景', ownerId: 'peer-gb-upper-local', ownerName: '本地测试上级甲' },
-          ],
-        });
       case 'streams':
         return jsonRes(200, { items: Object.values(sessionsByScene).flat() });
       case 'logs':
@@ -2571,10 +2297,6 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
       }
       case 'recipes':
         return jsonRes(200, { items: [{ recipeId: 'rec-default-16', name: '16台 GB 固定身份压测模板', kind: 'PRESSURE', revision: 1, identityPolicy: 'FIXED', count: 16 }] });
-      case 'credentials':
-        return jsonRes(200, { items: [{ ref: 'cred-gb-upper-b', label: '外部上级乙凭据别名', protocol: 'GB28181' }] });
-      case 'endpoints':
-        return jsonRes(200, { items: [{ ref: 'voglander-dev-sip', protocol: 'GB28181', host: '127.0.0.1:5060', approved: true }] });
       default: {
         if (req.operation.isWrite) {
           const op = makeOp(opId, { sceneId });
