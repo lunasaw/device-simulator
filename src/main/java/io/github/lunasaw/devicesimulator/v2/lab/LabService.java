@@ -157,8 +157,10 @@ public final class LabService {
         }
     }
 
-    private void guardPreview(String scene, String labId, String view, ObjectNode input) {
-        LabRecord lab = labId == null ? null : requireLab(scene, labId);
+    private PreviewService.BoundSource guardPreview(String scene, String labId, String view, ObjectNode input) {
+        if (view == null || view.isBlank()) throw V2Exception.targetDenied("缺少有效的视图标识 viewId");
+        String requestedLab = (labId == null || labId.isBlank()) ? null : labId;
+        LabRecord lab = requestedLab == null ? null : requireLab(scene, requestedLab);
         if (lab != null && !lab.viewId.equals(view)) throw V2Exception.targetDenied("预览与实验室的视图不匹配");
         if (lab != null && lab.closedAt != null) throw V2Exception.expired("实验室已关闭");
         if ("LOCAL".equals(input.path("source").asText())) {
@@ -166,24 +168,29 @@ public final class LabService {
                     || !input.path("channelId").equals(lab.pair.path("channelId")))) {
                 throw V2Exception.targetDenied("本地预览与已选设备通道不匹配");
             }
-            return;
+            return new PreviewService.BoundSource(lab != null ? lab.viewId : view, lab != null ? lab.labId : null, null);
         }
         String id = input.path("sessionId").asText();
         ObjectNode session = getSession(scene, id);
         String owner = session.path("labId").asText(null);
-        if (owner != null) {
+        String effectiveLab = requestedLab;
+        String effectiveView = view;
+        if (owner != null && !owner.isBlank()) {
             LabRecord original = requireLab(scene, owner);
-            if (!original.viewId.equals(view) || (labId != null && !owner.equals(labId))) {
+            if (!original.viewId.equals(view) || (requestedLab != null && !owner.equals(requestedLab))) {
                 throw V2Exception.targetDenied("该会话属于其他实验室或视图");
             }
             if (original.closedAt != null) throw V2Exception.expired("原实验室已关闭");
-        } else if (lab != null && !lab.sessionIds.contains(id)) {
+            effectiveLab = original.labId;
+            effectiveView = original.viewId;
+        } else if (lab != null) {
             throw V2Exception.targetDenied("该会话未关联到指定实验室");
         }
         if ("PROTOCOL".equals(session.path("source").asText())) ownership.check(id);
         if (Set.of("STOPPING", "RELEASED", "FAILED").contains(session.path("state").asText())) {
             throw V2Exception.expired("媒体会话已停止");
         }
+        return new PreviewService.BoundSource(effectiveView, effectiveLab, id);
     }
 
     public void revoke(AuthorityChange change, OperationEngine operations) {
