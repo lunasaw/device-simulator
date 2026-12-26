@@ -41,12 +41,16 @@ public final class LoopbackProtocolRegistry {
             URI soapUri,
             InetSocketAddress discoveryAddress,
             String username,
-            String password,
+            @com.fasterxml.jackson.annotation.JsonIgnore String password,
             boolean digestAuth,
             Map<String, URI> mainRtspByChannel,
             Map<String, URI> subRtspByChannel,
             long generation
-    ) {}
+    ) {
+        @Override public String toString() {
+            return "OnvifDeviceEndpoint[" + deviceId + ", generation=" + generation + "]";
+        }
+    }
 
     public record PeerEndpoint(
             String peerId,
@@ -54,9 +58,13 @@ public final class LoopbackProtocolRegistry {
             String bindIp,
             int sipPort,
             String serverId,
-            String password,
+            @com.fasterxml.jackson.annotation.JsonIgnore String password,
             long generation
-    ) {}
+    ) {
+        @Override public String toString() {
+            return "PeerEndpoint[" + peerId + ", generation=" + generation + "]";
+        }
+    }
 
     /** Active sender/receiver counters and decoded frame store for a live media session. */
     public static final class SessionMediaBuffer {

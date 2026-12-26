@@ -1462,23 +1462,36 @@ public final class DeviceService {
         return devMap;
     }
 
+    private ObjectNode registeredUpper(DeviceRecord record, String peerId) {
+        if (record == null || peerId == null || !"READY".equals(record.gbState)) return null;
+        ObjectNode binding = record.bindingsByPeer.get(peerId);
+        if (binding == null || !peerId.equals(binding.path("peerId").asText())
+                || !"REGISTERED".equals(binding.path("state").asText())
+                || binding.path("generation").asLong(-1) != record.generation) return null;
+        return findUpperByPeer(record.active, peerId);
+    }
+
+    public synchronized boolean hasRegisteredUpper(String sceneId, String deviceId, String peerId) {
+        return registeredUpper(byScene.getOrDefault(sceneId, Map.of()).get(deviceId), peerId) != null;
+    }
+
     public synchronized boolean isChannelGrantedToPeer(String sceneId, String deviceId, String peerId, String channelId) {
         DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(deviceId);
-        if (rec == null) return false;
-        ObjectNode upper = findUpperByPeer(rec.active, peerId);
-        if (upper == null) return rec.channels.containsKey(channelId);
-        if (!upper.has("grants")) return rec.channels.containsKey(channelId);
-        for (JsonNode g : upper.path("grants")) {
-            if (channelId.equals(g.path("channelId").asText())) return true;
+        ObjectNode upper = registeredUpper(rec, peerId);
+        if (upper == null || channelId == null || !rec.channels.containsKey(channelId)) return false;
+        if (!upper.has("grants")) return true;
+        for (JsonNode grant : upper.path("grants")) {
+            if (channelId.equals(grant.path("channelId").asText())) return true;
         }
         return false;
     }
 
     public synchronized List<ObjectNode> grantedChannelsForPeer(String sceneId, String deviceId, String peerId) {
         DeviceRecord rec = requireRecord(sceneId, deviceId);
-        ObjectNode upper = findUpperByPeer(rec.active, peerId);
+        ObjectNode upper = registeredUpper(rec, peerId);
+        if (upper == null) return List.of();
         List<ObjectNode> out = new ArrayList<>();
-        if (upper != null && upper.has("grants")) {
+        if (upper.has("grants")) {
             for (JsonNode g : upper.path("grants")) {
                 String cid = g.path("channelId").asText();
                 ObjectNode ch = rec.channels.get(cid);
