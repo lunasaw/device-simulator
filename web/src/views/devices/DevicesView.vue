@@ -19,7 +19,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
-import type { DS2ChannelState, DS2Device, DS2ListResponse, DS2Peer, DS2Plan, DS2Template } from '@/api/types';
+import type { DS2ChannelState, DS2Device, DS2DeviceStatus, DS2ListResponse, DS2Peer, DS2Plan, DS2Template } from '@/api/types';
 import ApplyTemplateModal from '@/components/ApplyTemplateModal.vue';
 import DeviceConfigDrawer from '@/components/DeviceConfigDrawer.vue';
 import DeviceCreateDrawer from '@/components/DeviceCreateDrawer.vue';
@@ -34,12 +34,13 @@ import {
 import { deviceSupportsTrack } from '@/components/deviceConfigContract';
 import { useSceneRequirement } from '@/composables/useSceneRequirement';
 import { useSceneStore } from '@/stores/scene';
-import { useWorkspaceStore } from '@/stores/workspace';
+import { readAll } from '@/views/peers/peerOperations';
 
 const route = useRoute();
 const router = useRouter();
 const sceneStore = useSceneStore();
-const workspaceStore = useWorkspaceStore();
+const devices = ref<Array<{ status: DS2DeviceStatus; item?: DS2Device; deviceId: string; name: string; kind: string }>>([]);
+const selectedDevice = ref<DS2Device | null>(null);
 
 const sceneId = computed(() => sceneStore.currentSceneId);
 const sceneBlocker = useSceneRequirement();
@@ -75,7 +76,7 @@ function isDeviceOn(d: DS2Device | null | undefined): boolean {
   return d?.status?.power === 'ON' || d?.status?.power === 'RUNNING';
 }
 
-function devicePowerTag(d: DS2Device | null | undefined): { color: string; label: string } {
+function devicePowerTag(d: { status: DS2DeviceStatus } | null | undefined): { color: string; label: string } {
   const power = d?.status?.power;
   switch (power) {
     case 'ON':
@@ -94,9 +95,6 @@ function devicePowerTag(d: DS2Device | null | undefined): { color: string; label
   }
 }
 
-const selectedDevice = computed(
-  () => workspaceStore.devices.find((d) => deviceIdOf(d) === selectedDeviceId.value) || null,
-);
 const selectedDeviceKey = computed(() => deviceIdOf(selectedDevice.value));
 
 const isNvr = computed(() => selectedDevice.value?.saved.kind === 'NVR');
@@ -187,35 +185,72 @@ const entryHint = ref('');
 const queryText = (key: string) => typeof route.query[key] === 'string' ? route.query[key] : '';
 let loadedScene = '';
 
-function readRouteSelection() {
-  const deviceId = queryText('deviceId');
-  const channelId = queryText('channelId');
-  const devices = workspaceStore.devices;
+let selection = 0;
+let refreshId = 0;
+async function selectDevice(id: string, channelId = '') {
+  const sid = sceneId.value;
+  const request = ++selection;
+  const row = devices.value.find(d => d.deviceId === id);
+  selectedDeviceId.value = id;
   entryHint.value = '';
-  // A lone device can show its status. Never substitute one for a missing explicit target.
-  selectedDeviceId.value = deviceId || (!channelId && devices.length === 1 ? deviceIdOf(devices.at(0)) : '');
-  selectedChannelId.value = '';
-  if (deviceId && !selectedDevice.value) entryHint.value = '指定设备不存在，请重新选择';
-  if (channelId && selectedDevice.value) {
-    if (allChannels.value.some(c => c.channelId === channelId)) selectChannelFromTree(deviceId, channelId);
-    else entryHint.value = '指定通道不存在，请重新选择';
+  if (selectedDeviceKey.value !== id || !row) selectedDevice.value = null;
+  if (!row) {
+    if (id) entryHint.value = '指定设备不存在，请重新选择';
+    return;
   }
+  try {
+    // Only fetch configuration for the selected status, even in large scenes.
+    const device = row.item || await ds2Api.device<DS2Device>({ pathParams: { sceneId: sid, deviceId: id } });
+    if (request !== selection || sid !== sceneId.value) return;
+    if (!device?.active || !device.saved || deviceIdOf(device) !== id || (device.status.sceneId && device.status.sceneId !== sid))
+      throw new Error('设备身份或场景不符');
+    selectedDevice.value = device;
+    selectedChannelId.value = '';
+    if (channelId) {
+      if (allChannels.value.some(c => c.channelId === channelId)) selectChannelFromTree(id, channelId);
+      else entryHint.value = '指定通道不存在，请重新选择';
+    }
+    await loadDeviceFaults(id);
+  } catch {
+    if (request !== selection || sid !== sceneId.value) return;
+    selectedDevice.value = null;
+    entryHint.value = '无法读取指定设备配置，请重新选择设备';
+  }
+}
+
+function readRouteSelection() {
+  const channelId = queryText('channelId');
+  const onlyDevice = devices.value.length === 1 && !channelId ? devices.value.at(0) : undefined;
+  const id = queryText('deviceId') || onlyDevice?.deviceId || '';
+  return selectDevice(id, channelId);
 }
 
 async function refreshScene() {
   const sid = sceneId.value;
   if (!sid) return;
-  const [, peerRes] = await Promise.all([
-    workspaceStore.refresh(sid),
-    ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: sid } }).catch(() => ({ items: [] })),
-  ]);
-  if (sid !== sceneId.value) return;
-  peers.value = peerRes.items || [];
-  if (loadedScene !== sid) {
-    loadedScene = sid;
-    readRouteSelection();
+  const ticket = ++refreshId;
+  const pathParams = { sceneId: sid };
+  try {
+    const [rows, upperRows] = await Promise.all([
+      readAll<DS2Device | DS2DeviceStatus>('devices', { pathParams }),
+      readAll<DS2Peer>('peers', { pathParams }).catch(() => []),
+    ]);
+    if (sid !== sceneId.value || ticket !== refreshId) return;
+    peers.value = upperRows;
+    devices.value = rows.map(row => {
+      const item = row.saved && row.status ? row as DS2Device : undefined;
+      const status = item?.status || row as DS2DeviceStatus;
+      const deviceId = String(status.deviceId || item?.deviceId || '');
+      return { item, status, deviceId, name: item?.saved.name || String(status.name || deviceId),
+        kind: item?.saved.kind || String(status.kind || '') };
+    }).filter(d => d.deviceId && (!d.status.sceneId || d.status.sceneId === sid));
+    if (loadedScene !== sid) {
+      loadedScene = sid;
+      await readRouteSelection();
+    } else await selectDevice(selectedDeviceId.value, selectedChannelId.value);
+  } catch {
+    if (sid === sceneId.value && ticket === refreshId) entryHint.value = '设备列表读取失败，请刷新';
   }
-  if (selectedDeviceKey.value) await loadDeviceFaults(selectedDeviceKey.value);
 }
 
 async function loadDeviceFaults(deviceId: string) {
@@ -232,20 +267,22 @@ watch(() => [route.query.deviceId, route.query.channelId], () => {
 });
 watch(sceneId, () => {
   loadedScene = '';
+  selection++;
+  selectedDevice.value = null;
   selectedDeviceId.value = '';
+  devices.value = [];
   peers.value = [];
   configOpen.value = false;
   refreshScene();
 });
 
-watch(selectedDeviceKey, (id) => {
+watch(selectedDeviceKey, () => {
   nvrSplit.value = 1;
   nvrPage.value = 1;
   zoomedChannelId.value = null;
   selectedChannelId.value = '';
   activeFaults.value = [];
   entryHint.value = '';
-  if (id && loadedScene === sceneId.value) loadDeviceFaults(id);
 }, { flush: 'sync' });
 
 function enterDeviceLab() {
@@ -529,32 +566,32 @@ async function executeConfirmedPlan() {
       <!-- Left: Device & NVR Channel Tree -->
       <aside class="lg:col-span-3 ds-card p-3 space-y-2 max-h-[76vh] overflow-y-auto ds-scroll-thin">
         <div class="text-xs font-semibold text-[var(--ds-text-muted)] px-1">
-          当前场景设备树（{{ workspaceStore.devices.length }}）
+          当前场景设备树（{{ devices.length }}）
         </div>
-        <div v-if="workspaceStore.devices.length === 0" class="py-8 text-center ds-caption">
+        <div v-if="devices.length === 0" class="py-8 text-center ds-caption">
           {{ sceneBlocker ? '无可用场景，设备树为空' : '暂无设备，请点击右上角「创建设备」' }}
         </div>
-        <div v-for="d in workspaceStore.devices" :key="deviceIdOf(d)" class="space-y-1">
+        <div v-for="d in devices" :key="d.deviceId" class="space-y-1">
           <button
             type="button"
             class="ds-pressable w-full px-2.5 py-2 rounded-lg text-left border-0 cursor-pointer flex items-center justify-between gap-2"
             :class="
-              selectedDeviceKey === deviceIdOf(d)
+              selectedDeviceKey === d.deviceId
                 ? 'bg-[var(--ds-primary-soft)] text-[var(--ds-primary)] font-medium'
                 : 'bg-transparent hover:bg-black/5 dark:hover:bg-white/5'
             "
-            :data-testid="`device-tree-item-${deviceIdOf(d)}`"
-            @click="selectedDeviceId = deviceIdOf(d)"
+            :data-testid="`device-tree-item-${d.deviceId}`"
+            @click="selectDevice(d.deviceId)"
           >
-            <span class="truncate text-sm">{{ d.saved.name }}</span>
+            <span class="truncate text-sm">{{ d.name }}</span>
             <a-tag :color="devicePowerTag(d).color" class="m-0 text-[11px]">
-              {{ d.saved.kind }}
+              {{ d.kind }}
             </a-tag>
           </button>
 
           <!-- NVR or multi-channel sub-list -->
           <div
-            v-if="selectedDeviceKey === deviceIdOf(d) && (d.status.channels?.length || 0) > 0"
+            v-if="selectedDeviceKey === d.deviceId && (d.status.channels?.length || 0) > 0"
             class="pl-3 space-y-0.5 max-h-60 overflow-y-auto ds-scroll-thin"
           >
             <button
@@ -568,7 +605,7 @@ async function executeConfirmedPlan() {
                   : 'bg-transparent text-[var(--ds-text-secondary)] hover:bg-black/5'
               "
               :data-testid="`tree-channel-${ch.channelId}`"
-              @click="selectChannelFromTree(deviceIdOf(d), ch.channelId)"
+              @click="selectChannelFromTree(d.deviceId, ch.channelId)"
             >
               <span class="truncate">{{ ch.name || ch.channelId }}</span>
               <span class="text-[10px] opacity-80">{{ ch.online ? '在线' : '离线' }}</span>
@@ -668,7 +705,7 @@ async function executeConfirmedPlan() {
               type="warning"
               show-icon
               data-testid="nvr-select-channel-guard"
-              message="请选择通道：当前翻页后原选中通道不在本页，已锁定右侧通道操作以防误控上一页通道。"
+              message="请从设备树或当前画面选择通道，再执行通道操作。"
             />
 
             <div

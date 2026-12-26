@@ -11,7 +11,7 @@ import { readPeerId } from '@/components/deviceCreateContract';
 import PeerFields from './PeerFields.vue';
 import { draftFor, rebaseDraft, writeConfig, type Credential, type Endpoint } from './peerConfig';
 import {
-  execute, explain, operationFailure, operations, publicPlan, readAll, readPeer, redact, unavailable,
+  execute, explain, operationFailure, operations, publicPlan, readAll, readPeer, safeChange, unavailable,
   UnknownWrite, type EditorAction,
 } from './peerOperations';
 
@@ -33,7 +33,7 @@ const checking = ref(false);
 const busy = ref(false);
 const locked = ref(false);
 const stale = ref(false);
-const conflict = ref<{ revision?: number; diff: { field: string }[] }>();
+const conflict = ref<{ revision?: number; diff: ReturnType<typeof safeChange>[] }>();
 const plan = ref<DS2Plan>();
 const planTitle = { CREATE: '新建测试端', CONFIGURE: '确认配置影响', APPLY: '应用待生效配置',
   DISCARD: '放弃待生效配置', DELETE: '删除测试端' }[props.action];
@@ -69,7 +69,7 @@ async function checkPermission() {
   const ticket = ++sequence;
   checking.value = true;
   const reason = await unavailable(operation, { sceneId: props.sceneId, peerId,
-    protocol: protocol.value, source: draft.value.source, role: draft.value.role }).catch(() => '');
+    protocol: protocol.value, source: draft.value.source, role: draft.value.role });
   if (ticket === sequence) {
     permission.value = reason;
     checking.value = false;
@@ -133,7 +133,7 @@ function handleError(e: unknown) {
   if (!live) return;
   if (e instanceof DS2ApiError && e.isRevisionConflict) {
     conflict.value = { revision: e.currentRevision,
-      diff: (e.diff || []).map(c => ({ field: /password|secret/i.test(c.field) ? '凭据（内容隐藏）' : redact(c.field, draft.value.password) })) };
+      diff: (e.diff || []).map(c => safeChange(c, draft.value.password)) };
     return;
   }
   if (e instanceof UnknownWrite) locked.value = true;
@@ -152,6 +152,10 @@ async function commit(body: unknown, revision?: number, planId?: string) {
     if (editing) {
       try { await reload(true); } catch { error.value += ' · 状态回读失败，请重新读取'; }
     } else if (!creating) {
+      if (peerId && !deleting) {
+        try { await readPeer(props.sceneId, peerId); }
+        catch { message.warning('详情回读失败，请刷新核对当前版本'); }
+      }
       emit('refresh');
       emit('close');
     }

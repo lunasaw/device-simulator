@@ -391,3 +391,61 @@ describe('详情与证据', () => {
     expect(sent('registrations')).toHaveLength(0);
   });
 });
+
+describe('配置和入口复查', () => {
+  it('只展示非敏感变更，冲突与预览都屏蔽密码和认证数据', async () => {
+    await render(a => a === 'configurePeer' ? reply({ ...plan, changes: [
+      { path: '/config/password', before: 'OLD-SECRET', after: 'NEW-SECRET' },
+      { path: '/config/realm', before: 'old-domain', after: 'new-domain' },
+    ], warnings: ['Authorization: Digest PRIVATE'] }) : undefined);
+    await openEdit();
+    await radio('REPLACE');
+    await fill('input[type=password]', 'NEW-SECRET');
+    await preview();
+    const modal = el<HTMLElement>('.ant-modal').textContent!;
+    expect(modal).not.toMatch(/OLD-SECRET|NEW-SECRET|PRIVATE/);
+    expect(modal).toContain('old-domain');
+    expect(modal).toContain('new-domain');
+  });
+  it('待生效应用回退时直接回读最新版本，不提示成功', async () => {
+    const pending = { ...peer, applyState: 'PENDING', activeRevision: 2 };
+    await render(a => a === 'peers' ? page(pending) : a === 'peer' ? reply(pending) : a === 'operation'
+      ? reply({ ...operation, state: 'FAILED', effect: 'ROLLED_BACK', issue: { code: 'APPLY_FAILED' } }) : undefined);
+    await click('[data-testid="peer-APPLY-P"]');
+    await click(confirm);
+    expect(sent('peer').length).toBeGreaterThanOrEqual(2);
+    expect(message.success).not.toHaveBeenCalled();
+    expect(message.error).toHaveBeenCalledWith(expect.stringContaining('已回退'));
+  });
+  it('从明确的卡片链接进入时保留用户指定的通道和设备，不借用其他关联', async () => {
+    const { router } = await render();
+    await router.push('/peers?peerId=P&deviceId=D8&channelId=C2&protocol=GB28181&role=GB_UPPER');
+    await click('[data-testid="peer-lab-P"]');
+    expect(router.currentRoute.value.query).toMatchObject({
+      controllerPeerId: 'P', peerId: 'P', deviceId: 'D8', channelId: 'C2', protocol: 'GB28181', role: 'GB_UPPER',
+    });
+  });
+  it('修改监听绑定后不能沿用原预览计划确认', async () => {
+    await render();
+    await openEdit();
+    await preview();
+    await fill('[data-testid="peer-bind-ip"]', '127.0.0.8');
+    expect(document.querySelector(confirm)).toBeNull();
+    await preview();
+    expect(sent('configurePeer').map(req => req.headers['X-DS-Mode'])).toEqual(['PREVIEW', 'PREVIEW']);
+  });
+  it('能力查询明确禁止访问时不能提交更改', async () => {
+    await render(a => a === 'capabilities' ? reply({ error: { code: 'TARGET_DENIED', message: '禁止访问该角色' } }, 403) : undefined);
+    await openEdit();
+    expect(el('[data-testid="peer-preview"]').disabled).toBe(true);
+    expect(document.body.textContent).toContain('禁止访问该角色');
+  });
+  it('不能拿已失效代次的注册进实验室', async () => {
+    await render(a => a === 'peer' ? reply({ ...peer, status: { ...status, generation: 4 } }) :
+      a === 'registrations' ? page({ target: { kind: 'DEVICE', sceneId: 'S', id: 'D' }, origin: 'LOCAL_DEVICE',
+        upperGeneration: 3, upperPeerId: 'P', channelCount: 1, authenticated: true,
+        state: { bindingId: 'old', peerId: 'P', state: 'REGISTERED', generation: 1, heartbeat: 'FRESH' } }) : undefined);
+    await click('[data-testid="peer-details-P"]');
+    expect(el('[data-testid="registration-lab-old"]').disabled).toBe(true);
+  });
+});

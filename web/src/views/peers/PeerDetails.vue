@@ -15,7 +15,7 @@ interface Binding {
 }
 interface Registration {
   state: Binding; target: DS2Target; authenticated: boolean; origin?: string; resolvedRole?: Role;
-  deviceGbId?: string; upperPeerId?: string; remoteAddress?: Address; transport?: string; leaseId?: string;
+  deviceGbId?: string; upperPeerId?: string; upperGeneration?: number; remoteAddress?: Address; transport?: string; leaseId?: string;
   expiresAt?: string; lastHeartbeatAt?: string; alarmCount?: number; channelCount: number; catalogComplete?: boolean;
   catalogChannels?: { target: DS2Target; sharedCode?: string; name?: string }[];
 }
@@ -68,6 +68,7 @@ function reason(r: Registration) {
   if (r.origin === 'DYNAMIC_EXTERNAL') return '动态租约尚未启用';
   if (!['DEVICE','PEER'].includes(r.target.kind) || !r.target.id || r.target.sceneId !== props.sceneId ||
     (r.upperPeerId && r.upperPeerId !== peerId) || r.state.peerId !== peerId) return '注册归属无法确认';
+  if (r.upperGeneration && status.value.generation && r.upperGeneration !== status.value.generation) return '上级已重启，请刷新注册列表';
   if (r.state.state !== 'REGISTERED') return '注册未生效或已失效';
   if (r.target.kind === 'PEER' && !r.resolvedRole && r.origin !== 'LOCAL_LOWER') return '角色待确认';
   return '';

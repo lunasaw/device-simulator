@@ -57,14 +57,15 @@ describe('设备编辑按上级保留共享范围与国标身份', () => {
 
 enableAutoUnmount(afterEach);
 afterEach(() => { ds2Client.setTransport(null); });
-async function devices(url: string) {
+async function devices(url: string, stateOnly = false) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSceneStore();
   store.currentSceneId = 'S';
   store.scenes = [{ sceneId: 'S' } as never];
   ds2Client.setTransport(async ({ operation: { operationId } }) => ({
-    status: 200, headers: {}, json: { items: operationId === 'devices' ? [recorder('D1'), recorder('D2')] : [] },
+    status: 200, headers: {}, json: operationId === 'device' ? recorder('D2') : { items: operationId === 'devices'
+      ? stateOnly ? [{ ...recorder('D2').status, name: 'D2' }] : [recorder('D1'), recorder('D2')] : [] },
   }));
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/devices', component: DevicesView }, { path: '/lab', component: { template: '<div />' } },
@@ -93,4 +94,12 @@ describe('设备入口保留用户选择', () => {
     expect(router.currentRoute.value.query).toMatchObject({ deviceId: 'D2', openModal: '1' });
     expect(router.currentRoute.value.query.channelId).toBeUndefined();
   });
+});
+
+it('rc.4 设备状态列表下直接定位需要读取指定设备配置', async () => {
+  const { page, router } = await devices('/devices?deviceId=D2&channelId=C2&protocol=ONVIF', true);
+  expect(page.find('[data-testid="open-device-config-btn"]').exists()).toBe(true);
+  await page.findAll('button').find(b => b.text().includes('协议调试'))!.trigger('click');
+  await flushPromises();
+  expect(router.currentRoute.value.query).toMatchObject({ deviceId: 'D2', channelId: 'C2', protocol: 'ONVIF', role: 'ONVIF_DEVICE' });
 });

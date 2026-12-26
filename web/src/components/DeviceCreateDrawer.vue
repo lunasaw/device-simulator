@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
+import { readAll } from '@/views/peers/peerOperations';
 import AdvertisedIpField from './AdvertisedIpField.vue';
 import { message } from 'ant-design-vue';
 import { useRouter } from 'vue-router';
@@ -118,7 +119,7 @@ async function loadMeta() {
   try {
     const [tplResult, peerResult] = await Promise.allSettled([
       ds2Api.templates<DS2ListResponse<DS2Template>>({ query: { type: 'DEVICE' } }),
-      ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: props.sceneId } }),
+      readAll<DS2Peer>('peers', { pathParams: { sceneId: props.sceneId } }),
     ]);
 
     if (tplResult.status === 'fulfilled') {
@@ -132,7 +133,7 @@ async function loadMeta() {
     }
 
     if (peerResult.status === 'fulfilled') {
-      peers.value = peerResult.value.items || [];
+      peers.value = peerResult.value;
       const validIds = new Set(gbUpperPeers.value.map(readPeerId));
       form.peerIds = form.peerIds.filter((id) => validIds.has(id));
       const defaultLocal = gbUpperPeers.value.length === 1 && gbUpperPeers.value.find((p) => readPeerSource(p) === 'LOCAL');

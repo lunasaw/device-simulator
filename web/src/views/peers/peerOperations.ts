@@ -31,7 +31,14 @@ export async function readPeer(sceneId: string, peerId: string) {
 interface Capability { action: string; available: boolean; reason?: string; support?: string }
 
 export async function unavailable(action: DS2OperationId, query: DS2InvokeOptions['query']) {
-  const rows = await readAll<Capability>('capabilities', { query: { ...query, action } });
+  let rows: Capability[];
+  try {
+    rows = await readAll<Capability>('capabilities', { query: { ...query, action } });
+  } catch (error) {
+    // Older offline catalogues may lack the lookup. An explicit refusal must never enable a write.
+    if (error instanceof DS2ApiError && error.status === 404 && !error.isInstanceMismatch) return '';
+    return explain(error);
+  }
   const blocked = rows.find(c => c.action === action && (c.available === false || c.support === 'UNSUPPORTED'));
   return blocked ? blocked.reason || '目标不支持当前操作' : '';
 }
@@ -52,14 +59,22 @@ export function explain(error: unknown, password = '') {
   return redact(error instanceof Error ? error.message : '请求失败，请刷新重试', password);
 }
 
+export function safeChange(c: { field: string; before?: unknown; after?: unknown }, password: string) {
+  const field = redact(c.field, password);
+  if (/password|secret|authorization|token/i.test(field)) return { field: '凭据变更（内容隐藏）', before: '—', after: '—' };
+  const show = (value: unknown) => typeof value === 'string' && !/^\s*(?:\{|\[)/.test(value)
+    ? redact(value, password) : '—';
+  return { field, before: show(c.before), after: show(c.after) };
+}
+
 export function publicPlan(plan: DS2Plan, password: string): DS2Plan {
   const safe = (s: unknown) => redact(s, password);
   return {
     ...plan,
-    changes: (plan.changes || []).map(c => ({
-      summary: /password|secret|authorization/i.test(String(c.path)) ? '凭据变更（内容隐藏）' :
-        safe(c.summary || c.path || c.field || '配置变更'),
-    })),
+    changes: (plan.changes || []).map(c => {
+      const change = safeChange({ field: String(c.path || c.field || '配置变更'), before: c.before, after: c.after }, password);
+      return { summary: change.field + ' · ' + change.before + ' → ' + change.after };
+    }),
     issues: (plan.issues || []).map(i => ({ code: i.code, field: safe(i.field), message: safe(i.message) })),
     warnings: (plan.warnings || []).map(w => safe(typeof w === 'string' ? w : w.message)),
   };

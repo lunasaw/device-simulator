@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { FlaskConical, Network, Play, Plus, Radar, Square, ZoomIn, ZoomOut } from 'lucide-vue-next';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import { ds2Api } from '@/api/ds2';
 import PeerDetails from './PeerDetails.vue';
@@ -13,6 +13,7 @@ import type { DS2ListResponse, DS2Peer, DS2Relation } from '@/api/types';
 import { useSceneStore } from '@/stores/scene';
 
 const router = useRouter();
+const route = useRoute();
 const sceneStore = useSceneStore();
 const sceneId = computed(() => sceneStore.currentSceneId);
 
@@ -50,8 +51,7 @@ const selectedRelation = ref<DS2Relation | null>(null);
 
 type Loose = Record<string, unknown>;
 
-// OpenAPI DS2PeerState nests identity/state under status and listen port under saved.network.sipPort;
-// legacy fallbacks preserve compatibility with existing offline mock fixtures.
+// Normalized peers have status.peerId. The older offline fixtures use a top-level peerId.
 function str(v: unknown): string {
   return typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v);
 }
@@ -216,6 +216,7 @@ watch(sceneId, () => {
 });
 
 function openCreate() {
+  if (editor.value || busyPeerId.value) return;
   if (!hasScene.value) {
     message.warning(sceneStore.loading ? SCENE_LOADING_HINT : noSceneHint.value);
     return;
@@ -226,7 +227,7 @@ function openCreate() {
 async function openEditor(p: DS2Peer, action: EditorAction | 'DETAILS') {
   const sid = sceneId.value;
   const pid = peerIdOf(p);
-  if (!sid || !pid || busyPeerId.value) return;
+  if (!sid || !pid || busyPeerId.value || editor.value) return;
   busyPeerId.value = pid;
   try {
     const peer = await readPeer(sid, pid);
@@ -247,7 +248,7 @@ async function runLocal(peer: DS2Peer, action: 'peerPower' | 'discover', body: R
   busyPeerId.value = pid;
   try {
     const pathParams = { sceneId: sid, peerId: pid };
-    const reason = await unavailable(action, pathParams).catch(() => '');
+    const reason = await unavailable(action, pathParams);
     if (sid !== sceneId.value) return;
     if (reason) return message.warning(reason);
     const op = await execute(action, { pathParams, body });
@@ -291,6 +292,24 @@ async function discover() {
 
 function enterLab(peer: DS2Peer) {
   const query = entryForPeer(peer, peers.value, relations.value);
+  const q = route.query;
+  if (q.peerId === query.peerId || q.managedPeerId === query.peerId || q.controllerPeerId === query.peerId) {
+    if ((q.protocol && q.protocol !== query.protocol) || (q.peerId === query.peerId && q.role && q.role !== query.role)) {
+      return message.warning('链接与当前测试端的协议或角色不符，请重新选择');
+    }
+    if (q.deviceId || q.managedPeerId || q.controllerPeerId) {
+      if (q.deviceId && query.managedPeerId === query.peerId) return message.warning('设备和下级均为被管端，请选择主控端');
+      for (const key of ['deviceId', 'managedPeerId', 'controllerPeerId']) {
+        if (query[key] !== query.peerId) delete query[key];
+        if (typeof q[key] === 'string' && q[key]) query[key] = q[key];
+      }
+      if (query.controllerPeerId && (query.deviceId || query.managedPeerId)) delete query.openModal;
+      else query.openModal = '1';
+    }
+    for (const key of ['channelId', 'profileToken', 'relationId', 'bindingId']) {
+      if (typeof q[key] === 'string' && q[key]) query[key] = q[key];
+    }
+  }
   if (query.openModal) message.info('没有唯一可用的配对，请在实验室选择对端');
   router.push({ path: '/lab', query });
 }
@@ -443,7 +462,7 @@ function onGraphPointerUp() {
               <div v-if="p.readFailed">配置回读失败，请重新获取详情</div>
               <div v-if="addressText(p.status.advertisedAddress)">通告 {{ addressText(p.status.advertisedAddress) }}</div>
               <div v-if="addressText(p.saved?.address)">目标 {{ addressText(p.saved.address) }}</div>
-              <div v-if="p.status.registeredCount != null">已注册 {{ p.status.registeredCount }} · 最近心跳 {{ p.status.lastHeartbeatAt || '暂无记录' }}</div>
+              <div v-if="peerRoleOf(p) === 'GB_UPPER' && p.status.registeredCount != null">已注册 {{ p.status.registeredCount }} · 最近心跳 {{ p.status.lastHeartbeatAt || '暂无记录' }}</div>
               <div v-if="p.status.credentialReady === false" class="text-amber-700">凭据未就绪，请检查设置</div>
               <div v-if="p.saved?.targetRef">获准目标别名: {{ p.saved.targetRef }}</div>
               <div v-if="peerLastResultText(p)">最近观测: {{ peerLastResultText(p) }}</div>
