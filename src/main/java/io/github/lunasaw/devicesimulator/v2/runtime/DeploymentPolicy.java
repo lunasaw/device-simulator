@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -54,6 +55,7 @@ public final class DeploymentPolicy {
         builtIns.addAll(credentials.keySet());
 
         // Parse gb.<alias>.* deployment entries
+        Set<String> explicitCredentials = extractAliases(props, "v2.credential.");
         Set<String> gbAliases = extractAliases(props, "gb.");
         for (String alias : gbAliases) {
             String p = "gb." + alias + ".";
@@ -70,7 +72,7 @@ public final class DeploymentPolicy {
                     .put("address", host + ":" + port)
                     .put("credentialReady", true);
             ep.putArray("credentialRefs").add(credRef);
-            if (pwFile != null) endpointCredentials.put(alias, credRef);
+            if (pwFile != null || explicitCredentials.contains(credRef)) endpointCredentials.put(alias, credRef);
             String diagUrl = props.getProperty(p + "diagnosticViewUrl");
             if (diagUrl != null && !diagUrl.isBlank()) {
                 ep.put("diagnosticViewUrl", diagUrl.strip());
@@ -102,7 +104,7 @@ public final class DeploymentPolicy {
         }
 
         // Parse explicit v2.credential.<ref>.* and v2.endpoint.<ref>.* entries
-        for (String ref : extractAliases(props, "v2.credential.")) {
+        for (String ref : explicitCredentials) {
             String p = "v2.credential." + ref + ".";
             String pwFile = props.getProperty(p + "passwordFile");
             boolean ready = Boolean.parseBoolean(props.getProperty(p + "ready", "true"));
@@ -148,7 +150,7 @@ public final class DeploymentPolicy {
         for (String key : props.stringPropertyNames()) {
             if (key.startsWith(prefix)) {
                 String rest = key.substring(prefix.length());
-                int dot = rest.indexOf('.');
+                int dot = rest.lastIndexOf('.');
                 if (dot > 0) names.add(rest.substring(0, dot));
             }
         }
@@ -175,12 +177,16 @@ public final class DeploymentPolicy {
         return "gb-local-default".equals(ref) && builtIns.contains(ref);
     }
 
+    private boolean acceptsCredential(String ref, String protocol, String scope) {
+        ObjectNode c = credentials.get(ref);
+        return c != null && c.path("ready").asBoolean(false)
+                && Set.of(protocol, "ANY").contains(c.path("protocol").asText())
+                && Set.of(scope, "ANY").contains(c.path("scope").asText());
+    }
+
     /** Resolve an explicit alias for this protocol and deployment scope, without fallback. */
     public String requireCredential(String ref, String protocol, String scope) {
-        ObjectNode c = credentials.get(ref);
-        if (c != null && c.path("ready").asBoolean(false)
-                && Set.of(protocol, "ANY").contains(c.path("protocol").asText())
-                && Set.of(scope, "ANY").contains(c.path("scope").asText())) {
+        if (acceptsCredential(ref, protocol, scope)) {
             String value = readCredentialFile(ref);
             if (value != null) return value;
             if ("onvif-local-default".equals(ref) && builtIns.contains(ref)) return null;
@@ -226,9 +232,19 @@ public final class DeploymentPolicy {
             if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
             try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] bytes = input.readNBytes(4097);
-                if (bytes.length > 4096) return null;
-                String value = new String(bytes, StandardCharsets.UTF_8).stripTrailing();
-                return value.isBlank() ? null : value;
+                try {
+                    if (bytes.length > 4096) return null;
+                    // A single UTF-8 line. Only its terminator is formatting, spaces belong to the secret.
+                    String value = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                    if (value.endsWith("\r\n")) value = value.substring(0, value.length() - 2);
+                    else if (value.endsWith("\n") || value.endsWith("\r")) value = value.substring(0, value.length() - 1);
+                    if (value.isBlank() || value.indexOf('\0') >= 0 || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+                        return null;
+                    }
+                    return value;
+                } finally {
+                    Arrays.fill(bytes, (byte) 0);
+                }
             }
         } catch (IOException | RuntimeException unavailable) {
             return null;
@@ -262,7 +278,13 @@ public final class DeploymentPolicy {
         }
         if (!view.path("credentialRefs").isEmpty()) {
             boolean usable = false;
-            for (var ref : view.path("credentialRefs")) usable |= hasReadyCredential(ref.asText());
+            String protocol = view.path("role").asText().startsWith("GB_") ? "GB28181" : "ONVIF";
+            for (var ref : view.path("credentialRefs")) {
+                if (acceptsCredential(ref.asText(), protocol, "EXTERNAL") && hasReadyCredential(ref.asText())) {
+                    usable = true;
+                    break;
+                }
+            }
             view.put("credentialReady", view.path("credentialReady").asBoolean(true) && usable);
         }
         return view;
