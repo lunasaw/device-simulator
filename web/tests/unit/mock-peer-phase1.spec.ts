@@ -710,6 +710,16 @@ describe('registration Case transitions', () => {
     }
   });
 
+  it('requires an explicit openLab choice for multiple local controllers even when a candidate is already bound', async () => {
+    await create(local);
+    const filters = { sceneId, deviceId, peerId: upper, action: 'quickPair', protocol: 'GB28181', role: 'GB_UPPER' };
+    expect((await read('capabilities', {}, filters)).items[0]).toMatchObject({ available: false, code: 'AMBIGUOUS' });
+    await expect(write('quickPair', { target, role: 'GB_UPPER', protocol: 'GB28181', viewId: 'v' }))
+      .rejects.toMatchObject({ status: 409, code: 'AMBIGUOUS' });
+    expect((await read('labs')).items).toHaveLength(0);
+    expect(await open(gb, 'v')).toBeTruthy();
+  });
+
   it('rejects ambiguous quickPair candidates both in capabilities and at execution', async () => {
     await create(local);
     const op = await planned('createDevice', { templateId: 'ptz', overrides: { uppers: [] } }, {});

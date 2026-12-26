@@ -72,10 +72,8 @@ function forSelection(s: Scene, q: Json) {
     { initiator: managed, responder: controller }), channelId: q.channelId, leaseId: q.leaseId, profileToken: q.profileToken });
 }
 
-function quickController(s: Scene, owner: DS2Device | DS2Peer, role: string) {
-  const candidates = s.peers.filter(p => p.active.source === 'LOCAL' && p.active.role === role);
-  const bound = candidates.filter(p => bindings(owner).some(b => b.peerId === p.status.peerId) || owner.active.upperPeerId === p.status.peerId);
-  const choices = bound.length ? bound : candidates;
+function quickController(s: Scene, role: string) {
+  const choices = s.peers.filter(p => p.active.source === 'LOCAL' && p.active.role === role);
   if (choices.length > 1) throw new Refusal(409, 'AMBIGUOUS', '存在多个本地对端，请明确选择');
   return choices[0];
 }
@@ -92,12 +90,17 @@ function capability(s: Scene, q: Json, action: string) {
     supported(!q.networkMode || q.networkMode === d.active.network.mode);
   }
   if (q.managedPeerId) findPeer(s, q.managedPeerId);
-  if (action === 'quickPair' && q.deviceId && !peer) {
-    const protocol = q.protocol ?? (q.role === 'ONVIF_CLIENT' ? 'ONVIF' : 'GB28181');
-    requireRole(q.source !== 'EXTERNAL' && q.role === (protocol === 'GB28181' ? 'GB_UPPER' : 'ONVIF_CLIENT'));
-    const device = findDevice(s, q.deviceId);
-    requireRole(device.active.protocols.includes(protocol));
-    quickController(s, device, q.role);
+  if (action === 'quickPair' && (q.deviceId || q.managedPeerId)) {
+    const role = q.role ?? peer?.active.role ?? (q.protocol === 'ONVIF' ? 'ONVIF_CLIENT' : 'GB_UPPER');
+    const protocol = q.protocol ?? (role === 'ONVIF_CLIENT' ? 'ONVIF' : 'GB28181');
+    requireRole((q.source ?? peer?.active.source) !== 'EXTERNAL' && role === (protocol === 'GB28181' ? 'GB_UPPER' : 'ONVIF_CLIENT'));
+    if (q.deviceId) requireRole(findDevice(s, q.deviceId).active.protocols.includes(protocol));
+    else {
+      const managed = findPeer(s, q.managedPeerId);
+      requireRole(protocol === 'GB28181' ? ['GB_DEVICE', 'GB_LOWER'].includes(String(managed.active.role))
+        : managed.active.role === 'ONVIF_DEVICE');
+    }
+    quickController(s, role);
     return;
   }
   supported(action !== 'playbackControl');
@@ -613,7 +616,7 @@ export function createPeerLab(state: OfflineState) {
             requireRole(managed.kind === 'DEVICE' ? (owner as DS2Device).active.protocols.includes(protocol) :
               managed.kind === 'PEER' && (protocol === 'GB28181' ? ['GB_DEVICE', 'GB_LOWER'].includes(String(owner.active.role)) :
                 owner.active.role === 'ONVIF_DEVICE'));
-            const selected = quickController(s, owner, role);
+            const selected = quickController(s, role);
             if (!selected) {
               const cfg = peerConfig({ name: '本地 ' + role, role, source: 'LOCAL' }, s.peers, s.devices, seq + 1);
               prepared = makePeer(sceneId, 'mock-' + (seq + 1), cfg);
