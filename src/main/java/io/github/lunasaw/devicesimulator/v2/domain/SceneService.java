@@ -58,8 +58,10 @@ public final class SceneService {
         @Override public List<ObjectNode> resolveCandidates(String k, String n, String s) { return List.of(); }
     };
 
+    /** Classpath resource bundled under src/main/resources/ for fresh-machine bootstrap. */
+    public static final String DEFAULT_SCENE_RESOURCE = "/v2/default-scene.json";
+
     private final V2FileStore store;
-    private final Path scenesDir;
     private final InstanceRuntime runtime;
     private final PlanEngine plans;
     private final SettingsService settings;
@@ -67,11 +69,11 @@ public final class SceneService {
     private final Map<String, ObjectNode> scenes = new LinkedHashMap<>();
     private final AtomicLong seq = new AtomicLong();
     private volatile SceneHooks hooks = NOOP_HOOKS;
+    private volatile ObjectNode pendingDefaultSceneDoc;
 
     public SceneService(V2FileStore store, InstanceRuntime runtime, PlanEngine plans,
                         SettingsService settings, StagedFileStore files) {
         this.store = store;
-        this.scenesDir = store.resolve("scenes");
         this.runtime = runtime;
         this.plans = plans;
         this.settings = settings;
@@ -83,9 +85,45 @@ public final class SceneService {
         this.hooks = hooks == null ? NOOP_HOOKS : hooks;
     }
 
+    public synchronized ObjectNode consumePendingDefaultSceneDoc() {
+        ObjectNode doc = this.pendingDefaultSceneDoc;
+        this.pendingDefaultSceneDoc = null;
+        return doc;
+    }
+
+    public static boolean hasSceneDirs(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) return false;
+        try (var dirs = Files.list(dir)) {
+            return dirs.filter(Files::isDirectory)
+                    .anyMatch(d -> Files.isRegularFile(d.resolve("scene.json")));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private ObjectNode loadDefaultSceneTemplate() {
+        try (var in = SceneService.class.getResourceAsStream(DEFAULT_SCENE_RESOURCE)) {
+            if (in != null) {
+                JsonNode parsed = StrictJson.MAPPER.readTree(in.readAllBytes());
+                if (parsed instanceof ObjectNode obj) {
+                    return obj;
+                }
+            }
+        } catch (IOException ignored) {
+            // Fall back to built-in minimal default scene if classpath resource cannot be read.
+        }
+        return StrictJson.obj()
+                .put("formatVersion", "2")
+                .put("sceneId", "S1")
+                .put("name", "默认场景")
+                .put("autoStart", false)
+                .put("demo", false);
+    }
+
     public synchronized void reloadFromDisk() {
         scenes.clear();
         long max = 0;
+        Path scenesDir = store.scenesDir();
         try {
             Files.createDirectories(scenesDir);
             try (var dirs = Files.list(scenesDir)) {
@@ -102,15 +140,39 @@ public final class SceneService {
                 }
             }
         } catch (IOException e) {
-            throw V2Exception.persistFailed("加载场景目录失败");
+            throw V2Exception.persistFailed("加载场景目录失败: " + scenesDir);
         }
         if (scenes.isEmpty()) {
-            ObjectNode def = createSceneRecord("S1", "默认场景", false, false);
-            scenes.put("S1", def);
+            ObjectNode tpl = loadDefaultSceneTemplate();
+            String defId = tpl.path("sceneId").asText("S1");
+            if (defId.isBlank()) defId = "S1";
+            String defName = tpl.path("name").asText("默认场景");
+            if (defName.isBlank()) defName = "默认场景";
+            boolean autoStart = tpl.path("autoStart").asBoolean(false);
+            boolean demo = tpl.path("demo").asBoolean(false);
+            ObjectNode def = createSceneRecord(defId, defName, autoStart, demo);
+            scenes.put(defId, def);
             persistSceneLocked(def);
-            max = 1;
+            if (!defId.equals(runtime.defaultSceneId())) {
+                runtime.setDefaultSceneId(defId);
+            }
+            if (hasSeedObjects(tpl)) {
+                this.pendingDefaultSceneDoc = tpl.deepCopy();
+            }
+            if (defId.startsWith("S")) {
+                try { max = Math.max(max, Long.parseLong(defId.substring(1))); } catch (NumberFormatException ignored) {}
+            } else {
+                max = Math.max(max, 1);
+            }
         }
         seq.set(Math.max(max, 1));
+    }
+
+    private static boolean hasSeedObjects(ObjectNode doc) {
+        return !doc.path("devices").isEmpty()
+                || !doc.path("peers").isEmpty()
+                || !doc.path("groups").isEmpty()
+                || !doc.path("recipes").isEmpty();
     }
 
     private ObjectNode createSceneRecord(String sceneId, String name, boolean autoStart, boolean demo) {
@@ -189,7 +251,7 @@ public final class SceneService {
                 try { hooks.deleteSceneObjects(id); } catch (RuntimeException ignored) {}
                 synchronized (this) {
                     scenes.remove(id);
-                    try { store.deleteRecursive(scenesDir.resolve(id)); } catch (RuntimeException ignored) {}
+                    try { store.deleteRecursive(store.scenesDir().resolve(id)); } catch (RuntimeException ignored) {}
                 }
                 throw ex;
             }
@@ -390,7 +452,7 @@ public final class SceneService {
             hooks.deleteSceneObjects(sceneId);
             synchronized (this) {
                 scenes.remove(sceneId);
-                store.deleteRecursive(scenesDir.resolve(sceneId));
+                store.deleteRecursive(store.scenesDir().resolve(sceneId));
                 if (sceneId.equals(runtime.defaultSceneId())) {
                     String replacement = scenes.isEmpty() ? "S" + seq.incrementAndGet() : scenes.keySet().iterator().next();
                     if (!scenes.containsKey(replacement)) {
@@ -463,7 +525,7 @@ public final class SceneService {
             hooks.deleteSceneObjects(sceneId);
             synchronized (this) {
                 scenes.remove(sceneId);
-                store.deleteRecursive(scenesDir.resolve(sceneId));
+                store.deleteRecursive(store.scenesDir().resolve(sceneId));
                 runtime.bumpInstanceRevision();
             }
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -524,6 +586,6 @@ public final class SceneService {
 
     private void persistSceneLocked(ObjectNode sc) {
         String id = sc.path("sceneId").asText();
-        store.writeAtomic(scenesDir.resolve(id).resolve("scene.json"), sc);
+        store.writeAtomic(store.scenesDir().resolve(id).resolve("scene.json"), sc);
     }
 }

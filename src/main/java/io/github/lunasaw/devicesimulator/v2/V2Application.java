@@ -88,6 +88,7 @@ public final class V2Application implements AutoCloseable {
     private final V2Router router;
     private final V2HttpHandler httpHandler;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private volatile java.util.function.Consumer<String> nativeFixturePasswordFileListener;
 
     public V2Application(Path stateDir, String runId, String token, String pageToken, boolean web, Properties config) {
         this(stateDir, runId, token, pageToken, web, config,
@@ -137,6 +138,7 @@ public final class V2Application implements AutoCloseable {
         this.cursors = new CursorCodec();
         this.policy = new DeploymentPolicy(safeCfg);
         this.settings = new SettingsService(store, runtime, plans, c -> {});
+        applyInitialScenesDir(this.settings.activeSettings());
         this.files = new StagedFileStore(store, safeClock);
         this.caps = new CapabilityCatalog(catalog);
         this.ids = new IdentityAllocator();
@@ -170,6 +172,10 @@ public final class V2Application implements AutoCloseable {
 
         wireCrossServiceHooks();
         wireAdapterBridges();
+        ObjectNode defaultSeed = scenes.consumePendingDefaultSceneDoc();
+        if (defaultSeed != null) {
+            seedDefaultSceneObjects(defaultSeed);
+        }
         settings.setSettingsValidator(cfg -> {
             List<ObjectNode> issues = new ArrayList<>();
             String ip = cfg.path("network").path("bindIp").asText("").strip();
@@ -181,9 +187,26 @@ public final class V2Application implements AutoCloseable {
                     issues.add(ex.toIssueNode());
                 }
             }
+            Path currentScenesDir = store.scenesDir();
+            Path targetScenesDir = resolveConfiguredScenesDir(cfg);
+            if (!targetScenesDir.equals(currentScenesDir)) {
+                boolean anyRunning = scenes.listScenes(null, "RUNNING", null).size() > 0;
+                if (anyRunning) {
+                    issues.add(io.github.lunasaw.devicesimulator.v2.http.V2Exception.resourceConflict(
+                            "切换场景目录前请先停止运行中的场景", "/config/scenesDir",
+                            StrictJson.obj().put("kind", "SETTINGS").put("id", "instance")).toIssueNode());
+                }
+            }
             return issues;
         });
-        settings.setRuntimeApplier(peers::rebindInheritingPeers);
+        settings.setRuntimeApplier(cfg -> {
+            peers.rebindInheritingPeers(cfg);
+            applyScenesDirChange(cfg);
+            var listener = nativeFixturePasswordFileListener;
+            if (listener != null) {
+                listener.accept(cfg.path("nativeFixturePasswordFile").asText("").strip());
+            }
+        });
 
         this.router = new V2Router(catalog);
         M1Routes.register(router, catalog, runtime, ops, plans, cursors, settings, policy, files, backups, caps);
@@ -676,6 +699,97 @@ public final class V2Application implements AutoCloseable {
         return ch;
     }
 
+    private Path resolveConfiguredScenesDir(ObjectNode cfg) {
+        String raw = cfg == null ? "" : cfg.path("scenesDir").asText("").strip();
+        return raw.isEmpty() ? store.defaultScenesDir().toAbsolutePath().normalize() : V2FileStore.expandPath(raw);
+    }
+
+    private void applyInitialScenesDir(ObjectNode cfg) {
+        String raw = cfg == null ? "" : cfg.path("scenesDir").asText("").strip();
+        if (!raw.isEmpty()) {
+            store.setScenesDir(V2FileStore.expandPath(raw));
+        }
+    }
+
+    private void applyScenesDirChange(ObjectNode cfg) {
+        Path currentDir = store.scenesDir();
+        Path targetDir = resolveConfiguredScenesDir(cfg);
+        if (targetDir.equals(currentDir)) return;
+        if (!SceneService.hasSceneDirs(targetDir) && SceneService.hasSceneDirs(currentDir)) {
+            store.copyDirectoryRecursive(currentDir, targetDir);
+        }
+        store.setScenesDir(targetDir);
+        plans.clearAll();
+        cursors.invalidateAll();
+        scenes.reloadFromDisk();
+        groups.reloadFromDisk();
+        devices.reloadFromDisk();
+        peers.reloadFromDisk();
+        recipes.reloadFromDisk();
+        testCenter.reloadFromDisk();
+        ObjectNode seed = scenes.consumePendingDefaultSceneDoc();
+        if (seed != null) {
+            seedDefaultSceneObjects(seed);
+        }
+        logBuffer.append("INFO", "Scenes directory switched to " + targetDir, null, null, null);
+    }
+
+    private void seedDefaultSceneObjects(ObjectNode doc) {
+        String sceneId = doc.path("sceneId").asText(runtime.defaultSceneId());
+        if (!scenes.exists(sceneId)) return;
+        importSceneDocument(sceneId, doc, "PRESERVE");
+    }
+
+    private void importSceneDocument(String targetSceneId, ObjectNode sceneDocument, String identityMode) {
+        if (sceneDocument == null) return;
+        if (sceneDocument.path("peers").isArray()) {
+            for (var p : sceneDocument.path("peers")) {
+                if (p.isObject()) {
+                    ObjectNode pObj = p.has("config") && p.path("config").isObject()
+                            ? (ObjectNode) p.path("config").deepCopy()
+                            : (ObjectNode) p.deepCopy();
+                    peers.createPeerDirectly(targetSceneId, pObj, false);
+                }
+            }
+        }
+        if (sceneDocument.path("devices").isArray()) {
+            for (var d : sceneDocument.path("devices")) {
+                if (d.isObject()) {
+                    ObjectNode req = d.has("config") && d.path("config").isObject()
+                            ? (ObjectNode) d.path("config").deepCopy()
+                            : (ObjectNode) d.deepCopy();
+                    req.put("startNow", false);
+                    if (!req.has("templateId")) req.put("templateId", "ipc-hd");
+                    ObjectNode explicitId = "PRESERVE".equals(identityMode) && req.has("identity")
+                            ? (ObjectNode) req.path("identity") : null;
+                    if ("PRESERVE".equals(identityMode)) {
+                        devices.createDeviceForPreserveImport(targetSceneId, req, explicitId);
+                    } else {
+                        devices.createDeviceDirectly(targetSceneId, req, null);
+                    }
+                }
+            }
+        }
+        if (sceneDocument.path("recipes").isArray()) {
+            for (var r : sceneDocument.path("recipes")) {
+                if (r.isObject() && r.has("recipe") && r.path("recipe").isObject()) {
+                    String rName = r.path("name").asText("默认配方");
+                    recipes.saveRecipeDirectly(targetSceneId, rName, (ObjectNode) r.path("recipe").deepCopy());
+                }
+            }
+        }
+    }
+
+    public void setNativeFixturePasswordFileListener(java.util.function.Consumer<String> listener) {
+        this.nativeFixturePasswordFileListener = listener;
+        if (listener != null) {
+            listener.accept(settings.activeSettings().path("nativeFixturePasswordFile").asText("").strip());
+        }
+    }
+
+    public SettingsService settings() { return settings; }
+    public V2FileStore store() { return store; }
+
     private void reloadAllAfterRestore() {
         plans.clearAll();
         cursors.invalidateAll();
@@ -693,6 +807,10 @@ public final class V2Application implements AutoCloseable {
         recipes.reloadFromDisk();
         testCenter.reloadFromDisk();
         reports.reloadFromDisk();
+        var listener = nativeFixturePasswordFileListener;
+        if (listener != null) {
+            listener.accept(settings.activeSettings().path("nativeFixturePasswordFile").asText("").strip());
+        }
     }
 
     public OpenApiCatalog catalog() { return catalog; }

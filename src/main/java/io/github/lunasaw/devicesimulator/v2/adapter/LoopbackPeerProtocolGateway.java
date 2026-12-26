@@ -86,7 +86,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 String password = registry.resolveGbPassword(activeConfig.path("credentialRef").asText("gb-local-default"), null);
                 JsonNode net = activeConfig.path("network");
                 String bindIp = net.path("bindIp").asText("").strip();
-                if (bindIp.isBlank()) bindIp = "127.0.0.1";
+                if (bindIp.isBlank()) bindIp = "0.0.0.0";
                 registry.policy().validateBindAddress(bindIp, "/network/bindIp");
                 String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, net);
                 int requestedPort = net.has("sipPort") ? net.path("sipPort").asInt() : 0;
@@ -101,7 +101,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 }
                 JsonNode net = activeConfig.path("network");
                 String bindIp = net.path("bindIp").asText("").strip();
-                if (bindIp.isBlank()) bindIp = "127.0.0.1";
+                if (bindIp.isBlank()) bindIp = "0.0.0.0";
                 registry.policy().validateBindAddress(bindIp, "/network/bindIp");
                 String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, net);
                 LocalGbLowerRuntime lo = new LocalGbLowerRuntime(peerId, lowerId, bindIp, advertisedIp, activeConfig, generation);

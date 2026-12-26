@@ -320,6 +320,8 @@ local_peer = dict(name=NAME, source=enum("LOCAL"), network_=NETWORK, autoStart_=
 external_peer = dict(name=NAME, source=enum("EXTERNAL"), credentialRef_=ID)
 DIRECT_ADDRESS = record("OnvifAddress", ip=IP, port=PORT, scheme=enum("HTTP HTTPS"),
                         path_=string("/onvif/device_service", pattern=r"^/[A-Za-z0-9_./-]+$"))
+GB_ADDRESS = record("GbAddress", ip=IP, port=PORT, transport_=SIP_TRANSPORT)
+PEER_PASSWORD = dict(type="string", maxLength=256, description="直接保存的明文 SIP 认证密码。")
 PEER_CONFIG = model("PeerConfig", choice(
     obj(**local_peer, role=enum("GB_UPPER"), gbId_=GB, version_=VERSION, responsePolicy_=response_policy),
     obj(**local_peer, role=enum("GB_LOWER"), gbId_=GB, version_=VERSION, responsePolicy_=response_policy,
@@ -327,9 +329,11 @@ PEER_CONFIG = model("PeerConfig", choice(
     obj(**local_peer, role=enum("ONVIF_CLIENT"), profiles_=array(PROFILE, uniqueItems=True)),
     obj(**external_peer, role=enum("GB_UPPER GB_LOWER GB_DEVICE"), targetRef=ID, gbId_=GB, version_=VERSION,
         transport_=SIP_TRANSPORT, realm_=REALM),
+    obj(**external_peer, role=enum("GB_UPPER GB_LOWER GB_DEVICE"), address=GB_ADDRESS, gbId=GB, version_=VERSION,
+        realm_=REALM, password_=PEER_PASSWORD),
     obj(**external_peer, role=enum("ONVIF_DEVICE ONVIF_CLIENT"), targetRef=ID, profiles_=array(PROFILE)),
     obj(**external_peer, role=enum("ONVIF_DEVICE"), address=DIRECT_ADDRESS, profiles_=array(PROFILE))),
-    "本地角色可启停。外部只保存连接设置，手工地址和授权引用二选一。地址须匹配部署允许范围。")
+    "本地角色可启停。外部只保存连接设置，手工地址和授权引用二选一。外部国标直连支持任意合法 IPv4（含 0.0.0.0）与明文 password。")
 PEER_STATE = record("PeerState", peerId=ID, sceneId=ID, name=NAME, source=SOURCE, role=ROLE,
                     state=enum("STOPPED STARTING READY STOPPING FAILED EXTERNAL"),
                     associations=array(TARGET), lastResult_=RESULT, lastSeenAt_=UTC, issue_=ISSUE,
@@ -516,7 +520,11 @@ SETTINGS = record("Settings", network=NETWORK, portFirst=PORT, portLast=PORT, gb
                   profiles=array(PROFILE), media=MEDIA, maxDevices=POS, maxSessions=POS,
                   maxConcurrent=POS, reportDays=integer(1, default=30), storageBytes=POS,
                   historySeconds=POS, logLevel=enum("ERROR WARN INFO DEBUG"), logDays=POS,
-                  autoStartSceneIds=array(ID), observationMs=DURATION)
+                  autoStartSceneIds=array(ID), observationMs=DURATION,
+                  scenesDir_=dict(type="string", maxLength=512,
+                                  description="场景存储目录（留空使用默认目录），支持 ~/ 展开与绝对路径。"),
+                  nativeFixturePasswordFile_=dict(type="string", maxLength=512,
+                                                  description="原生 SIP 基准夹具口令文件路径（替代 DS_NATIVE_FIXTURE_PASSWORD_FILE，仅保存路径不含口令），支持 ~/ 展开与绝对路径。"))
 record("SettingsState", active=SETTINGS, saved=SETTINGS, **REVISION)
 record("Runtime", runId=ID, sampleAt=UTC, resources=RESOURCES, checks=array(RESULT),
        services=array(obj(name=NAME, state=SERVICE, owner=TARGET, issue_=ISSUE)))

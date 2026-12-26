@@ -236,7 +236,7 @@ public final class GroupService {
     }
 
     private Path groupsFile(String sceneId) {
-        return store.resolve("scenes", sceneId, "groups.json");
+        return store.resolveScene(sceneId, "groups.json");
     }
 
     private void persistSceneGroupsLocked(String sceneId) {

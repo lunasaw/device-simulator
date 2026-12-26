@@ -165,6 +165,19 @@ public final class DeploymentPolicy {
 
     private static final String IPV4_REGEX = "^((25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$";
 
+    public void validateGbAddress(String ip, int port, String transport) {
+        if (ip == null || !ip.matches(IPV4_REGEX)) {
+            throw V2Exception.invalidInput("国标地址必须为合法 IPv4: " + ip, "/address/ip");
+        }
+        if (port < 1 || port > 65535) {
+            throw V2Exception.invalidInput("国标端口超出范围: " + port, "/address/port");
+        }
+        if (transport != null && !transport.isBlank()
+                && !"UDP".equals(transport) && !"TCP".equals(transport)) {
+            throw V2Exception.invalidInput("国标传输协议必须为 UDP 或 TCP: " + transport, "/address/transport");
+        }
+    }
+
     public void validateOnvifAddress(String host, int port, String scheme, String path) {
         if (host == null || !host.matches(IPV4_REGEX)) {
             throw V2Exception.invalidInput("ONVIF 地址必须为合法 IPv4", "/address/host");

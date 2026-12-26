@@ -1,0 +1,10 @@
+<settings>
+  <offline>true</offline>
+  <mirrors>
+    <mirror>
+      <id>central-direct-98c55166e0603ef6a71b8173dda7810dbd009613</id>
+      <mirrorOf>*</mirrorOf>
+      <url>http://127.0.0.1:0/offline</url>
+    </mirror>
+  </mirrors>
+</settings>

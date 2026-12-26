@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.node.*;
 import io.github.lunasaw.devicesimulator.gb.GbBinding;
 import io.github.lunasaw.devicesimulator.gb.GbBindings;
 import io.github.lunasaw.devicesimulator.media.DeviceMedia;
-import io.github.lunasaw.devicesimulator.onvif.OnvifBinding;
 
 import java.io.*;
 import java.nio.channels.*;
@@ -69,10 +68,7 @@ final class Devices implements AutoCloseable {
                     for(String k:List.of("additionalTargets","commandPort","profile","mediaHost","mediaMinPort","mediaMaxPort","zone"))
                         if(props.containsKey(prefix+k)) t.put(k,props.getProperty(prefix+k));
                 } else {
-                    OnvifBinding.validate(props,alias);
-                    t.put("bind",props.getProperty(prefix+"bind","127.0.0.1"))
-                     .put("httpPort",props.getProperty(prefix+"httpPort","0"))
-                     .put("channel",props.getProperty(prefix+"channel"));
+                    throw new Problem(400, "legacy ONVIF removed; use v2");
                 }
                 t.put("authenticated",props.containsKey(prefix+"passwordFile") || props.containsKey(prefix+"managedFile"));
             }
@@ -207,19 +203,7 @@ final class Devices implements AutoCloseable {
                     }
                 }
                 else {
-                    OnvifBinding.validate(props,alias);
-                    String channel=props.getProperty("onvif."+alias+".channel");
-                    require(channel==null?ids.size()==1:ids.contains(channel),"ONVIF channel");
-                    require(string(d,"model").length()<=80,"model");
-                    if(!Boolean.parseBoolean(props.getProperty("onvif."+alias+".extended"))
-                            && !props.containsKey("onvif."+alias+".main")) {
-                        JsonNode selected=channel==null?channels.get(0):find(channels,"channelId",channel);
-                        for(String role:List.of("main","sub")) {
-                            String ref=id(selected,role);
-                            allowed(!ref.equals("hevc") && !"h265".equalsIgnoreCase(props.getProperty("source."+ref+".codec")),
-                                    "Media1 requires H.264");
-                        }
-                    }
+                    throw new Problem(400, "legacy ONVIF removed; use v2");
                 }
             }
         });

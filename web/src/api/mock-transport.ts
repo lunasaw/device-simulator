@@ -538,6 +538,8 @@ export function createOfflineMockTransport(): OfflineMockController {
       logDays: 7,
       autoStartSceneIds: [] as string[],
       observationMs: 3000,
+      scenesDir: '',
+      nativeFixturePasswordFile: '',
     };
     settings = {
       revision: 1,

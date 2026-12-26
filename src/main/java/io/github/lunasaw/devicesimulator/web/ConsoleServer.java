@@ -40,7 +40,7 @@ public final class ConsoleServer implements AutoCloseable {
         coordinator = c; nativeRuns=n;
         v2Handler=v2;
         pageToken=v2==null || v2PageToken==null ? "" : v2PageToken;
-        server=HttpServer.create(new InetSocketAddress("1".equals(System.getenv("DS_CONTAINER_HTTP"))?"0.0.0.0":"127.0.0.1",port),32);
+        server=HttpServer.create(new InetSocketAddress("0".equals(System.getenv("DS_CONTAINER_HTTP"))?"127.0.0.1":"0.0.0.0",port),32);
         server.createContext("/",this::exchange);
         server.setExecutor(workers);
         String bundle=System.getenv("DEVICE_SIMULATOR_SIP_CONFIG_FILE");

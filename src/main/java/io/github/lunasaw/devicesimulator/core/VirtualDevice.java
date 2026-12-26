@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import io.github.lunasaw.devicesimulator.gb.GbBindings;
 import io.github.lunasaw.devicesimulator.media.DeviceMedia;
-import io.github.lunasaw.devicesimulator.onvif.OnvifBinding;
 
 import java.time.Instant;
 import java.util.*;
@@ -18,7 +17,7 @@ final class VirtualDevice {
             return new DeviceMedia(path,config,channels);
         }
         Binding onvif(DevicePort port,Properties config,String target) {
-            return new OnvifBinding(port,config,target);
+            throw new Problem(409, "legacy ONVIF removed; use v2");
         }
         Binding gb(DevicePort port,Properties config,String target) {
             return GbBindings.open(port,config,target);
@@ -299,7 +298,7 @@ final class VirtualDevice {
             }
         } catch(RuntimeException e) {
             stop(false);
-            synchronized(this) { error=e instanceof OnvifBinding.StartupFailure ? e.getMessage() : phase+" startup failed"; throw new Problem(409,error); }
+            synchronized(this) { error=phase+" startup failed"; throw new Problem(409,error); }
         }
     }
     private void cancelFaults() {

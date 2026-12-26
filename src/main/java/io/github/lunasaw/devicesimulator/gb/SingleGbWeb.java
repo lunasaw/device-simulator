@@ -26,7 +26,7 @@ public final class SingleGbWeb implements AutoCloseable {
     private volatile boolean closing;
 
     SingleGbWeb(SingleGbSession session,int port,Clock stationClock) throws IOException {
-        this(session,stationClock,HttpServer.create(new InetSocketAddress("127.0.0.1",port),8),false,null);
+        this(session,stationClock,HttpServer.create(new InetSocketAddress("0.0.0.0",port),8),false,null);
     }
 
     public static SingleGbWeb mount(HttpServer server,String configPath) throws IOException {

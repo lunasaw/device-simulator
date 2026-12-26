@@ -364,8 +364,8 @@ final class LoopbackSipSupport {
         private volatile boolean closed;
 
         RtspClientHandle(URI uri, boolean udp, int connectTimeoutMs) throws IOException {
-            if (!"rtsp".equalsIgnoreCase(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost())) {
-                throw new IOException("RTSP loopback client restricted to 127.0.0.1");
+            if (!"rtsp".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getHost().isBlank() || uri.getPort() <= 0) {
+                throw new IOException("Invalid RTSP URI: " + uri);
             }
             this.uri = uri;
             this.udp = udp;
@@ -384,7 +384,7 @@ final class LoopbackSipSupport {
             }
             URI track = URI.create(uri.toASCIIString().replaceFirst("/$", "") + "/trackID=0");
             if (udp) {
-                this.udpRx = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
+                this.udpRx = new DatagramSocket(new InetSocketAddress(socket.getLocalAddress(), 0));
                 int p = this.udpRx.getLocalPort();
                 request("SETUP", track, "Transport: RTP/AVP/UDP;unicast;client_port=" + p + "-" + (p + 1) + "\r\n");
             } else {

@@ -40,7 +40,7 @@ public final class ControlServer implements AutoCloseable {
         this.pageToken=pageToken == null ? UUID.randomUUID().toString() : pageToken;
         this.web=web;
         this.v2Handler=v2Handler;
-        http=HttpServer.create(new InetSocketAddress("127.0.0.1",port),32);
+        http=HttpServer.create(new InetSocketAddress("0.0.0.0",port),32);
         http.setExecutor(handlers);
         http.createContext("/",this::handle);
         http.start();

@@ -355,4 +355,29 @@ describe('System settings & backup contract (DS2 2.0.0-rc.3)', () => {
     expect(document.body.querySelector('.ant-modal-wrap')?.textContent).toContain('v3');
     wrapper.unmount();
   });
+
+  it('round-trips scenesDir and nativeFixturePasswordFile in SettingsForm and SettingsView', async () => {
+    recordingMock();
+    const instanceStore = useInstanceStore();
+    instanceStore.entryMode = 'v2';
+    const wrapper = mount(SettingsView, { global: { plugins: [Antd] }, attachTo: document.body });
+    await flushPromises();
+
+    const scenesInput = wrapper.find('[data-testid="settings-scenes-dir"]');
+    const pwdInput = wrapper.find('[data-testid="settings-fixture-password-file"]');
+    expect(scenesInput.exists()).toBe(true);
+    expect(pwdInput.exists()).toBe(true);
+
+    await scenesInput.setValue('~/tmp/device-simulator/scenes');
+    await pwdInput.setValue('~/tmp/device-simulator/fixture.pass');
+    await wrapper.find('[data-testid="settings-save-btn"]').trigger('click');
+    await flushPromises();
+    await new Promise((r) => setTimeout(r, 150));
+    await flushPromises();
+
+    const updated = await ds2Client.invoke<DS2SettingsState>('settings');
+    expect((updated.saved as any).scenesDir).toBe('~/tmp/device-simulator/scenes');
+    expect((updated.saved as any).nativeFixturePasswordFile).toBe('~/tmp/device-simulator/fixture.pass');
+    wrapper.unmount();
+  });
 });

@@ -45017,6 +45017,34 @@
           "scheme"
         ]
       },
+      "DS2GbAddress": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ip": {
+            "type": "string",
+            "minLength": 1,
+            "format": "ipv4",
+            "example": "127.0.0.1"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "UDP",
+              "TCP"
+            ]
+          }
+        },
+        "required": [
+          "ip",
+          "port"
+        ]
+      },
       "DS2PeerConfig": {
         "oneOf": [
           {
@@ -45356,6 +45384,76 @@
               "role": {
                 "type": "string",
                 "enum": [
+                  "GB_UPPER",
+                  "GB_LOWER",
+                  "GB_DEVICE"
+                ]
+              },
+              "address": {
+                "$ref": "#/components/schemas/DS2GbAddress"
+              },
+              "gbId": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[0-9]{20}$",
+                "example": "34020000001320000007"
+              },
+              "version": {
+                "type": "string",
+                "enum": [
+                  "2011",
+                  "2016",
+                  "2022"
+                ]
+              },
+              "realm": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": ".*\\S.*",
+                "example": "3402000000"
+              },
+              "password": {
+                "type": "string",
+                "maxLength": 256,
+                "description": "直接保存的明文 SIP 认证密码。"
+              }
+            },
+            "required": [
+              "name",
+              "source",
+              "role",
+              "address",
+              "gbId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": ".*\\S.*",
+                "example": "南门球机"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "EXTERNAL"
+                ]
+              },
+              "credentialRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                "example": "D7"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
                   "ONVIF_DEVICE",
                   "ONVIF_CLIENT"
                 ]
@@ -45443,7 +45541,7 @@
             ]
           }
         ],
-        "description": "本地角色可启停。外部只保存连接设置，手工地址和授权引用二选一。地址须匹配部署允许范围。"
+        "description": "本地角色可启停。外部只保存连接设置，手工地址和授权引用二选一。外部国标直连支持任意合法 IPv4（含 0.0.0.0）与明文 password。"
       },
       "DS2PeerState": {
         "type": "object",
@@ -49902,6 +50000,16 @@
             "minimum": 1,
             "description": "毫秒，按单调时钟计时",
             "maximum": 3600000
+          },
+          "scenesDir": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "场景存储目录（留空使用默认目录），支持 ~/ 展开与绝对路径。"
+          },
+          "nativeFixturePasswordFile": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "原生 SIP 基准夹具口令文件路径（替代 DS_NATIVE_FIXTURE_PASSWORD_FILE，仅保存路径不含口令），支持 ~/ 展开与绝对路径。"
           }
         },
         "required": [

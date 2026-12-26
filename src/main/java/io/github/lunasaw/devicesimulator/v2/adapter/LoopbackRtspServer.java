@@ -54,7 +54,7 @@ public final class LoopbackRtspServer implements AutoCloseable {
 
     public LoopbackRtspServer(LoopbackProtocolRegistry registry) throws IOException {
         this.registry = registry;
-        this.listener = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+        this.listener = new ServerSocket(0, 16, InetAddress.getByName("0.0.0.0"));
         registry.onSocketOpened();
         this.baseUrl = "rtsp://127.0.0.1:" + listener.getLocalPort();
         this.scheduler = new ScheduledThreadPoolExecutor(2, r -> {
@@ -71,9 +71,14 @@ public final class LoopbackRtspServer implements AutoCloseable {
     public int port() { return listener.getLocalPort(); }
 
     public URI publish(String deviceId, String channelId, String role) {
+        return publish(deviceId, channelId, role, "127.0.0.1");
+    }
+
+    public URI publish(String deviceId, String channelId, String role, String host) {
+        String effectiveHost = (host == null || host.isBlank() || "0.0.0.0".equals(host)) ? "127.0.0.1" : host.strip();
         String path = "/" + deviceId + "/" + channelId + "/" + role;
         routes.put(path, new Route(deviceId, channelId, role));
-        return URI.create(baseUrl + path);
+        return URI.create("rtsp://" + effectiveHost + ":" + listener.getLocalPort() + path);
     }
 
     public void unpublishDevice(String deviceId) {
@@ -182,6 +187,16 @@ public final class LoopbackRtspServer implements AutoCloseable {
             }
         }
 
+        private String localSessionHost() {
+            InetAddress local = socket.getLocalAddress();
+            if (local == null || local.isAnyLocalAddress()) return "127.0.0.1";
+            return local.getHostAddress();
+        }
+
+        private String localSessionBaseUrl() {
+            return "rtsp://" + localSessionHost() + ":" + listener.getLocalPort();
+        }
+
         private boolean dispatch(String method, String target, int cseq, Map<String, String> headers) throws IOException {
             if ("OPTIONS".equals(method)) {
                 sendResponse(200, cseq, "Public: OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, GET_PARAMETER, TEARDOWN\r\n", "");
@@ -197,19 +212,20 @@ public final class LoopbackRtspServer implements AutoCloseable {
                 case "DESCRIBE" -> {
                     this.route = matched;
                     this.routePath = path;
+                    String host = localSessionHost();
                     String sdp = "v=0\r\n"
-                            + "o=- 1 1 IN IP4 127.0.0.1\r\n"
+                            + "o=- 1 1 IN IP4 " + host + "\r\n"
                             + "s=DeviceSimulator-V2\r\n"
                             + "t=0 0\r\n"
                             + "a=control:*\r\n"
                             + "m=video 0 RTP/AVP " + SyntheticMediaCodec.H264_PAYLOAD_TYPE + "\r\n"
-                            + "c=IN IP4 127.0.0.1\r\n"
+                            + "c=IN IP4 " + host + "\r\n"
                             + "a=rtpmap:" + SyntheticMediaCodec.H264_PAYLOAD_TYPE + " H264/90000\r\n"
                             + "a=fmtp:" + SyntheticMediaCodec.H264_PAYLOAD_TYPE + " packetization-mode=1\r\n"
                             + "a=control:trackID=0\r\n"
                             + "a=sendonly\r\n";
                     sendResponse(200, cseq,
-                            "Content-Type: application/sdp\r\nContent-Base: " + baseUrl + path + "/\r\n", sdp);
+                            "Content-Type: application/sdp\r\nContent-Base: " + localSessionBaseUrl() + path + "/\r\n", sdp);
                     return true;
                 }
                 case "SETUP" -> {
@@ -225,9 +241,9 @@ public final class LoopbackRtspServer implements AutoCloseable {
                         return true;
                     } else if (udpM.matches()) {
                         int clientPort = Integer.parseInt(udpM.group(1));
-                        this.udpSocket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
+                        this.udpSocket = new DatagramSocket(new InetSocketAddress(socket.getLocalAddress(), 0));
                         registry.onSocketOpened();
-                        this.udpSocket.connect(new InetSocketAddress("127.0.0.1", clientPort));
+                        this.udpSocket.connect(new InetSocketAddress(socket.getInetAddress(), clientPort));
                         int sp = this.udpSocket.getLocalPort();
                         sendResponse(200, cseq,
                                 "Transport: " + transport + ";server_port=" + sp + "-" + (sp + 1)
@@ -246,7 +262,7 @@ public final class LoopbackRtspServer implements AutoCloseable {
                     String rangeEcho = headers.containsKey("range") ? "Range: " + headers.get("range") + "\r\n" : "";
                     sendResponse(200, cseq,
                             "Session: " + sessionToken + "\r\n" + rangeEcho
-                                    + "RTP-Info: url=" + baseUrl + routePath
+                                    + "RTP-Info: url=" + localSessionBaseUrl() + routePath
                                     + "/trackID=0;seq=" + rtpSeq.get() + ";rtptime=0\r\n", "");
                     startSending();
                     return true;

@@ -50,6 +50,8 @@ const form = reactive<SettingsForm>({
   reportDays: 0,
   logLevel: '',
   logDays: 0,
+  scenesDir: '',
+  nativeFixturePasswordFile: '',
 });
 const formLoaded = ref(false);
 
@@ -381,6 +383,28 @@ async function executePlan() {
             </a-form-item>
             <a-form-item label="日志留存天数">
               <a-input-number v-model:value="form.logDays" data-testid="settings-log-days" :min="1" class="w-full" />
+            </a-form-item>
+            <a-form-item label="场景存储目录（scenesDir）" class="sm:col-span-2">
+              <a-input
+                v-model:value="form.scenesDir"
+                data-testid="settings-scenes-dir"
+                class="ds-mono"
+                placeholder="例如 ~/tmp/device-simulator/scenes（留空使用默认目录）"
+              />
+              <div class="ds-caption mt-1">
+                默认场景已随应用打包在 src/main/resources/v2/default-scene.json 中；切换目录前请先停止运行中的场景，目标目录为空时会自动迁入现有场景。支持 ~/ 展开与绝对路径。
+              </div>
+            </a-form-item>
+            <a-form-item label="原生压测口令文件路径（nativeFixturePasswordFile）" class="sm:col-span-2">
+              <a-input
+                v-model:value="form.nativeFixturePasswordFile"
+                data-testid="settings-fixture-password-file"
+                class="ds-mono"
+                placeholder="例如 ~/tmp/device-simulator/fixture.pass（替代 DS_NATIVE_FIXTURE_PASSWORD_FILE）"
+              />
+              <div class="ds-caption mt-1">
+                仅保存本地口令文件路径，不保存明文口令。留空时回退至启动环境变量 DS_NATIVE_FIXTURE_PASSWORD_FILE。支持 ~/ 展开与绝对路径。
+              </div>
             </a-form-item>
           </div>
 

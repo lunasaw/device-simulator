@@ -26,7 +26,9 @@ final class NativeRuns implements AutoCloseable {
     private static final java.util.Set<String> REPORT_CSV=java.util.Set.of("heartbeat-rounds.csv","server-proc.csv",
         "server-jvm.csv","native-registry.csv","pointplay.csv","authenticated-lifecycle.csv","client-recovery.csv");
     private final Path root, fence;
-    private final Config config;
+    private final Config baseConfig;
+    private final Path envToken;
+    private volatile Config config;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private boolean closed;
     private String state = "IDLE", profile = "", runId = "", message = "", signal = "UNVERIFIED",
@@ -122,20 +124,38 @@ final class NativeRuns implements AutoCloseable {
 
     record Config(Path runner,Path jdk,String sdk,Path token,boolean releaseOnly) {
         static Config fromEnvironment(Map<String,String> env) {
+            Config base=fromEnvironmentBase(env, true);
+            return base==null || base.token()==null ? null : base;
+        }
+        static Config fromEnvironmentAllowingDeferredToken(Map<String,String> env) {
+            return fromEnvironmentBase(env, false);
+        }
+        private static Config fromEnvironmentBase(Map<String,String> env, boolean requireToken) {
             // Linux is the measured platform. DS_NATIVE_ALLOW_NON_LINUX=1 opts in to local debugging runs elsewhere
             // (e.g. macOS); their resource samples come from ps/lsof and are not comparable with Linux /proc reports.
             boolean linux=System.getProperty("os.name").equals("Linux");
             if (!"1".equals(env.get("DS_NATIVE_ENABLED")) || (!linux && !"1".equals(env.get("DS_NATIVE_ALLOW_NON_LINUX")))) return null;
             try {
-                Path runner=Path.of(env.get("DS_NATIVE_RUNNER")),jdk=Path.of(env.get("DS_NATIVE_JAVA_HOME")),
-                    token=Path.of(env.get("DS_NATIVE_FIXTURE_PASSWORD_FILE"));
+                Path runner=Path.of(env.get("DS_NATIVE_RUNNER")),jdk=Path.of(env.get("DS_NATIVE_JAVA_HOME"));
                 String sdk=env.get("DS_NATIVE_SDK_CLASSPATH");
-                if (!runner.isAbsolute() || !jdk.isAbsolute() || !token.isAbsolute() || !Files.isRegularFile(runner)
+                if (!runner.isAbsolute() || !jdk.isAbsolute() || !Files.isRegularFile(runner)
                      || !runner.getFileName().toString().equals("run-native-tcp.sh")
                      || !Files.isRegularFile(runner.resolveSibling("report.py"))
-                     || !Files.isExecutable(jdk.resolve("bin/java")) || !Files.isRegularFile(token)
+                     || !Files.isExecutable(jdk.resolve("bin/java"))
                      || sdk==null || sdk.isBlank()) return null;
-                return new Config(runner.toRealPath(),jdk.toRealPath(),sdk,token.toRealPath(),
+                Path realToken=null;
+                String tokenRaw=env.get("DS_NATIVE_FIXTURE_PASSWORD_FILE");
+                if (tokenRaw!=null && !tokenRaw.isBlank()) {
+                    Path candidate=Path.of(tokenRaw);
+                    if (candidate.isAbsolute() && Files.isRegularFile(candidate)) {
+                        realToken=candidate.toRealPath();
+                    } else if (requireToken) {
+                        return null;
+                    }
+                } else if (requireToken) {
+                    return null;
+                }
+                return new Config(runner.toRealPath(),jdk.toRealPath(),sdk,realToken,
                     "1".equals(env.get("DS_NATIVE_RELEASE_ONLY")));
             } catch (IOException | RuntimeException invalid) { return null; }
         }
@@ -144,8 +164,30 @@ final class NativeRuns implements AutoCloseable {
     NativeRuns(Path root,Path fence,Config config) {
         this.root=root.toAbsolutePath().normalize();
         this.fence=fence.toAbsolutePath().normalize();
-        this.config=config;
+        this.baseConfig=config;
+        this.envToken=config==null ? null : config.token();
+        this.config=(config!=null && config.token()!=null) ? config : null;
         if (Files.exists(fence)) { state="UNKNOWN"; message="PERSISTED_RUN_RECONCILIATION_REQUIRED"; }
+    }
+
+    /** Updates the native fixture password file path from system settings (empty falls back to env). */
+    void updateFixturePasswordFile(String rawPath) {
+        if (baseConfig==null) return;
+        Path resolved=null;
+        if (rawPath!=null && !rawPath.isBlank()) {
+            try {
+                Path expanded=io.github.lunasaw.devicesimulator.v2.store.V2FileStore.expandPath(rawPath);
+                if (Files.isRegularFile(expanded)) {
+                    resolved=expanded.toRealPath();
+                }
+            } catch (IOException | RuntimeException invalid) {
+                resolved=null;
+            }
+        } else if (envToken!=null && Files.isRegularFile(envToken)) {
+            resolved=envToken;
+        }
+        this.config=resolved==null ? null
+            : new Config(baseConfig.runner(),baseConfig.jdk(),baseConfig.sdk(),resolved,baseConfig.releaseOnly());
     }
 
     synchronized Status snapshot() {
@@ -204,7 +246,8 @@ final class NativeRuns implements AutoCloseable {
         state="INITIALIZING";
         message="";
         byte[] password=task.password==null?null:task.password.clone();
-        worker.execute(() -> run(newJob,requested,password));
+        Config activeConfig=this.config;
+        worker.execute(() -> run(activeConfig,newJob,requested,password));
         return true;
     }
 
@@ -247,7 +290,7 @@ final class NativeRuns implements AutoCloseable {
         return report==null || !REPORT_CSV.contains(name) ? null : bounded(report.resolveSibling(name),12_000_000);
     }
 
-    private void run(Path work,Profile selected,byte[] password) {
+    private void run(Config activeConfig,Path work,Profile selected,byte[] password) {
         int total=selected.totalRounds();
         boolean verifiedClean=false;
         String outcome="UNKNOWN", msg="NATIVE_TEARDOWN_UNVERIFIED";
@@ -256,15 +299,15 @@ final class NativeRuns implements AutoCloseable {
         try {
             String mode=selected.id().substring(4);
             if ("10k".equals(mode)) mode="acceptance";
-            var cmd=new ProcessBuilder("/bin/bash",config.runner.toString(),mode);
+            var cmd=new ProcessBuilder("/bin/bash",activeConfig.runner.toString(),mode);
             var env=cmd.environment();
             env.keySet().removeIf(k -> k.startsWith("SIP_") || k.startsWith("LOCAL_SIP_")
                 || k.startsWith("STOCK_SIP_") || k.startsWith("POINTPLAY_")
                 || k.equals("BASH_ENV") || k.equals("ENV") || k.equals("PYTHONPATH") || k.equals("PYTHONHOME")
                 || k.equals("JAVA_TOOL_OPTIONS") || k.equals("_JAVA_OPTIONS") || k.equals("JDK_JAVA_OPTIONS"));
-            env.put("JAVA_HOME",config.jdk.toString());
-            env.put("SIP_SDK_CLASSPATH",config.sdk);
-            if(password==null) env.put("SIP_FIXTURE_PASSWORD_FILE",config.token.toString());
+            env.put("JAVA_HOME",activeConfig.jdk.toString());
+            env.put("SIP_SDK_CLASSPATH",activeConfig.sdk);
+            if(password==null) env.put("SIP_FIXTURE_PASSWORD_FILE",activeConfig.token.toString());
             else env.put("SIP_CONSOLE_PASSWORD_STDIN","1");
             env.put("SIP_EVIDENCE_ROOT",work.toString());
             env.put("SIP_RUN_POINTER",work.resolve("evidence.pointer").toString());
@@ -302,7 +345,7 @@ final class NativeRuns implements AutoCloseable {
                 outcome="FAILED"; msg="SIGNAL_VERIFIED_REPORT_UNAVAILABLE";
                 endingSignal=endingPlay="PASS";
                 Path out=work.resolve("report");
-                var create=new ProcessBuilder("/usr/bin/python3","-I",config.runner.resolveSibling("report.py").toString(),
+                var create=new ProcessBuilder("/usr/bin/python3","-I",activeConfig.runner.resolveSibling("report.py").toString(),
                     "--run",evidence.toString(),"--output",out.toString(),"--label",profile);
                 if (total==120) create.command().add("--acceptance");
                 create.redirectErrorStream(true).redirectOutput(work.resolve("report.log").toFile());

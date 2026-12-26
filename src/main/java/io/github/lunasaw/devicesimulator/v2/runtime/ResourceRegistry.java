@@ -43,7 +43,7 @@ public final class ResourceRegistry {
 
     public synchronized int reserve(String ip, Integer requestedPort, String transport, String purpose,
                                     boolean shared, String listenerId, ObjectNode owner) {
-        String bindIp = (ip == null || ip.isBlank()) ? "127.0.0.1" : ip;
+        String bindIp = (ip == null || ip.isBlank()) ? "0.0.0.0" : ip;
         String ownerId = owner.path("id").asText();
         int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport);
 
@@ -95,7 +95,7 @@ public final class ResourceRegistry {
 
     public synchronized Optional<ObjectNode> findConflict(String ip, int port, String transport,
                                                           boolean shared, String listenerId, String ignoreOwnerId) {
-        Entry e = entries.get(new Key(ip == null ? "127.0.0.1" : ip, port, transport));
+        Entry e = entries.get(new Key(ip == null ? "0.0.0.0" : ip, port, transport));
         if (e == null) return Optional.empty();
         if (e.owners.size() == 1 && e.owners.containsKey(ignoreOwnerId)) return Optional.empty();
         if (shared && e.shared && Objects.equals(e.listenerId, listenerId)) return Optional.empty();

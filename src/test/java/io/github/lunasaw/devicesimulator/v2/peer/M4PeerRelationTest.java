@@ -103,6 +103,46 @@ class M4PeerRelationTest {
             for (ObjectNode r : rels) {
                 assertThat(validator.validate(catalog.schema("DS2Relation"), r)).isEmpty();
             }
+
+            // 6. Direct GB external peers (GB_UPPER / GB_LOWER / GB_DEVICE) without targetRef, including 0.0.0.0 and plaintext password
+            for (String[] spec : new String[][]{
+                    {"GB_UPPER", "0.0.0.0", "5060"},
+                    {"GB_LOWER", "203.0.113.10", "5061"},
+                    {"GB_DEVICE", "192.168.1.50", "5062"}
+            }) {
+                String role = spec[0];
+                ObjectNode directCfg = StrictJson.obj()
+                        .put("name", "直连-" + role)
+                        .put("source", "EXTERNAL")
+                        .put("role", role)
+                        .put("gbId", "34020000002000000001")
+                        .put("realm", "3402000000")
+                        .put("version", "2022")
+                        .put("password", "test-raw-value");
+                directCfg.set("address", StrictJson.obj()
+                        .put("ip", spec[1])
+                        .put("port", Integer.parseInt(spec[2]))
+                        .put("transport", "UDP"));
+                ObjectNode op = ops.awaitTerminal(peers.createPeer(ops, "req-dir-" + role, "fp-dir-" + role, "S1", directCfg)
+                        .path("operationId").asText(), 3000);
+                assertThat(op.path("state").asText()).isEqualTo("SUCCEEDED");
+                ObjectNode savedPeer = peers.getPeer("S1", op.path("peerId").asText());
+                assertThat(validator.validate(catalog.schema("DS2Peer"), savedPeer)).isEmpty();
+                assertThat(savedPeer.path("saved").path("address").path("ip").asText()).isEqualTo(spec[1]);
+                assertThat(savedPeer.path("saved").path("password").asText()).isEqualTo("test-raw-value");
+                assertThat(savedPeer.path("saved").has("targetRef")).isFalse();
+            }
+
+            // Invalid IPv4 still rejected
+            ObjectNode badDirect = StrictJson.obj()
+                    .put("name", "非法地址")
+                    .put("source", "EXTERNAL")
+                    .put("role", "GB_UPPER")
+                    .put("gbId", "34020000002000000001");
+            badDirect.set("address", StrictJson.obj().put("ip", "999.0.0.1").put("port", 5060));
+            assertThatThrownBy(() -> peers.createPeer(ops, "req-dir-bad", "fp-dir-bad", "S1", badDirect))
+                    .isInstanceOf(V2Exception.class)
+                    .extracting("httpStatus").isEqualTo(400);
         }
     }
 }

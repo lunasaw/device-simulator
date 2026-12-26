@@ -157,7 +157,7 @@ public final class DeviceService {
         List<DeviceRecord> loaded = new ArrayList<>();
         for (ObjectNode sc : scenes.listScenes(null, null, null)) {
             String sid = sc.path("sceneId").asText();
-            Path devDir = store.resolve("scenes", sid, "devices");
+            Path devDir = store.resolveScene(sid, "devices");
             Map<String, DeviceRecord> map = new LinkedHashMap<>();
             if (Files.isDirectory(devDir)) {
                 try (var files = Files.list(devDir)) {
@@ -1651,7 +1651,7 @@ public final class DeviceService {
         ids.releaseOwner(deviceId);
         ports.releaseOwner(deviceId);
         groups.removeDeviceFromAllGroups(sceneId, deviceId);
-        store.deleteIfExists(store.resolve("scenes", sceneId, "devices", deviceId + ".json"));
+        store.deleteIfExists(store.resolveScene(sceneId, "devices", deviceId + ".json"));
         runtime.bumpInstanceRevision();
     }
 
@@ -1685,7 +1685,7 @@ public final class DeviceService {
             String mode = net.path("mode").asText("SHARED_IP");
             boolean shared = "SHARED_LISTENER".equals(mode);
             String listenerId = shared ? net.path("listenerId").asText() : null;
-            String bindIp = net.path("bindIp").asText("127.0.0.1");
+            String bindIp = net.path("bindIp").asText("0.0.0.0");
 
             if (containsText(rec.active.path("protocols"), "GB28181")) {
                 Integer sipPort = net.has("sipPort") ? net.path("sipPort").asInt() : null;
@@ -2132,7 +2132,7 @@ public final class DeviceService {
     }
 
     private Path deviceFile(String sceneId, String deviceId) {
-        return store.resolve("scenes", sceneId, "devices", deviceId + ".json");
+        return store.resolveScene(sceneId, "devices", deviceId + ".json");
     }
 
     void persistDeviceLocked(DeviceRecord rec) {

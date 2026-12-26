@@ -37,10 +37,17 @@ const creating = ref(false);
 const createForm = reactive({
   name: '',
   source: 'LOCAL' as 'LOCAL' | 'EXTERNAL',
-  role: 'GB_UPPER' as 'GB_UPPER' | 'GB_LOWER' | 'ONVIF_CLIENT',
+  role: 'GB_UPPER' as 'GB_UPPER' | 'GB_LOWER' | 'GB_DEVICE' | 'ONVIF_CLIENT',
   targetRef: '',
   credentialRef: '',
   port: 15061 as number | null,
+  gbId: '',
+  ip: '',
+  remotePort: 5060 as number | null,
+  transport: 'UDP' as 'UDP' | 'TCP',
+  realm: '',
+  version: '2022' as '' | '2011' | '2016' | '2022',
+  password: '',
 });
 
 // Relation Graph zoom & pan (read-only view transform; dragging never mutates connections - AC-37)
@@ -94,6 +101,17 @@ function peerTagColor(p: DS2Peer): string {
 function peerSipId(p: DS2Peer): string {
   const saved = (p.saved || {}) as Loose;
   return str(saved.gbId) || str(saved.sipId);
+}
+
+function peerExternalAddressText(p: DS2Peer): string {
+  if (peerSourceOf(p) !== 'EXTERNAL') return '';
+  const saved = (p.saved || {}) as Loose;
+  const addr = (saved.address || {}) as Loose;
+  const ip = str(addr.ip);
+  const port = addr.port;
+  if (!ip || port === undefined || port === null || port === '') return '';
+  const transport = str(addr.transport);
+  return `${ip}:${String(port)}${transport ? ` (${transport})` : ''}`;
 }
 
 function peerBoundPortEntry(p: DS2Peer): Loose | undefined {
@@ -224,6 +242,29 @@ function buildCreatePeerBody(name: string): Record<string, unknown> | null {
       }
       body.network = { mode: 'SHARED_IP', sipPort: port };
     }
+  } else if (createForm.role === 'GB_UPPER' || createForm.role === 'GB_LOWER' || createForm.role === 'GB_DEVICE') {
+    const gbId = createForm.gbId.trim();
+    if (!/^[0-9]{20}$/.test(gbId)) {
+      message.warning('请输入 20 位数字国标编码（gbId）');
+      return null;
+    }
+    const ip = createForm.ip.trim();
+    const ipv4 = /^((25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$/;
+    if (!ipv4.test(ip)) {
+      message.warning('请输入合法 IPv4 地址（支持 0.0.0.0）');
+      return null;
+    }
+    const port = Number(createForm.remotePort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      message.warning('对端 SIP 端口必须为 1–65535 的整数');
+      return null;
+    }
+    body.gbId = gbId;
+    body.address = { ip, port, transport: createForm.transport || 'UDP' };
+    const realm = createForm.realm.trim();
+    if (realm) body.realm = realm;
+    if (createForm.version) body.version = createForm.version;
+    if (createForm.password !== '') body.password = createForm.password;
   } else {
     const targetRef = createForm.targetRef.trim();
     if (!targetRef) {
@@ -280,7 +321,13 @@ async function handleCreatePeer() {
     if (!okToClose) return;
     createOpen.value = false;
     createForm.name = '';
-    if (state === 'SUCCEEDED') createForm.targetRef = '';
+    if (state === 'SUCCEEDED') {
+      createForm.targetRef = '';
+      createForm.gbId = '';
+      createForm.ip = '';
+      createForm.realm = '';
+      createForm.password = '';
+    }
     await loadAll();
   } catch (e) {
     message.error(`创建测试端失败：${describeError(e)}`);
@@ -502,6 +549,9 @@ function onGraphPointerUp() {
             <div class="text-xs text-[var(--ds-text-secondary)] ds-mono bg-[var(--ds-canvas)] p-2 rounded-lg">
               <div v-if="peerSipId(p)">SIP ID: {{ peerSipId(p) }}</div>
               <div v-if="peerListenText(p)">监听: {{ peerListenText(p) }}</div>
+              <div v-if="peerExternalAddressText(p)">目标地址: {{ peerExternalAddressText(p) }}</div>
+              <div v-if="p.saved?.realm">域: {{ p.saved.realm }}</div>
+              <div v-if="p.saved?.version">协议版本: {{ p.saved.version }}</div>
               <div v-if="p.saved?.targetRef">获准目标别名: {{ p.saved.targetRef }}</div>
               <div v-if="peerLastResultText(p)">最近观测: {{ peerLastResultText(p) }}</div>
             </div>
@@ -667,6 +717,7 @@ function onGraphPointerUp() {
           <a-select v-model:value="createForm.role">
             <a-select-option value="GB_UPPER">国标测试上级（GB_UPPER）</a-select-option>
             <a-select-option value="GB_LOWER">国标模拟下级平台（GB_LOWER）</a-select-option>
+            <a-select-option v-if="createForm.source === 'EXTERNAL'" value="GB_DEVICE">国标外部设备（GB_DEVICE）</a-select-option>
             <a-select-option value="ONVIF_CLIENT">ONVIF 客户端（ONVIF_CLIENT）</a-select-option>
           </a-select>
         </a-form-item>
@@ -680,6 +731,40 @@ function onGraphPointerUp() {
         <div v-else-if="createForm.source === 'LOCAL'" class="ds-caption mb-4">
           本地模拟下级与 ONVIF 客户端启动时由后端自动分配本地端口。
         </div>
+        <template v-else-if="createForm.role === 'GB_UPPER' || createForm.role === 'GB_LOWER' || createForm.role === 'GB_DEVICE'">
+          <a-form-item label="国标编码（gbId，20位数字）" required>
+            <a-input v-model:value="createForm.gbId" placeholder="例如：34020000002000000001" />
+          </a-form-item>
+          <div class="grid grid-cols-3 gap-3">
+            <a-form-item label="IP 地址" required class="col-span-2">
+              <a-input v-model:value="createForm.ip" placeholder="任意合法 IPv4（含 0.0.0.0）" />
+            </a-form-item>
+            <a-form-item label="端口" required>
+              <a-input-number v-model:value="createForm.remotePort" :min="1" :max="65535" class="w-full" />
+            </a-form-item>
+          </div>
+          <div class="grid grid-cols-3 gap-3">
+            <a-form-item label="传输协议">
+              <a-select v-model:value="createForm.transport">
+                <a-select-option value="UDP">UDP</a-select-option>
+                <a-select-option value="TCP">TCP</a-select-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item label="协议版本">
+              <a-select v-model:value="createForm.version" allow-clear placeholder="可选">
+                <a-select-option value="2022">GB28181-2022</a-select-option>
+                <a-select-option value="2016">GB28181-2016</a-select-option>
+                <a-select-option value="2011">GB28181-2011</a-select-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item label="域（realm）">
+              <a-input v-model:value="createForm.realm" placeholder="可选" />
+            </a-form-item>
+          </div>
+          <a-form-item label="认证密码（明文保存）">
+            <a-input v-model:value="createForm.password" placeholder="可选；不填则回退默认凭据" />
+          </a-form-item>
+        </template>
         <a-form-item v-else label="已批准的目标别名（targetRef）" required>
           <a-input v-model:value="createForm.targetRef" placeholder="例如：voglander-dev-sip" />
         </a-form-item>

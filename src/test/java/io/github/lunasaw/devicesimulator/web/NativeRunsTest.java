@@ -244,6 +244,20 @@ class NativeRunsTest {
         }
     }
 
+    @Test void updatesFixturePasswordFileFromSettingsWhenEnvOmitted() throws Exception {
+        var fence=directory.resolve("active-run.fence");
+        var base=new NativeRuns.Config(script("exit 0\n"),directory,"local fixture",null,true);
+        var tokenFile=directory.resolve("fixture.pass");
+        Files.writeString(tokenFile,"synthetic-only-password\n");
+        try(var n=new NativeRuns(directory,fence,base)) {
+            assertFalse(n.snapshot().configured());
+            n.updateFixturePasswordFile(tokenFile.toString());
+            assertTrue(n.snapshot().configured());
+            n.updateFixturePasswordFile("");
+            assertFalse(n.snapshot().configured());
+        }
+    }
+
     private HttpResponse<String> call(ConsoleServer server,String method,String path) throws Exception {
         return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+server.port()+path))
             .method(method,HttpRequest.BodyPublishers.noBody()).build(),HttpResponse.BodyHandlers.ofString());

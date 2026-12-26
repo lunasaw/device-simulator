@@ -43,6 +43,15 @@ public final class SettingsService {
         ObjectNode persisted = store.readObject(file);
         if (persisted == null) {
             ObjectNode defaults = defaultSettings();
+            Properties props = runtime.deploymentProps();
+            String defaultScenesDir = props.getProperty("v2.defaultScenesDir", "").strip();
+            if (!defaultScenesDir.isEmpty()) {
+                defaults.put("scenesDir", defaultScenesDir);
+            }
+            String defaultFixturePwd = props.getProperty("v2.defaultNativeFixturePasswordFile", "").strip();
+            if (!defaultFixturePwd.isEmpty()) {
+                defaults.put("nativeFixturePasswordFile", defaultFixturePwd);
+            }
             this.active = defaults.deepCopy();
             this.saved = defaults.deepCopy();
             this.revision = 1L;
@@ -61,7 +70,7 @@ public final class SettingsService {
 
     public static ObjectNode defaultSettings() {
         ObjectNode cfg = StrictJson.obj();
-        cfg.set("network", StrictJson.obj().put("mode", "SHARED_IP").put("bindIp", "127.0.0.1"));
+        cfg.set("network", StrictJson.obj().put("mode", "SHARED_IP").put("bindIp", "0.0.0.0"));
         cfg.put("portFirst", 5000);
         cfg.put("portLast", 19000);
         cfg.put("gbVersion", "2016");
@@ -80,6 +89,8 @@ public final class SettingsService {
         cfg.put("logDays", 7);
         cfg.putArray("autoStartSceneIds");
         cfg.put("observationMs", 3000);
+        cfg.put("scenesDir", "");
+        cfg.put("nativeFixturePasswordFile", "");
         return cfg;
     }
 
@@ -287,6 +298,28 @@ public final class SettingsService {
         int p2 = cfg.path("portLast").asInt();
         if (p1 >= p2) {
             issues.add(V2Exception.invalidInput("portFirst 必须小于 portLast", "/config/portFirst").toIssueNode());
+        }
+        String scenesDirRaw = cfg.path("scenesDir").asText("").strip();
+        if (!scenesDirRaw.isEmpty()) {
+            try {
+                Path p = V2FileStore.expandPath(scenesDirRaw);
+                if (java.nio.file.Files.exists(p) && !java.nio.file.Files.isDirectory(p)) {
+                    issues.add(V2Exception.invalidInput("场景目录路径不是目录: " + p, "/config/scenesDir").toIssueNode());
+                }
+            } catch (V2Exception ex) {
+                issues.add(V2Exception.invalidInput(ex.getMessage(), "/config/scenesDir").toIssueNode());
+            }
+        }
+        String fixturePwdRaw = cfg.path("nativeFixturePasswordFile").asText("").strip();
+        if (!fixturePwdRaw.isEmpty()) {
+            try {
+                Path p = V2FileStore.expandPath(fixturePwdRaw);
+                if (java.nio.file.Files.exists(p) && java.nio.file.Files.isDirectory(p)) {
+                    issues.add(V2Exception.invalidInput("口令文件路径不能是目录: " + p, "/config/nativeFixturePasswordFile").toIssueNode());
+                }
+            } catch (V2Exception ex) {
+                issues.add(V2Exception.invalidInput(ex.getMessage(), "/config/nativeFixturePasswordFile").toIssueNode());
+            }
         }
         var validator = settingsValidator;
         if (validator != null) {

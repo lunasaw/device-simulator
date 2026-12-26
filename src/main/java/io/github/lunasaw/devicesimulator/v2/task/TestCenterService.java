@@ -103,7 +103,7 @@ public final class TestCenterService {
         long maxT = 0;
         for (ObjectNode sc : scenes.listScenes(null, null, null)) {
             String sid = sc.path("sceneId").asText();
-            Path dir = store.resolve("scenes", sid, "tasks");
+            Path dir = store.resolveScene(sid, "tasks");
             if (!Files.isDirectory(dir)) continue;
             try (var stream = Files.list(dir)) {
                 for (Path f : stream.filter(p -> p.getFileName().toString().endsWith(".json")).toList()) {
@@ -1018,7 +1018,7 @@ public final class TestCenterService {
 
     public synchronized void deleteSceneTasks(String sceneId) {
         tasks.entrySet().removeIf(e -> sceneId.equals(e.getValue().sceneId));
-        store.deleteRecursive(store.resolve("scenes", sceneId, "tasks"));
+        store.deleteRecursive(store.resolveScene(sceneId, "tasks"));
     }
 
     // ==================== Helpers ====================
@@ -1346,7 +1346,7 @@ public final class TestCenterService {
         tr.items.forEach(i -> itemsArr.add(i.deepCopy()));
         ArrayNode metricsArr = envelope.putArray("metrics");
         tr.metrics.forEach(m -> metricsArr.add(m.deepCopy()));
-        store.writeAtomic(store.resolve("scenes", tr.sceneId, "tasks", tr.taskId + ".json"), envelope);
+        store.writeAtomic(store.resolveScene(tr.sceneId, "tasks", tr.taskId + ".json"), envelope);
     }
 
     private static ObjectNode countsNode(int planned, int executed, int passed, int failed,

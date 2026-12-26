@@ -81,7 +81,7 @@ public final class PeerService {
         long max = 0;
         for (ObjectNode sc : scenes.listScenes(null, null, null)) {
             String sid = sc.path("sceneId").asText();
-            Path pDir = store.resolve("scenes", sid, "peers");
+            Path pDir = store.resolveScene(sid, "peers");
             Map<String, PeerRecord> map = new LinkedHashMap<>();
             if (Files.isDirectory(pDir)) {
                 try (var files = Files.list(pDir)) {
@@ -742,7 +742,7 @@ public final class PeerService {
         String role = effective.path("role").asText();
         ObjectNode owner = StrictJson.obj().put("kind", "PEER").put("id", rec.peerId).put("sceneId", rec.sceneId);
         if (isSipPeerRole(role)) {
-            String bindIp = effective.path("network").path("bindIp").asText("127.0.0.1");
+            String bindIp = effective.path("network").path("bindIp").asText("0.0.0.0");
             policy.validateBindAddress(bindIp, "/network/bindIp");
             policy.resolveAdvertisedIp(bindIp, effective.path("network"));
             Integer requestedPort = effective.path("network").has("sipPort")
@@ -776,7 +776,7 @@ public final class PeerService {
         String defaultIp = resolveSettingsBindIp(settings.activeSettings());
         ObjectNode nextEffective = resolveEffectivePeerConfig(rec.active, defaultIp);
         if (isSipPeerRole(nextEffective.path("role").asText()) && nextEffective.path("network").has("sipPort")) {
-            String nextIp = nextEffective.path("network").path("bindIp").asText("127.0.0.1");
+            String nextIp = nextEffective.path("network").path("bindIp").asText("0.0.0.0");
             int nextPort = nextEffective.path("network").path("sipPort").asInt();
             policy.validateBindAddress(nextIp, "/network/bindIp");
             policy.resolveAdvertisedIp(nextIp, nextEffective.path("network"));
@@ -811,6 +811,10 @@ public final class PeerService {
         return "GB_UPPER".equals(role) || "GB_LOWER".equals(role);
     }
 
+    private static boolean isGbPeerRole(String role) {
+        return "GB_UPPER".equals(role) || "GB_LOWER".equals(role) || "GB_DEVICE".equals(role);
+    }
+
     private static boolean peerBindConfigChanged(ObjectNode prev, ObjectNode next) {
         return !Objects.equals(prev.path("network"), next.path("network"))
                 || !Objects.equals(prev.path("gbId"), next.path("gbId"))
@@ -818,9 +822,9 @@ public final class PeerService {
     }
 
     private static String resolveSettingsBindIp(ObjectNode cfg) {
-        if (cfg == null) return "127.0.0.1";
+        if (cfg == null) return "0.0.0.0";
         String ip = cfg.path("network").path("bindIp").asText("").strip();
-        return ip.isBlank() ? "127.0.0.1" : ip;
+        return ip.isBlank() ? "0.0.0.0" : ip;
     }
 
     private static ObjectNode resolveEffectivePeerConfig(ObjectNode cfg, String defaultBindIp) {
@@ -830,7 +834,7 @@ public final class PeerService {
                     ? (ObjectNode) copy.get("network")
                     : copy.putObject("network");
             if (net.path("bindIp").asText("").isBlank()) {
-                net.put("bindIp", (defaultBindIp == null || defaultBindIp.isBlank()) ? "127.0.0.1" : defaultBindIp);
+                net.put("bindIp", (defaultBindIp == null || defaultBindIp.isBlank()) ? "0.0.0.0" : defaultBindIp);
             }
         }
         return copy;
@@ -882,8 +886,15 @@ public final class PeerService {
                 policy.validateTargetRef(cfg.path("targetRef").asText());
             } else if (cfg.has("address")) {
                 JsonNode a = cfg.path("address");
-                policy.validateOnvifAddress(a.path("host").asText(), a.path("port").asInt(),
-                        a.path("scheme").asText("HTTP"), a.path("path").asText("/onvif/device_service"));
+                String role = cfg.path("role").asText();
+                if (isGbPeerRole(role)) {
+                    String ip = a.has("ip") ? a.path("ip").asText() : a.path("host").asText();
+                    policy.validateGbAddress(ip, a.path("port").asInt(), a.path("transport").asText("UDP"));
+                } else {
+                    String host = a.has("host") ? a.path("host").asText() : a.path("ip").asText();
+                    policy.validateOnvifAddress(host, a.path("port").asInt(),
+                            a.path("scheme").asText("HTTP"), a.path("path").asText("/onvif/device_service"));
+                }
             }
         } else if (isSipPeerRole(cfg.path("role").asText()) && cfg.has("network")) {
             ObjectNode net = (ObjectNode) cfg.path("network");
@@ -936,7 +947,7 @@ public final class PeerService {
     }
 
     private Path peerFile(String sceneId, String peerId) {
-        return store.resolve("scenes", sceneId, "peers", peerId + ".json");
+        return store.resolveScene(sceneId, "peers", peerId + ".json");
     }
 
     private void persistPeerLocked(PeerRecord rec) {

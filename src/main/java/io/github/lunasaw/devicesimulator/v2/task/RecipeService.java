@@ -51,7 +51,7 @@ public final class RecipeService {
         long max = 0;
         for (ObjectNode sc : scenes.listScenes(null, null, null)) {
             String sid = sc.path("sceneId").asText();
-            Path dir = store.resolve("scenes", sid, "recipes");
+            Path dir = store.resolveScene(sid, "recipes");
             Map<String, ObjectNode> map = new LinkedHashMap<>();
             if (Files.isDirectory(dir)) {
                 try (var stream = Files.list(dir)) {
@@ -161,7 +161,7 @@ public final class RecipeService {
         }, handle -> {
             synchronized (this) {
                 byScene.getOrDefault(sceneId, Map.of()).remove(recipeId);
-                store.deleteIfExists(store.resolve("scenes", sceneId, "recipes", recipeId + ".json"));
+                store.deleteIfExists(store.resolveScene(sceneId, "recipes", recipeId + ".json"));
                 runtime.bumpInstanceRevision();
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
@@ -172,7 +172,7 @@ public final class RecipeService {
 
     public synchronized void deleteSceneRecipes(String sceneId) {
         byScene.remove(sceneId);
-        store.deleteRecursive(store.resolve("scenes", sceneId, "recipes"));
+        store.deleteRecursive(store.resolveScene(sceneId, "recipes"));
     }
 
     public synchronized void copySceneRecipes(String srcSceneId, String dstSceneId) {
@@ -237,6 +237,6 @@ public final class RecipeService {
     }
 
     private void persist(String sceneId, String recipeId, ObjectNode doc) {
-        store.writeAtomic(store.resolve("scenes", sceneId, "recipes", recipeId + ".json"), doc);
+        store.writeAtomic(store.resolveScene(sceneId, "recipes", recipeId + ".json"), doc);
     }
 }

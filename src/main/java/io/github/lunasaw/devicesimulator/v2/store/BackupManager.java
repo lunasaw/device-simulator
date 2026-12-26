@@ -176,9 +176,9 @@ public final class BackupManager {
             preRestoreStopper.run();
             Files.createDirectories(rollbackDir);
             for (String entry : BACKUP_ENTRIES) {
-                Path src = store.root().resolve(entry);
+                Path src = entryPath(entry);
                 if (Files.exists(src)) {
-                    Files.move(src, rollbackDir.resolve(entry), StandardCopyOption.REPLACE_EXISTING);
+                    moveOrCopyReplace(src, rollbackDir.resolve(entry));
                 }
             }
             try {
@@ -190,10 +190,11 @@ public final class BackupManager {
             } catch (Exception unpackErr) {
                 // Roll back to pre-restore state
                 for (String entry : BACKUP_ENTRIES) {
-                    store.deleteRecursive(store.root().resolve(entry));
+                    Path dst = entryPath(entry);
+                    store.deleteRecursive(dst);
                     Path saved = rollbackDir.resolve(entry);
                     if (Files.exists(saved)) {
-                        Files.move(saved, store.root().resolve(entry), StandardCopyOption.REPLACE_EXISTING);
+                        moveOrCopyReplace(saved, dst);
                     }
                 }
                 store.deleteRecursive(rollbackDir);
@@ -246,11 +247,30 @@ public final class BackupManager {
         });
     }
 
+    private Path entryPath(String entry) {
+        return "scenes".equals(entry) ? store.scenesDir() : store.root().resolve(entry);
+    }
+
+    private void moveOrCopyReplace(Path src, Path dst) throws IOException {
+        Files.createDirectories(dst.getParent());
+        try {
+            Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
+        } catch (FileSystemException ex) {
+            if (Files.isDirectory(src)) {
+                store.copyDirectoryRecursive(src, dst);
+                store.deleteRecursive(src);
+            } else {
+                Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING);
+                Files.deleteIfExists(src);
+            }
+        }
+    }
+
     private byte[] packPersistentState() throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
             for (String top : BACKUP_ENTRIES) {
-                Path p = store.root().resolve(top);
+                Path p = entryPath(top);
                 if (!Files.exists(p)) continue;
                 if (Files.isRegularFile(p)) {
                     zos.putNextEntry(new ZipEntry(top));
@@ -259,7 +279,7 @@ public final class BackupManager {
                 } else if (Files.isDirectory(p)) {
                     try (var walk = Files.walk(p)) {
                         for (Path file : walk.filter(Files::isRegularFile).sorted().toList()) {
-                            String rel = store.root().relativize(file).toString().replace('\\', '/');
+                            String rel = top + "/" + p.relativize(file).toString().replace('\\', '/');
                             zos.putNextEntry(new ZipEntry(rel));
                             zos.write(Files.readAllBytes(file));
                             zos.closeEntry();
@@ -272,12 +292,21 @@ public final class BackupManager {
     }
 
     private void unpackPersistentState(byte[] zipBytes) throws IOException {
+        Path scenesRoot = store.scenesDir().toAbsolutePath().normalize();
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (entry.isDirectory()) continue;
-                Path target = store.root().resolve(entry.getName()).normalize();
-                if (!target.startsWith(store.root())) throw new IOException("Illegal zip entry: " + entry.getName());
+                String name = entry.getName().replace('\\', '/');
+                Path target;
+                if (name.startsWith("scenes/")) {
+                    String rel = name.substring("scenes/".length());
+                    target = scenesRoot.resolve(rel).normalize();
+                    if (!target.startsWith(scenesRoot)) throw new IOException("Illegal zip entry: " + entry.getName());
+                } else {
+                    target = store.root().resolve(name).normalize();
+                    if (!target.startsWith(store.root())) throw new IOException("Illegal zip entry: " + entry.getName());
+                }
                 Files.createDirectories(target.getParent());
                 Files.write(target, zis.readAllBytes());
             }

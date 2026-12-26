@@ -26,6 +26,8 @@ export interface SettingsForm {
   reportDays: number;
   logLevel: string;
   logDays: number;
+  scenesDir: string;
+  nativeFixturePasswordFile: string;
 }
 
 export const BACKUP_NAME_MAX = 96;
@@ -46,6 +48,8 @@ export function formFromConfig(cfg: SettingsConfig | null | undefined): Settings
     reportDays: Number(cfg.reportDays),
     logLevel: String(cfg.logLevel ?? ''),
     logDays: Number(cfg.logDays),
+    scenesDir: String(cfg.scenesDir ?? ''),
+    nativeFixturePasswordFile: String(cfg.nativeFixturePasswordFile ?? ''),
   };
 }
 
@@ -69,6 +73,12 @@ export function buildConfig(base: SettingsConfig, form: SettingsForm): SettingsC
   cfg.reportDays = form.reportDays;
   cfg.logLevel = form.logLevel;
   cfg.logDays = form.logDays;
+  const scenesDir = form.scenesDir.trim();
+  if (scenesDir) cfg.scenesDir = scenesDir;
+  else cfg.scenesDir = '';
+  const fixturePwd = form.nativeFixturePasswordFile.trim();
+  if (fixturePwd) cfg.nativeFixturePasswordFile = fixturePwd;
+  else cfg.nativeFixturePasswordFile = '';
   return cfg;
 }
 

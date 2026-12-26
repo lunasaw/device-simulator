@@ -345,15 +345,16 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
     private void startOrUpdateOnvif(String deviceId, ObjectNode activeConfig, long generation) {
         OnvifDeviceRuntime existing = onvifRuntimes.get(deviceId);
-        String bindIp = resolveBindIp(activeConfig);
+        String configuredBindIp = resolveBindIp(activeConfig);
         JsonNode net = activeConfig.path("network");
         boolean shared = "SHARED_LISTENER".equals(net.path("mode").asText());
         String listenerId = shared ? net.path("listenerId").asText("default") : null;
         Integer explicitPort = net.has("onvifPort") ? net.path("onvifPort").asInt() : null;
         String epr = activeConfig.path("identity").path("onvifUuid").asText("urn:uuid:" + UUID.randomUUID());
+        String onvifBindIp = resolveOnvifBindIp(configuredBindIp, activeConfig, shared);
 
         if (existing != null) {
-            boolean listenerChanged = !existing.bindIp.equals(bindIp)
+            boolean listenerChanged = !existing.bindIp.equals(onvifBindIp)
                     || (explicitPort != null && explicitPort != existing.httpPort)
                     || existing.shared != shared
                     || !Objects.equals(existing.listenerId, listenerId)
@@ -363,17 +364,53 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 return;
             }
             // Bind new listener before closing old so apply failure triggers clean rollback!
-            OnvifDeviceRuntime next = startOnvifRuntime(deviceId, bindIp, explicitPort == null ? 0 : explicitPort,
+            OnvifDeviceRuntime next = startOnvifRuntime(deviceId, onvifBindIp, explicitPort == null ? 0 : explicitPort,
                     shared, listenerId, epr, activeConfig, generation);
             onvifRuntimes.put(deviceId, next);
             registry.registerOnvifDevice(next.endpoint());
             existing.close();
             return;
         }
-        OnvifDeviceRuntime created = startOnvifRuntime(deviceId, bindIp, explicitPort == null ? 0 : explicitPort,
+        OnvifDeviceRuntime created = startOnvifRuntime(deviceId, onvifBindIp, explicitPort == null ? 0 : explicitPort,
                 shared, listenerId, epr, activeConfig, generation);
         onvifRuntimes.put(deviceId, created);
         registry.registerOnvifDevice(created.endpoint());
+    }
+
+    private String resolveOnvifBindIp(String configuredBindIp, ObjectNode activeConfig, boolean shared) {
+        if (shared) {
+            // OnvifServerGroup in onvif-server:0.1.4 binds 127.0.0.1 and rejects any other bind address.
+            return "127.0.0.1";
+        }
+        if (isOnvifServerBindableIpv4(configuredBindIp)) {
+            return configuredBindIp;
+        }
+        // onvif-server:0.1.4 rejects 0.0.0.0 (and non-loopback/non-RFC1918 IPs) in OnvifServer.localAddress().
+        // Resolve a concrete bindable IPv4: prefer advertisedIp when it is a bindable local NIC IP, else 127.0.0.1.
+        String advertised = registry.policy().resolveAdvertisedIp(configuredBindIp, activeConfig.path("network"));
+        if (isOnvifServerBindableIpv4(advertised) && registry.policy().isLocalInterfaceIp(advertised)) {
+            return advertised;
+        }
+        return "127.0.0.1";
+    }
+
+    private static boolean isOnvifServerBindableIpv4(String ip) {
+        if (ip == null || ip.isBlank() || "0.0.0.0".equals(ip)) return false;
+        String[] parts = ip.split("\\.");
+        if (parts.length != 4) return false;
+        try {
+            int o0 = Integer.parseInt(parts[0]);
+            int o1 = Integer.parseInt(parts[1]);
+            int o2 = Integer.parseInt(parts[2]);
+            int o3 = Integer.parseInt(parts[3]);
+            if ((o0 | o1 | o2 | o3) < 0 || o0 > 255 || o1 > 255 || o2 > 255 || o3 > 255) return false;
+            return o0 == 127
+                    || o0 == 10
+                    || (o0 == 172 && o1 >= 16 && o1 <= 31)
+                    || (o0 == 192 && o1 == 168);
+        } catch (NumberFormatException ex) {
+            return false;
+        }
     }
 
     private OnvifDeviceRuntime startOnvifRuntime(String deviceId, String bindIp, int httpPort, boolean shared,
@@ -388,7 +425,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
     private String resolveBindIp(ObjectNode activeConfig) {
         String ip = activeConfig.path("network").path("bindIp").asText("").strip();
-        if (ip.isBlank()) ip = "127.0.0.1";
+        if (ip.isBlank()) ip = "0.0.0.0";
         registry.policy().validateBindAddress(ip, "/network/bindIp");
         return ip;
     }
@@ -686,9 +723,33 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (existing != null) existing.cancelKeepalive();
                 return new BindingSession(bindingId, peerId, localPeer.bindIp(), localPeer.sipPort(), localPeer.serverId(), pwd);
             }
-            // Check external approved endpoint via peer config
+            // Check external peer config (direct address or approved targetRef)
             ObjectNode peerCfg = registry.lookupPeerConfig(peerId);
             if (peerCfg != null && "EXTERNAL".equals(peerCfg.path("source").asText())) {
+                JsonNode directAddr = peerCfg.path("address");
+                if (directAddr.isObject() && directAddr.has("ip") && directAddr.has("port")) {
+                    String host = directAddr.path("ip").asText("").strip();
+                    int port = directAddr.path("port").asInt(0);
+                    if (!host.isBlank() && port >= 1 && port <= 65535) {
+                        String serverId = firstNonBlank(
+                                upper == null ? null : upper.path("serverId").asText(null),
+                                upper == null ? null : upper.path("gbId").asText(null),
+                                peerCfg.path("gbId").asText(null),
+                                "34020000002000000001");
+                        String pwd = peerCfg.hasNonNull("password")
+                                ? peerCfg.path("password").asText()
+                                : registry.resolveGbPassword(firstNonBlank(credRef, peerCfg.path("credentialRef").asText(null)), null);
+                        BindingSession existing = bindings.get(bindingId);
+                        if (existing != null && existing.remotePort == port
+                                && existing.remoteHost.equals(host)
+                                && existing.serverId.equals(serverId)
+                                && Objects.equals(existing.password, pwd)) {
+                            return existing;
+                        }
+                        if (existing != null) existing.cancelKeepalive();
+                        return new BindingSession(bindingId, peerId, host, port, serverId, pwd);
+                    }
+                }
                 String ref = peerCfg.path("targetRef").asText(null);
                 ObjectNode ep = ref == null ? null : registry.policy().endpoint(ref);
                 if (ep != null && ep.has("address")) {
@@ -1060,7 +1121,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             String sdpText = req.getRawContent() == null ? "" : new String(req.getRawContent(), StandardCharsets.US_ASCII);
             LoopbackSipSupport.SimpleSdp offer = LoopbackSipSupport.parseSimpleSdp(sdpText);
-            if (!"127.0.0.1".equals(offer.host())) {
+            if (offer.host() == null || offer.host().isBlank() || "0.0.0.0".equals(offer.host())) {
                 sendReply(SipRequestUtils.createResponse(488, req), src);
                 return;
             }
@@ -1069,10 +1130,13 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             boolean audio = "audio".equalsIgnoreCase(offer.mediaType())
                     || "Talk".equalsIgnoreCase(offer.sessionName())
                     || "Broadcast".equalsIgnoreCase(offer.sessionName());
+            boolean loopbackOffer = "127.0.0.1".equals(offer.host());
+            String rtpBindIp = loopbackOffer ? "127.0.0.1" : bindIp;
+            String sdpIp = loopbackOffer ? "127.0.0.1" : advertisedIp;
             DatagramSocket rtpSock = null;
             int localRtpPort = 0;
             if (!signalOnly) {
-                rtpSock = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+                rtpSock = new DatagramSocket(new InetSocketAddress(InetAddress.getByName(rtpBindIp), 0));
                 rtpSock.connect(new InetSocketAddress(InetAddress.getByName(offer.host()), offer.port()));
                 registry.onSocketOpened();
                 localRtpPort = rtpSock.getLocalPort();
@@ -1083,9 +1147,9 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             dialogs.put(callId, dlg);
 
             String answerSdp = "v=0\r\n"
-                    + "o=" + targetGb + " 0 0 IN IP4 127.0.0.1\r\n"
+                    + "o=" + targetGb + " 0 0 IN IP4 " + sdpIp + "\r\n"
                     + "s=" + offer.sessionName() + "\r\n"
-                    + "c=IN IP4 127.0.0.1\r\n"
+                    + "c=IN IP4 " + sdpIp + "\r\n"
                     + "b=AS:" + ("SUB".equals(streamProfile) ? 512 : 1500) + "\r\n"
                     + "t=0 0\r\n"
                     + "m=" + (audio ? "audio " : "video ") + localRtpPort + " RTP/AVP " + offer.payloadType() + "\r\n"
@@ -1238,15 +1302,15 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
             publishRtspRoutes(activeConfig);
             URI firstMain = mainRtspByChannel.values().stream().findFirst()
-                    .orElse(rtsp.publish(deviceId, "C1", "main"));
+                    .orElse(rtsp.publish(deviceId, "C1", "main", bindIp));
             URI firstSub = subRtspByChannel.values().stream().findFirst()
-                    .orElse(rtsp.publish(deviceId, "C1", "sub"));
+                    .orElse(rtsp.publish(deviceId, "C1", "sub", bindIp));
             String model = activeConfig.path("identity").path("model").asText(activeConfig.path("kind").asText("IPC"));
             String serial = activeConfig.path("identity").path("serial").asText("SN-" + deviceId);
             UUID uuid = parseEprUuid(epr, deviceId);
 
             OnvifServer.Config cfg = new OnvifServer.Config(
-                    bindIp, requestedHttpPort, 0, firstMain, firstSub, model, username, password, false);
+                    bindIp, shared ? 0 : requestedHttpPort, 0, firstMain, firstSub, model, username, password, false);
             OnvifServer.Identity identity = new OnvifServer.Identity(uuid, serial);
             V2OnvifBridge bridgeAdapter = new V2OnvifBridge();
             OnvifServer.Extensions extensions = new OnvifServer.Extensions(
@@ -1284,12 +1348,12 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             if (channels.isArray() && channels.size() > 0) {
                 for (JsonNode ch : channels) {
                     String cid = ch.path("channelId").asText("C1");
-                    mainRtspByChannel.put(cid, rtsp.publish(deviceId, cid, "main"));
-                    subRtspByChannel.put(cid, rtsp.publish(deviceId, cid, "sub"));
+                    mainRtspByChannel.put(cid, rtsp.publish(deviceId, cid, "main", bindIp));
+                    subRtspByChannel.put(cid, rtsp.publish(deviceId, cid, "sub", bindIp));
                 }
             } else {
-                mainRtspByChannel.put("C1", rtsp.publish(deviceId, "C1", "main"));
-                subRtspByChannel.put("C1", rtsp.publish(deviceId, "C1", "sub"));
+                mainRtspByChannel.put("C1", rtsp.publish(deviceId, "C1", "main", bindIp));
+                subRtspByChannel.put("C1", rtsp.publish(deviceId, "C1", "sub", bindIp));
             }
         }
 
@@ -1416,7 +1480,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             @Override
             public URI replay(Recording recording) {
                 if (recording == null) throw new IllegalArgumentException("Recording must not be null");
-                return rtsp.publish(deviceId, recording.sourceId(), "replay-" + recording.token());
+                return rtsp.publish(deviceId, recording.sourceId(), "replay-" + recording.token(), bindIp);
             }
 
             @Override
@@ -1583,7 +1647,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 String cid = head(token);
                 boolean isSub = token.endsWith("sub");
                 URI u = isSub ? subRtspByChannel.get(cid) : mainRtspByChannel.get(cid);
-                return u != null ? u : rtsp.publish(deviceId, cid, isSub ? "sub" : "main");
+                return u != null ? u : rtsp.publish(deviceId, cid, isSub ? "sub" : "main", bindIp);
             }
 
             @Override
