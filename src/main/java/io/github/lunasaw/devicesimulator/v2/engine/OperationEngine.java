@@ -71,6 +71,7 @@ public final class OperationEngine implements AutoCloseable {
     private final String instanceId;
     private final String runId;
     private final AtomicLong seq = new AtomicLong();
+    private volatile boolean closed;
     private final Map<String, LedgerEntry> byRequest = new ConcurrentHashMap<>();
     private final Map<String, LedgerEntry> byOpId = new ConcurrentHashMap<>();
     private final Object ledgerLock = new Object();
@@ -330,6 +331,7 @@ public final class OperationEngine implements AutoCloseable {
     }
 
     private void persistLocked() {
+        if (closed) return;
         ObjectNode root = StrictJson.obj().put("instanceId", instanceId).put("savedAt", StrictJson.nowUtc());
         ArrayNode arr = root.putArray("entries");
         for (LedgerEntry e : byOpId.values()) {
@@ -344,11 +346,17 @@ public final class OperationEngine implements AutoCloseable {
 
     /** Test helper simulating abrupt JVM termination before pending ops complete. */
     void closeNowForCrashTest() {
-        workers.shutdownNow();
+        close();
     }
 
     @Override
     public void close() {
+        closed = true;
         workers.shutdownNow();
+        try {
+            workers.awaitTermination(2, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
     }
 }
