@@ -3,8 +3,9 @@ package io.github.lunasaw.devicesimulator.v2.adapter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import gov.nist.javax.sip.message.SIPMessage;
+import io.github.lunasaw.devicesimulator.v2.adapter.UpperRegistrationTable.RegisteredClient;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
-import io.github.lunasaw.gbproxy.server.transmit.request.register.DigestServerAuthenticationHelper;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.onvif.client.Discovery;
 import io.github.lunasaw.onvif.client.OnvifClient;
 import io.github.lunasaw.onvif.client.PtzClient;
@@ -13,10 +14,8 @@ import io.github.lunasaw.sip.common.entity.ToDevice;
 import io.github.lunasaw.sip.common.transmit.request.SipRequestBuilderFactory;
 import io.github.lunasaw.sip.common.utils.SipRequestUtils;
 
-import javax.sip.header.AuthorizationHeader;
 import javax.sip.header.CSeqHeader;
 import javax.sip.header.ContactHeader;
-import javax.sip.header.ExpiresHeader;
 import javax.sip.header.FromHeader;
 import javax.sip.header.Header;
 import javax.sip.header.ToHeader;
@@ -30,20 +29,24 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Multi-instance loopback PeerProtocolGateway encapsulating:
@@ -52,7 +55,6 @@ import java.util.concurrent.atomic.AtomicLong;
  * - Local ONVIF_CLIENT (Onvif-Proxy 0.1.4 Discovery.unicast + OnvifClient + PtzClient)
  */
 public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
-    private static final String DEFAULT_REALM = "3402000000";
     private static final int SIP_TIMEOUT_MS = 2000;
 
     private final LoopbackProtocolRegistry registry;
@@ -63,7 +65,15 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicInteger peerNumberSeq = new AtomicInteger(1);
 
+    private final Clock clock;
+    private volatile Consumer<UpperEvent> upperObserver = event -> {};
+
     public LoopbackPeerProtocolGateway(LoopbackProtocolRegistry registry) {
+        this(registry, Clock.systemUTC());
+    }
+
+    LoopbackPeerProtocolGateway(LoopbackProtocolRegistry registry, Clock clock) {
+        this.clock = Objects.requireNonNull(clock);
         this.registry = Objects.requireNonNull(registry);
         this.scheduler = new ScheduledThreadPoolExecutor(2, r -> {
             Thread t = new Thread(r, "v2-peer-proto");
@@ -74,25 +84,61 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     }
 
     @Override
-    public synchronized void startPeer(String peerId, String role, ObjectNode activeConfig, long generation) {
+    public void onUpperEvent(Consumer<UpperEvent> observer) {
+        upperObserver = Objects.requireNonNull(observer);
+    }
+
+    @Override
+    public List<ObjectNode> registrations(String peerId, long generation) {
+        LocalGbUpperRuntime up = upperRuntimes.get(peerId);
+        return up == null || up.generation != generation ? List.of() : up.registrations.registrations();
+    }
+
+    @Override
+    public void startPeer(String peerId, String role, ObjectNode activeConfig, long generation) {
+        Launch launch = null;
+        if ("GB_UPPER".equals(role)) {
+            JsonNode network = activeConfig.path("network");
+            if (!network.path("bindIp").asText("127.0.0.1").startsWith("127.")
+                    || !network.path("advertisedIp").asText("127.0.0.1").startsWith("127.")
+                    || !"gb-local-default".equals(activeConfig.path("credentialRef").asText("gb-local-default"))
+                    || activeConfig.has("password") || activeConfig.has("authMode") || activeConfig.has("registrationPolicy")
+                    || activeConfig.has("clearPassword") || activeConfig.path("passwordConfigured").asBoolean()) {
+                throw V2Exception.targetDenied("上级配置需要已授权的启动上下文");
+            }
+            launch = new Launch("loopback", "local", registry.resolveGbPassword("gb-local-default", null), Set.of());
+        }
+        startPeer(peerId, role, activeConfig, generation, launch);
+    }
+
+    @Override
+    public synchronized void startPeer(String peerId, String role, ObjectNode activeConfig, long generation, Launch launch) {
         if (closed.get()) throw new IllegalStateException("PeerProtocolGateway is closed");
-        stopPeer(peerId, role, generation);
+        var existing = registry.peer(peerId);
+        if (existing != null && (existing.generation() >= generation || !existing.role().equals(role))) {
+            throw V2Exception.expired("测试端启动代次或角色不匹配");
+        }
+        if (existing != null && !"GB_UPPER".equals(role)) stopPeer(peerId, role, existing.generation());
         switch (role) {
             case "GB_UPPER" -> {
                 String serverId = activeConfig.path("gbId").asText("");
-                if (!serverId.matches("[0-9]{20}")) {
+                if (!activeConfig.has("gbId")) {
                     serverId = String.format("3402000000200%07d", peerNumberSeq.getAndIncrement());
+                } else if (!serverId.matches("[0-9]{20}")) {
+                    throw V2Exception.invalidInput("上级国标编码应为 20 位数字", "/gbId");
                 }
-                String password = registry.resolveGbPassword(activeConfig.path("credentialRef").asText("gb-local-default"), null);
                 JsonNode net = activeConfig.path("network");
                 String bindIp = net.path("bindIp").asText("").strip();
                 if (bindIp.isBlank()) bindIp = "127.0.0.1";
                 registry.policy().validateBindAddress(bindIp, "/network/bindIp");
                 String advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, net);
                 int requestedPort = net.has("sipPort") ? net.path("sipPort").asInt() : 0;
-                LocalGbUpperRuntime up = new LocalGbUpperRuntime(peerId, serverId, bindIp, advertisedIp, requestedPort, password, generation);
-                upperRuntimes.put(peerId, up);
+                LocalGbUpperRuntime up = new LocalGbUpperRuntime(peerId, serverId, bindIp, advertisedIp, requestedPort,
+                        activeConfig, launch, generation);
+                LocalGbUpperRuntime previous = upperRuntimes.put(peerId, up);
+                if (previous != null) previous.close();
                 registry.registerPeer(up.endpoint(), up);
+                up.start();
             }
             case "GB_LOWER" -> {
                 String lowerId = activeConfig.path("gbId").asText("");
@@ -131,6 +177,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
     @Override
     public synchronized void stopPeer(String peerId, String role, long generation) {
+        var endpoint = registry.peer(peerId);
+        if (endpoint == null || endpoint.generation() != generation || !role.equals(endpoint.role())) return;
         LocalGbUpperRuntime up = upperRuntimes.remove(peerId);
         if (up != null) up.close();
         LocalGbLowerRuntime lo = lowerRuntimes.remove(peerId);
@@ -181,7 +229,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                           String protocol, String queryType, ObjectNode queryBody) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
-            if (up == null) return null;
+            if (up == null || !up.inScene(sceneId)) {
+                return QueryOutcome.failed("UNREACHABLE", "本地上级未启动或不属于当前场景", true, "检查已生效的上级配置");
+            }
             String targetGbId = resolveGbId(deviceId);
             if (targetGbId == null) {
                 return QueryOutcome.failed("UNREACHABLE",
@@ -203,7 +253,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                  String protocol, ObjectNode command) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
-            if (up == null) return false;
+            if (up == null || !up.inScene(sceneId) || channelId == null || channelId.isBlank()) return false;
             String devGbId = resolveGbId(deviceId);
             String chGbId = resolveChannelGbId(deviceId, channelId, devGbId);
             if (devGbId == null) return false;
@@ -222,12 +272,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                     String protocol, ObjectNode body) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
-            String devGbId = resolveGbId(deviceId);
-            if (up == null || devGbId == null) return false;
-            if ("REBOOT".equals(body.path("action").asText())) {
-                return up.sendReboot(devGbId);
-            }
-            return true;
+            var device = registry.gbDevice(deviceId);
+            return up != null && up.inScene(sceneId) && device != null && "RESTART".equals(body.path("action").asText())
+                    && up.sendReboot(device.gbId());
         }
         return false;
     }
@@ -298,7 +345,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     @Override
     public synchronized void close() {
         if (!closed.compareAndSet(false, true)) return;
-        for (LocalGbUpperRuntime u : List.copyOf(upperRuntimes.values())) u.close();
+        for (LocalGbUpperRuntime u : List.copyOf(upperRuntimes.values())) {
+            stopPeer(u.peerId, "GB_UPPER", u.generation);
+        }
         upperRuntimes.clear();
         for (LocalGbLowerRuntime l : List.copyOf(lowerRuntimes.values())) l.close();
         lowerRuntimes.clear();
@@ -309,68 +358,103 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     // ==================== Multi-Instance Local GB_UPPER Runtime ====================
 
     private final class LocalGbUpperRuntime implements LoopbackProtocolRegistry.GbUpperController, AutoCloseable {
-        record RegisteredClient(String deviceGbId, String host, int port, long expiresAtMs, long lastHeartbeatMs) {}
-        record DialogInfo(String dialogId, String callId, String channelGbId, String host, int port,
+        record DialogInfo(String dialogId, String callId, String channelGbId, RegisteredClient client,
                           String fromTag, String toTag, long cseq) {}
+        record Transaction(RegisteredClient client, CompletableFuture<Response> result) {}
+        record Query(RegisteredClient client, String command, String target, CompletableFuture<LoopbackSipSupport.ParsedXml> result) {}
 
         final String peerId;
         final String serverId;
-        final String bindIp;
         final String advertisedIp;
         final int sipPort;
-        final String password;
+        final Launch launch;
         final long generation;
         final DatagramSocket socket;
         private final AtomicBoolean rtClosed = new AtomicBoolean();
         private final AtomicLong cseqSeq = new AtomicLong(1);
         private final AtomicLong snSeq = new AtomicLong(1000);
-        private final Map<String, String> issuedNonces = new ConcurrentHashMap<>();
-        private final Map<String, RegisteredClient> registrations = new ConcurrentHashMap<>();
-        private final Map<LoopbackSipSupport.TxKey, CompletableFuture<Response>> pendingTx = new ConcurrentHashMap<>();
-        private final Map<String, CompletableFuture<LoopbackSipSupport.ParsedXml>> pendingXmlBySn = new ConcurrentHashMap<>();
+        private final UpperRegistrationTable registrations;
+        private final Map<LoopbackSipSupport.TxKey, Transaction> pendingTx = new ConcurrentHashMap<>();
+        private final Map<String, Query> pendingXmlBySn = new ConcurrentHashMap<>();
         private final Map<String, DialogInfo> activeDialogs = new ConcurrentHashMap<>();
-        private final AtomicInteger receivedAlarms = new AtomicInteger();
-        private final Thread rxThread;
+        private final ConcurrentLinkedQueue<UpperEvent> events = new ConcurrentLinkedQueue<>();
+        private final AtomicBoolean publishing = new AtomicBoolean();
+        private ScheduledFuture<?> expiry;
 
         LocalGbUpperRuntime(String peerId, String serverId, String bindIp, String advertisedIp,
-                            int requestedPort, String password, long generation) {
+                            int requestedPort, ObjectNode config, Launch launch, long generation) {
             this.peerId = peerId;
             this.serverId = serverId;
-            this.bindIp = bindIp;
             this.advertisedIp = advertisedIp;
-            this.password = password;
+            this.launch = launch;
             this.generation = generation;
+            this.registrations = new UpperRegistrationTable(peerId, serverId, generation, config, launch,
+                    registry, clock, events::add, this::retire);
+            DatagramSocket candidate = null;
             try {
-                java.nio.channels.DatagramChannel ch = java.nio.channels.DatagramChannel.open(java.net.StandardProtocolFamily.INET);
-                this.socket = ch.socket();
-                this.socket.bind(new InetSocketAddress(InetAddress.getByName(bindIp), requestedPort));
-                this.socket.setReceiveBufferSize(512 * 1024);
+                candidate = java.nio.channels.DatagramChannel.open(java.net.StandardProtocolFamily.INET).socket();
+                candidate.bind(new InetSocketAddress(InetAddress.getByName(bindIp), requestedPort));
+                candidate.setReceiveBufferSize(512 * 1024);
+                this.socket = candidate;
+                this.sipPort = socket.getLocalPort();
                 registry.onSocketOpened();
-            } catch (IOException ex) {
-                throw new IllegalStateException("GB_UPPER UDP bind failed on " + bindIp + ":" + requestedPort + ": " + ex.getMessage(), ex);
+            } catch (IOException | RuntimeException ex) {
+                if (candidate != null) candidate.close();
+                throw new IllegalStateException("GB_UPPER UDP bind failed on " + bindIp + ":" + requestedPort, ex);
             }
-            this.sipPort = socket.getLocalPort();
-            this.rxThread = new Thread(this::receiveLoop, "v2-gb-upper-" + peerId);
-            this.rxThread.setDaemon(true);
-            this.rxThread.start();
+        }
+
+        void start() {
+            expiry = scheduler.scheduleWithFixedDelay(() -> {
+                registrations.expire();
+                publishEvents();
+            }, 1, 1, TimeUnit.SECONDS);
+            Thread receiver = new Thread(this::receiveLoop, "v2-gb-upper-" + peerId);
+            receiver.setDaemon(true);
+            receiver.start();
+        }
+
+        boolean inScene(String sceneId) {
+            return launch.sceneId().equals(sceneId) || "loopback".equals(launch.sceneId()) && "local".equals(launch.runId());
         }
 
         LoopbackProtocolRegistry.PeerEndpoint endpoint() {
-            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_UPPER", advertisedIp, sipPort, serverId, password, generation);
+            return new LoopbackProtocolRegistry.PeerEndpoint(peerId, "GB_UPPER", advertisedIp, sipPort, serverId, launch.secret(), generation);
         }
 
-        int registeredCount() { return registrations.size(); }
-        int alarmCount() { return receivedAlarms.get(); }
+        int registeredCount() { return registrations.registeredCount(); }
+        int alarmCount() { return registrations.alarmCount(); }
 
         @Override
         public boolean isDeviceRegistered(String deviceGbId) {
-            RegisteredClient rc = registrations.get(deviceGbId);
-            return rc != null && rc.expiresAtMs() > System.currentTimeMillis();
+            return registrations.route(deviceGbId) != null;
+        }
+
+        private void retire(RegisteredClient client) {
+            activeDialogs.values().removeIf(d -> d.client().equals(client));
+            pendingTx.values().forEach(t -> { if (t.client().equals(client)) t.result().complete(null); });
+            pendingXmlBySn.values().forEach(q -> { if (q.client().equals(client)) q.result().complete(null); });
+        }
+
+        private void publishEvents() {
+            if (!publishing.compareAndSet(false, true)) return;
+            try {
+                UpperEvent event;
+                while ((event = events.poll()) != null) {
+                    try {
+                        upperObserver.accept(event);
+                    } catch (RuntimeException ignored) {
+                        registry.log("WARN", "上级协议事件观察失败", null, null);
+                    }
+                }
+            } finally {
+                publishing.set(false);
+            }
         }
 
         private void receiveLoop() {
             registry.onWorkerStarted();
-            byte[] buf = new byte[16384];
+            byte[] buf = new byte[65535];
             try {
                 while (!rtClosed.get() && !socket.isClosed()) {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
@@ -378,99 +462,42 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     InetSocketAddress src = new InetSocketAddress(pkt.getAddress(), pkt.getPort());
                     try {
                         SIPMessage msg = LoopbackSipSupport.parseSip(pkt.getData(), pkt.getLength());
-                        if (msg instanceof Response resp) {
-                            if (resp.getStatusCode() >= 200) {
-                                CompletableFuture<Response> fut = pendingTx.remove(LoopbackSipSupport.TxKey.of(resp));
-                                if (fut != null) fut.complete(resp);
+                        if (msg instanceof Response resp && resp.getStatusCode() >= 200) {
+                            Transaction tx = pendingTx.get(LoopbackSipSupport.TxKey.of(resp));
+                            if (tx != null && tx.client().source().equals(src) && registrations.current(tx.client())) {
+                                tx.result().complete(resp);
                             }
                         } else if (msg instanceof Request req) {
-                            handleRequest(req, src);
+                            // Re-encoding a received message with JAIN SIP changes Via.transport.
+                            String fingerprint = StrictJson.sha256Hex(java.util.Arrays.copyOf(pkt.getData(), pkt.getLength()));
+                            registrations.handle(req, src, fingerprint, this::sendReply, this::acceptBusiness);
                         }
-                    } catch (Exception ignored) {}
+                    } catch (Exception ignored) {
+                        // Malformed UDP input and send failures never expose request material to the log.
+                    } finally {
+                        publishEvents();
+                    }
                 }
             } catch (IOException ignored) {
                 // Socket closed.
             } finally {
-                pendingTx.values().forEach(f -> f.complete(null));
+                pendingTx.values().forEach(t -> t.result().complete(null));
                 pendingTx.clear();
-                pendingXmlBySn.values().forEach(f -> f.complete(null));
+                pendingXmlBySn.values().forEach(q -> q.result().complete(null));
                 pendingXmlBySn.clear();
                 registry.onWorkerStopped();
             }
         }
 
-        private void handleRequest(Request req, InetSocketAddress src) throws Exception {
-            switch (req.getMethod()) {
-                case Request.REGISTER -> handleRegister(req, src);
-                case Request.MESSAGE -> handleMessage(req, src);
-                default -> sendReply(SipRequestUtils.createResponse(200, req), src);
-            }
-        }
-
-        private void handleRegister(Request req, InetSocketAddress src) throws Exception {
-            String devGbId = LoopbackSipSupport.fromUser(req);
-            if (devGbId == null || devGbId.isBlank()) {
-                sendReply(SipRequestUtils.createResponse(400, req), src);
-                return;
-            }
-            AuthorizationHeader auth = (AuthorizationHeader) req.getHeader(AuthorizationHeader.NAME);
-            if (auth == null) {
-                String nonce = DigestServerAuthenticationHelper.generateNonce();
-                issuedNonces.put(nonce, devGbId);
-                Response challenge = SipRequestUtils.createResponse(Response.UNAUTHORIZED, req);
-                challenge.addHeader(SipRequestUtils.createHeader("WWW-Authenticate",
-                        "Digest realm=\"" + DEFAULT_REALM + "\", nonce=\"" + nonce + "\", algorithm=MD5, qop=\"auth\""));
-                sendReply(challenge, src);
-                return;
-            }
-            String nonce = auth.getNonce();
-            boolean validNonce = nonce != null && devGbId.equals(issuedNonces.remove(nonce));
-            boolean validDigest = validNonce && DigestServerAuthenticationHelper.doAuthenticatePlainTextPassword(req, password);
-            if (!validDigest) {
-                sendReply(SipRequestUtils.createResponse(Response.FORBIDDEN, req), src);
-                return;
-            }
-            int expires = 3600;
-            ExpiresHeader eh = (ExpiresHeader) req.getHeader(ExpiresHeader.NAME);
-            if (eh != null) expires = eh.getExpires();
-            ContactHeader ch = (ContactHeader) req.getHeader(ContactHeader.NAME);
-            if (ch != null && ch.getExpires() >= 0) expires = ch.getExpires();
-
-            if (expires == 0) {
-                registrations.remove(devGbId);
-            } else {
-                long now = System.currentTimeMillis();
-                registrations.put(devGbId, new RegisteredClient(
-                        devGbId, src.getAddress().getHostAddress(), src.getPort(), now + expires * 1000L, now));
-            }
-            Response ok = SipRequestUtils.createResponse(Response.OK, req);
-            ok.setHeader(SipRequestUtils.createExpiresHeader(expires));
-            sendReply(ok, src);
-        }
-
-        private void handleMessage(Request req, InetSocketAddress src) throws Exception {
-            sendReply(SipRequestUtils.createResponse(200, req), src);
-            if (req.getRawContent() == null || req.getRawContent().length == 0) return;
-            LoopbackSipSupport.ParsedXml xml = LoopbackSipSupport.parseManscdpXml(req.getRawContent());
-            if ("Notify".equals(xml.root())) {
-                if ("Keepalive".equals(xml.cmdType())) {
-                    RegisteredClient rc = registrations.get(xml.deviceId());
-                    if (rc != null) {
-                        registrations.put(xml.deviceId(), new RegisteredClient(
-                                rc.deviceGbId(), rc.host(), rc.port(), rc.expiresAtMs(), System.currentTimeMillis()));
-                    }
-                } else if ("Alarm".equals(xml.cmdType())) {
-                    receivedAlarms.incrementAndGet();
-                }
-            } else if ("Response".equals(xml.root())) {
-                CompletableFuture<LoopbackSipSupport.ParsedXml> fut = pendingXmlBySn.remove(xml.sn());
-                if (fut != null) fut.complete(xml);
-            }
+        private boolean acceptBusiness(RegisteredClient client, LoopbackSipSupport.ParsedXml xml) {
+            Query q = pendingXmlBySn.get(xml.sn());
+            return q != null && q.client().equals(client) && q.command().equals(xml.cmdType())
+                    && q.target().equals(xml.deviceId()) && q.result().complete(xml);
         }
 
         QueryOutcome executeQueryDetailed(String sceneId, String deviceId, String targetGbId, String channelId,
                                           String queryType, ObjectNode queryBody) {
-            RegisteredClient rc = registrations.get(targetGbId);
+            RegisteredClient rc = registrations.route(targetGbId);
             if (rc == null) {
                 return QueryOutcome.failed("UNREACHABLE",
                         "目标国标设备尚未向当前本地上级注册，无法查询 " + queryType,
@@ -500,7 +527,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             }
             String xml = LoopbackSipSupport.manscdp("Query", cmdType, sn, targetGbId, extra);
             CompletableFuture<LoopbackSipSupport.ParsedXml> respFut = new CompletableFuture<>();
-            pendingXmlBySn.put(sn, respFut);
+            Query pending = new Query(rc, cmdType, targetGbId, respFut);
+            pendingXmlBySn.put(sn, pending);
             try {
                 Response tx = sendMessage(rc, targetGbId, xml);
                 if (tx == null) {
@@ -509,7 +537,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             true, "确认设备在线且已注册到当前本地上级");
                 }
                 if (tx.getStatusCode() >= 300) {
-                    String code = tx.getStatusCode() == 403 ? "NOT_SHARED" : "REJECTED";
+                    String code = tx.getStatusCode() == 403 ? "NOT_SHARED" : "PEER_REJECTED";
                     return QueryOutcome.failed(code,
                             "设备拒绝 " + cmdType + " 查询 (SIP " + tx.getStatusCode() + ")",
                             false, "核对设备上级绑定与通道授权后重试");
@@ -521,7 +549,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             true, "确认设备已绑定当前上级且处于在线状态后重试");
                 }
                 if ("ERROR".equalsIgnoreCase(parsed.fields().getOrDefault("Result", ""))) {
-                    return QueryOutcome.failed("REJECTED",
+                    return QueryOutcome.failed("PEER_REJECTED",
                             "设备返回 " + cmdType + " 查询错误结果",
                             false, "检查设备状态及查询参数后重试");
                 }
@@ -634,15 +662,15 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         true, "确认设备已绑定并注册到当前本地上级后重试");
             } catch (Exception ex) {
                 return QueryOutcome.failed("UNREACHABLE",
-                        "执行 " + cmdType + " 查询失败: " + ex.getMessage(),
+                        "执行 " + cmdType + " 查询失败",
                         true, "检查设备与本地上级链路后重试");
             } finally {
-                pendingXmlBySn.remove(sn, respFut);
+                pendingXmlBySn.remove(sn, pending);
             }
         }
 
         boolean sendPtz(String devGbId, String channelGbId, ObjectNode command) {
-            RegisteredClient rc = resolveTargetEndpoint(null, devGbId);
+            RegisteredClient rc = registrations.route(devGbId);
             if (rc == null) return false;
             String hex = LoopbackSipSupport.encodeGbPtzHex(command);
             String xml = LoopbackSipSupport.manscdp("Control", "DeviceControl",
@@ -653,7 +681,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         boolean sendReboot(String devGbId) {
-            RegisteredClient rc = resolveTargetEndpoint(null, devGbId);
+            RegisteredClient rc = registrations.route(devGbId);
             if (rc == null) return false;
             String xml = LoopbackSipSupport.manscdp("Control", "DeviceControl",
                     String.valueOf(snSeq.incrementAndGet()), devGbId,
@@ -673,7 +701,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                        long ssrc, String transport, String mediaType, int timeoutMs,
                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             long startNs = System.nanoTime();
-            RegisteredClient rc = resolveTargetEndpoint(null, deviceGbId);
+            RegisteredClient rc = registrations.route(deviceGbId);
             if (rc == null) {
                 return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "目标国标设备未在本地上级注册或不可达");
             }
@@ -712,12 +740,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
                             LoopbackSipSupport.redactSipMessage(invite)));
                 }
-                Response reply = sendAndAwait(invite, rc.host(), rc.port(), Math.max(1000, timeoutMs));
+                Response reply = sendAndAwait(invite, rc, Math.max(1000, timeoutMs));
                 if (reply == null) {
-                    if (trace != null) {
-                        trace.accept(new MediaSessionGateway.WireStep("DEVICE", "PEER", "SENT", "SIP",
-                                "INVITE timeout (no response)", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs), null));
-                    }
                     return new InviteHandle(null, callId, rc.host(), 0, pt, ssrc, 408, "SIP INVITE 超时无应答");
                 }
                 if (trace != null) {
@@ -746,7 +770,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 if (toTag != null) ((ToHeader) ack.getHeader(ToHeader.NAME)).setTag(toTag);
                 ((ViaHeader) ack.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
                 ack.removeContent();
-                sendOnly(ack, rc.host(), rc.port());
+                sendOnly(ack, rc);
                 if (trace != null) {
                     trace.accept(new MediaSessionGateway.WireStep("PEER", "DEVICE", "SENT", "SIP",
                             "ACK", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
@@ -755,7 +779,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
                 String fromTag = ((FromHeader) invite.getHeader(FromHeader.NAME)).getTag();
                 String dialogId = "DLG-" + callId;
-                activeDialogs.put(dialogId, new DialogInfo(dialogId, callId, channelGbId, rc.host(), rc.port(),
+                activeDialogs.put(dialogId, new DialogInfo(dialogId, callId, channelGbId, rc,
                         fromTag, toTag, seq));
                 return new InviteHandle(dialogId, callId, ans.host(), ans.port(), ans.payloadType(), ssrc, 200, null);
             } catch (Exception ex) {
@@ -773,11 +797,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             long startNs = System.nanoTime();
             DialogInfo dlg = activeDialogs.remove(dialogId);
-            if (dlg == null || rtClosed.get()) return false;
+            if (dlg == null || rtClosed.get() || !registrations.current(dlg.client())) return false;
             try {
                 FromDevice from = FromDevice.getInstance(serverId, advertisedIp, sipPort, "UDP");
                 from.setFromTag(dlg.fromTag());
-                ToDevice to = ToDevice.getInstance(dlg.channelGbId(), dlg.host(), dlg.port(), "UDP");
+                ToDevice to = ToDevice.getInstance(dlg.channelGbId(), dlg.client().host(), dlg.client().port(), "UDP");
                 Request bye = SipRequestBuilderFactory.createByeRequest(from, to, dlg.callId());
                 if (dlg.fromTag() != null) ((FromHeader) bye.getHeader(FromHeader.NAME)).setTag(dlg.fromTag());
                 if (dlg.toTag() != null) ((ToHeader) bye.getHeader(ToHeader.NAME)).setTag(dlg.toTag());
@@ -787,7 +811,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             "BYE", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs),
                             LoopbackSipSupport.redactSipMessage(bye)));
                 }
-                Response resp = sendAndAwait(bye, dlg.host(), dlg.port(), Math.max(500, timeoutMs));
+                Response resp = sendAndAwait(bye, dlg.client(), Math.max(500, timeoutMs));
                 if (trace != null && resp != null) {
                     trace.accept(new MediaSessionGateway.WireStep("DEVICE", "PEER",
                             resp.getStatusCode() >= 200 && resp.getStatusCode() < 300 ? "CONFIRMED" : "RECEIVED", "SIP",
@@ -804,34 +828,23 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         @Override
         public boolean sendManSrtsp(String dialogId, String method, String extraHeader, int timeoutMs) {
             DialogInfo dlg = activeDialogs.get(dialogId);
-            if (dlg == null || rtClosed.get()) return false;
+            if (dlg == null || rtClosed.get() || !registrations.current(dlg.client())) return false;
             try {
                 String body = method + " RTSP/1.0\r\nCSeq: " + cseqSeq.incrementAndGet() + "\r\n"
                         + (extraHeader == null || extraHeader.isBlank() ? "" : extraHeader + "\r\n") + "\r\n";
                 FromDevice from = FromDevice.getInstance(serverId, advertisedIp, sipPort, "UDP");
-                ToDevice to = ToDevice.getInstance(dlg.channelGbId(), dlg.host(), dlg.port(), "UDP");
+                ToDevice to = ToDevice.getInstance(dlg.channelGbId(), dlg.client().host(), dlg.client().port(), "UDP");
                 Request info = SipRequestBuilderFactory.createInfoRequest(from, to, body, dlg.callId());
                 if (dlg.fromTag() != null) ((FromHeader) info.getHeader(FromHeader.NAME)).setTag(dlg.fromTag());
                 if (dlg.toTag() != null) ((ToHeader) info.getHeader(ToHeader.NAME)).setTag(dlg.toTag());
                 info.setContent(body.getBytes(StandardCharsets.US_ASCII),
                         SipRequestUtils.createContentTypeHeader("Application", "MANSRTSP"));
                 LoopbackSipSupport.assignSequenceAndBranch(info, cseqSeq.incrementAndGet());
-                Response resp = sendAndAwait(info, dlg.host(), dlg.port(), Math.max(500, timeoutMs));
+                Response resp = sendAndAwait(info, dlg.client(), Math.max(500, timeoutMs));
                 return resp != null && resp.getStatusCode() >= 200 && resp.getStatusCode() < 300;
             } catch (Exception ex) {
                 return false;
             }
-        }
-
-        private RegisteredClient resolveTargetEndpoint(String deviceId, String targetGbId) {
-            RegisteredClient rc = registrations.get(targetGbId);
-            if (rc != null) return rc;
-            var ep = deviceId != null ? registry.gbDevice(deviceId) : registry.findGbDeviceByGbId(targetGbId);
-            if (ep != null) {
-                return new RegisteredClient(ep.gbId(), ep.bindIp(), ep.sipPort(),
-                        System.currentTimeMillis() + 60_000L, System.currentTimeMillis());
-            }
-            return null;
         }
 
         private Response sendMessage(RegisteredClient rc, String targetGbId, String xml) {
@@ -843,48 +856,51 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 req.setContent(xml.getBytes(StandardCharsets.UTF_8),
                         SipRequestUtils.createContentTypeHeader("Application", "MANSCDP+xml"));
                 LoopbackSipSupport.assignSequenceAndBranch(req, cseqSeq.incrementAndGet());
-                return sendAndAwait(req, rc.host(), rc.port(), SIP_TIMEOUT_MS);
+                return sendAndAwait(req, rc, SIP_TIMEOUT_MS);
             } catch (Exception ex) {
                 return null;
             }
         }
 
-        private Response sendAndAwait(Request req, String host, int port, int timeoutMs) throws Exception {
+        private Response sendAndAwait(Request req, RegisteredClient client, int timeoutMs) throws Exception {
             LoopbackSipSupport.TxKey key = LoopbackSipSupport.TxKey.of(req);
-            CompletableFuture<Response> fut = new CompletableFuture<>();
-            pendingTx.put(key, fut);
+            Transaction tx = new Transaction(client, new CompletableFuture<>());
+            pendingTx.put(key, tx);
             try {
-                sendOnly(req, host, port);
-                return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
+                sendOnly(req, client);
+                return tx.result().get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return null;
             } catch (Exception ex) {
                 return null;
             } finally {
-                pendingTx.remove(key, fut);
+                pendingTx.remove(key, tx);
             }
         }
 
-        private void sendOnly(Request req, String host, int port) throws IOException {
+        private void sendOnly(Request req, RegisteredClient client) throws Exception {
+            req.setHeader(SipRequestUtils.createContactHeader(serverId, advertisedIp + ":" + sipPort));
             byte[] bytes = LoopbackSipSupport.encodeSip(req);
-            socket.send(new DatagramPacket(bytes, bytes.length, InetAddress.getByName(host), port));
+            synchronized (registrations) {
+                if (rtClosed.get() || !registrations.current(client)) throw new IOException("GB lease expired");
+                socket.send(new DatagramPacket(bytes, bytes.length, client.source()));
+            }
         }
 
-        private void sendReply(Response resp, InetSocketAddress dest) {
-            try {
-                byte[] bytes = LoopbackSipSupport.encodeSip(resp);
-                socket.send(new DatagramPacket(bytes, bytes.length, dest));
-            } catch (IOException ignored) {}
+        private void sendReply(Response resp, InetSocketAddress dest) throws IOException {
+            byte[] bytes = LoopbackSipSupport.encodeSip(resp);
+            socket.send(new DatagramPacket(bytes, bytes.length, dest));
         }
 
         @Override
         public void close() {
             if (!rtClosed.compareAndSet(false, true)) return;
+            if (expiry != null) expiry.cancel(false);
+            registrations.close();
             activeDialogs.clear();
-            registrations.clear();
-            issuedNonces.clear();
-            if (!socket.isClosed()) {
-                socket.close();
-                registry.onSocketClosed();
-            }
+            if (!socket.isClosed()) socket.close();
+            registry.onSocketClosed();
         }
     }
 

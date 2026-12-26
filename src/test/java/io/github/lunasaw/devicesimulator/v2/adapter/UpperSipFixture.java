@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.v2.adapter;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import gov.nist.javax.sip.message.SIPMessage;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.sip.common.entity.FromDevice;
@@ -11,6 +12,7 @@ import org.mockito.MockedStatic;
 
 import javax.sip.header.ContactHeader;
 import javax.sip.header.ToHeader;
+import javax.sip.header.ViaHeader;
 import javax.sip.message.Message;
 import javax.sip.message.Request;
 import javax.sip.message.Response;
@@ -151,7 +153,9 @@ final class UpperSipFixture implements AutoCloseable {
         }
 
         void receive(Message msg, InetSocketAddress source) {
-            byte[] data = LoopbackSipSupport.encodeSip(msg);
+            // JAIN SIP encodeAsBytes writes its argument back into the top Via. Preserve the declared transport.
+            String transport = ((ViaHeader) msg.getHeader(ViaHeader.NAME)).getTransport();
+            byte[] data = ((SIPMessage) msg).encodeAsBytes(transport);
             incoming.add(new DatagramPacket(data, data.length, source));
         }
 

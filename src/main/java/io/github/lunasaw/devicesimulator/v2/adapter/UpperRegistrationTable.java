@@ -1,0 +1,483 @@
+package io.github.lunasaw.devicesimulator.v2.adapter;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackSipSupport.ParsedXml;
+import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackSipSupport.TxKey;
+import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway.Launch;
+import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway.UpperEvent;
+import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
+import io.github.lunasaw.gbproxy.server.transmit.request.register.DigestServerAuthenticationHelper;
+import io.github.lunasaw.sip.common.utils.SipRequestUtils;
+
+import javax.sip.address.SipURI;
+import javax.sip.header.AuthorizationHeader;
+import javax.sip.header.ContactHeader;
+import javax.sip.header.ContentTypeHeader;
+import javax.sip.header.ExpiresHeader;
+import javax.sip.header.ToHeader;
+import javax.sip.header.ViaHeader;
+import javax.sip.message.Request;
+import javax.sip.message.Response;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.BiPredicate;
+import java.util.function.Consumer;
+
+/**
+ * One local GB upper, one generation. A route is a capability for a specific lease, never just a GB code.
+ * The receiver, expiry task and readers share the same lock. Observations are queued by the runtime and
+ * dispatched outside this lock, so a caller waiting for a SIP reply cannot block that reply.
+ */
+final class UpperRegistrationTable implements AutoCloseable {
+    record RegisteredClient(String deviceGbId, InetSocketAddress source, String leaseId) {
+        String host() { return source.getAddress().getHostAddress(); }
+        int port() { return source.getPort(); }
+    }
+
+    @FunctionalInterface
+    interface Reply {
+        void send(Response response, InetSocketAddress source) throws IOException;
+    }
+
+    private record Transaction(TxKey key, InetSocketAddress source) {}
+    private record CachedReply(String fingerprint, Response response, long deadline) {}
+    private record Challenge(Transaction issuedFor, String device, String requestUri, String leaseId, long deadline) {}
+    private record Alarm(String leaseId, String sn, String channel) {}
+
+    private static final int MAX_RECENT = 2048;
+    private static final long TRANSACTION_MS = 32_000;
+    private static final long NONCE_MS = 60_000;
+
+    private final String peerId;
+    private final String serverId;
+    private final long generation;
+    private final Launch launch;
+    private final Clock clock;
+    private final DeploymentPolicy policy;
+    private final String realm;
+    private final String responsePolicy;
+    private final boolean digest;
+    private final boolean allowlist;
+    private final boolean allowRemoteOpen;
+    private final Consumer<UpperEvent> observations;
+    private final Consumer<RegisteredClient> retired;
+    private final Map<String, Lease> byDevice = new LinkedHashMap<>();
+    private final Map<Transaction, CachedReply> replies = new LinkedHashMap<>();
+    private final Map<String, Challenge> challenges = new LinkedHashMap<>();
+    private final Map<Alarm, Long> alarms = new LinkedHashMap<>();
+    private int alarmCount;
+    private boolean closed;
+
+    UpperRegistrationTable(String peerId, String serverId, long generation, ObjectNode config, Launch launch,
+                           LoopbackProtocolRegistry registry, Clock clock, Consumer<UpperEvent> observations,
+                           Consumer<RegisteredClient> retired) {
+        this.peerId = peerId;
+        this.serverId = serverId;
+        this.generation = generation;
+        this.launch = launch;
+        this.clock = clock;
+        this.observations = observations;
+        this.retired = retired;
+        policy = registry.policy();
+        if (generation < 1 || launch == null || launch.sceneId() == null || launch.sceneId().isBlank()
+                || launch.runId() == null || launch.runId().isBlank()) {
+            throw V2Exception.invalidInput("缺少上级运行身份或代次", "/");
+        }
+        if (!"UDP".equals(config.path("network").path("transport").asText("UDP"))) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "当前上级仅支持 SIP UDP", "请选择 UDP");
+        }
+        realm = config.path("realm").asText(serverId.substring(0, 10));
+        if (realm.isBlank() || realm.length() > 64 || realm.chars().anyMatch(c -> Character.isISOControl(c) || c == '"' || c == '\\')) {
+            throw V2Exception.invalidInput("国标域不能包含控制字符或引号", "/realm");
+        }
+        responsePolicy = config.path("responsePolicy").asText("STANDARD");
+        if (!Set.of("STANDARD", "REJECT_AUTH", "REJECT_BUSY").contains(responsePolicy)) {
+            throw V2Exception.invalidInput("上级应答策略无效", "/responsePolicy");
+        }
+        String registrationPolicy = config.path("registrationPolicy").asText("OPEN");
+        allowlist = "ALLOWLIST".equals(registrationPolicy);
+        allowRemoteOpen = Boolean.parseBoolean(registry.deploymentProps().getProperty("v2.allowOpenRegistration"));
+        if (allowlist) {
+            if (config.path("allowlistRef").asText("").isBlank() || launch.allowedGbIds().isEmpty()
+                    || !launch.allowedGbIds().stream().allMatch(UpperRegistrationTable::isGbId)) {
+                throw V2Exception.unprocessable("MISSING_REFERENCE", "上级准入清单不可用", "检查准入清单");
+            }
+        } else if (!"OPEN".equals(registrationPolicy) || config.has("allowlistRef")) {
+            throw V2Exception.invalidInput("上级注册准入策略无效", "/registrationPolicy");
+        }
+        String mode = config.path("authMode").asText("DIGEST");
+        digest = "DIGEST".equals(mode);
+        if (digest) {
+            if (launch.secret() == null || launch.secret().isBlank()) {
+                throw V2Exception.unprocessable("MISSING_REFERENCE", "缺少上级认证凭据", "检查本地凭据或凭据引用");
+            }
+        } else if (!"NONE".equals(mode) || launch.secret() != null || config.has("credentialRef")
+                || config.has("password") || config.path("passwordConfigured").asBoolean()) {
+            throw V2Exception.invalidInput("上级鉴权配置冲突", "/authMode");
+        } else if (!Boolean.parseBoolean(registry.deploymentProps().getProperty("v2.allowNoAuth"))) {
+            throw V2Exception.targetDenied("部署不允许免鉴权注册");
+        }
+    }
+
+    private static final class Lease {
+        final RegisteredClient route;
+        final String bindingId;
+        final String temporaryId = "dyn-" + UUID.randomUUID();
+        final String callId;
+        long sequence;
+        long expiresAt;
+        long lastInteraction;
+        long lastHeartbeat;
+        int alarms;
+        String state = "REGISTERED";
+
+        Lease(String device, String bindingId, Transaction tx) {
+            this.route = new RegisteredClient(device, tx.source(), "lease-" + UUID.randomUUID());
+            this.bindingId = bindingId;
+            this.callId = tx.key().callId();
+        }
+
+        boolean active() { return "REGISTERED".equals(state); }
+    }
+
+    synchronized RegisteredClient route(String device) {
+        Lease row = byDevice.get(device);
+        if (row == null || closed) return null;
+        expire(row, clock.millis());
+        return row.active() && allowed(row.route.source(), device) ? row.route : null;
+    }
+
+    synchronized boolean current(RegisteredClient client) {
+        return client != null && client.equals(route(client.deviceGbId()));
+    }
+
+    synchronized int registeredCount() {
+        expire();
+        return (int) byDevice.values().stream().filter(Lease::active).count();
+    }
+
+    synchronized int alarmCount() { return alarmCount; }
+
+    synchronized List<ObjectNode> registrations() {
+        expire();
+        return byDevice.values().stream().map(this::snapshot).toList();
+    }
+
+    private ObjectNode snapshot(Lease row) {
+        RegisteredClient client = row.route;
+        String expiry = utc(row.expiresAt);
+        ObjectNode result = StrictJson.obj().put("origin", "DYNAMIC_EXTERNAL").put("runId", launch.runId())
+                .put("upperGeneration", generation).put("upperPeerId", peerId).put("leaseId", client.leaseId())
+                .put("deviceGbId", client.deviceGbId()).put("transport", "UDP").put("authenticated", digest)
+                .put("expiresAt", expiry).put("lastInteractionAt", utc(row.lastInteraction))
+                .put("channelCount", 0).put("alarmCount", row.alarms);
+        result.putObject("remoteAddress").put("ip", client.host()).put("port", client.port());
+        result.putObject("target").put("kind", "PEER").put("id", row.temporaryId)
+                .put("sceneId", launch.sceneId()).put("generation", generation).put("protocol", "GB28181")
+                .put("bindingId", row.bindingId);
+        String heartbeat = "EXPIRED".equals(row.state) ? "STALE" : row.active() && row.lastHeartbeat > 0 ? "FRESH" : "NONE";
+        ObjectNode state = result.putObject("state").put("bindingId", row.bindingId).put("peerId", peerId)
+                .put("generation", generation).put("upperGeneration", generation).put("gbId", client.deviceGbId())
+                .put("state", row.state).put("heartbeat", heartbeat).put("leaseId", client.leaseId())
+                .put("transport", "UDP").put("expiresAt", expiry).put("lastAckAt", utc(row.lastInteraction));
+        state.putArray("sharedChannels");
+        if (row.lastHeartbeat > 0) {
+            result.put("lastHeartbeatAt", utc(row.lastHeartbeat));
+            state.put("lastHeartbeatAt", utc(row.lastHeartbeat));
+        }
+        if (!row.active()) {
+            result.put("catalogComplete", false).putArray("catalogChannels");
+        }
+        if ("EXPIRED".equals(row.state)) {
+            state.putObject("issue").put("code", "EXPIRED").put("phase", "REGISTER").put("retryable", true)
+                    .put("message", "上级注册租约已过期").put("next", "重新注册后再操作");
+        }
+        return result;
+    }
+
+    synchronized void expire() {
+        long now = clock.millis();
+        byDevice.values().forEach(row -> expire(row, now));
+        challenges.values().removeIf(challenge -> challenge.deadline() <= now);
+        replies.values().removeIf(reply -> reply.deadline() <= now);
+        alarms.values().removeIf(deadline -> deadline <= now);
+    }
+
+    private void expire(Lease row, long now) {
+        if (row.active() && row.expiresAt <= now) {
+            terminate(row, "EXPIRED");
+            observe(row.route.deviceGbId(), row, "EXPIRED", 0, row.expiresAt);
+        }
+    }
+
+    private void terminate(Lease row, String state) {
+        row.state = state;
+        retired.accept(row.route);
+        challenges.values().removeIf(c -> row.route.leaseId().equals(c.leaseId()));
+        alarms.keySet().removeIf(a -> row.route.leaseId().equals(a.leaseId()));
+    }
+
+    private static String utc(long millis) { return Instant.ofEpochMilli(millis).toString(); }
+
+    private void observe(String device, Lease row, String method, int status, long now) {
+        observations.accept(new UpperEvent(launch.sceneId(), launch.runId(), peerId, generation,
+                isGbId(device) ? device : null, row == null ? null : row.route.leaseId(), row == null ? null : row.bindingId,
+                method, status, status == 0 ? "LOCAL" : "SENT", utc(now), "sip-" + UUID.randomUUID()));
+    }
+
+    private static boolean isGbId(String value) {
+        return value != null && value.matches("[0-9]{20}");
+    }
+
+    private boolean allowed(InetSocketAddress source, String device) {
+        return source.getAddress() != null && source.getPort() > 0 && policy.isHostAllowed(source.getAddress().getHostAddress())
+                && isGbId(device) && !serverId.equals(device)
+                && (allowlist ? launch.allowedGbIds().contains(device) : source.getAddress().isLoopbackAddress() || allowRemoteOpen);
+    }
+
+    private static <K, V> void remember(Map<K, V> entries, K key, V value) {
+        if (entries.size() >= MAX_RECENT) entries.remove(entries.keySet().iterator().next());
+        entries.put(key, value);
+    }
+
+    /** Only an exact UDP retransmission from the original socket can reuse a response. */
+    synchronized void handle(Request request, InetSocketAddress source, String fingerprint, Reply sender,
+                             BiPredicate<RegisteredClient, ParsedXml> business) throws Exception {
+        if (closed || Request.ACK.equals(request.getMethod())) return;
+        long now = clock.millis();
+        Transaction tx = new Transaction(TxKey.of(request), source);
+        Inbound in = new Inbound(request, tx, fingerprint, sender, now);
+        CachedReply cached = replies.get(tx);
+        if (cached != null && cached.deadline() > now) {
+            if (cached.fingerprint().equals(in.fingerprint)) {
+                sender.send(cached.response(), source);
+            } else {
+                sender.send(SipRequestUtils.createResponse(Response.FORBIDDEN, request), source);
+            }
+            return;
+        }
+        if (Request.REGISTER.equals(request.getMethod())) {
+            in.register();
+        } else if (Request.MESSAGE.equals(request.getMethod())) {
+            in.message(business);
+        } else {
+            in.reply(Response.NOT_IMPLEMENTED);
+        }
+    }
+
+    private final class Inbound {
+        private final Request request;
+        private final Transaction tx;
+        private final Reply sender;
+        private final long now;
+        private final String fingerprint;
+        private final String device;
+        private final Lease previous;
+
+        Inbound(Request request, Transaction tx, String fingerprint, Reply sender, long now) {
+            this.request = request;
+            this.tx = tx;
+            this.sender = sender;
+            this.now = now;
+            this.fingerprint = fingerprint;
+            device = LoopbackSipSupport.fromUser(request);
+            previous = byDevice.get(device);
+            if (previous != null) expire(previous, now);
+        }
+
+        private boolean addressed() {
+            ViaHeader via = (ViaHeader) request.getHeader(ViaHeader.NAME);
+            return allowed(tx.source(), device) && serverId.equals(LoopbackSipSupport.requestUser(request))
+                    && tx.key().method().equals(request.getMethod()) && !tx.key().callId().isBlank()
+                    && tx.key().branch() != null && !tx.key().branch().isBlank()
+                    && via != null && "UDP".equalsIgnoreCase(via.getTransport()) && !"0.0.0.0".equals(via.getHost())
+                    && request.getRequestURI() instanceof SipURI uri && udpAddress(uri);
+        }
+
+        private boolean udpAddress(SipURI uri) {
+            return !uri.isSecure() && uri.getUserPassword() == null && !"0.0.0.0".equals(uri.getHost())
+                    && (uri.getTransportParam() == null || "udp".equalsIgnoreCase(uri.getTransportParam()));
+        }
+
+        private boolean validContact(ContactHeader contact) {
+            return contact != null && !contact.isWildCard() && contact.getAddress().getURI() instanceof SipURI uri
+                    && device.equals(uri.getUser()) && udpAddress(uri);
+        }
+
+        private void register() throws Exception {
+            ContactHeader contact = (ContactHeader) request.getHeader(ContactHeader.NAME);
+            ExpiresHeader header = (ExpiresHeader) request.getHeader(ExpiresHeader.NAME);
+            int expires = header == null ? 3600 : header.getExpires();
+            if (contact != null && contact.getExpires() >= 0) expires = contact.getExpires();
+            String method = expires == 0 ? "UNREGISTER" : "REGISTER";
+            boolean active = previous != null && previous.active();
+            boolean sameRegistration = previous != null && tx.key().callId().equals(previous.callId)
+                    && tx.source().equals(previous.route.source());
+            if (!addressed() || !device.equals(LoopbackSipSupport.toUser(request)) || !validContact(contact)
+                    || expires < 0 || (active && !sameRegistration)
+                    || (sameRegistration && tx.key().cseq() <= previous.sequence) || (expires == 0 && !active)
+                    || "REJECT_AUTH".equals(responsePolicy)) {
+                reject(method, Response.FORBIDDEN);
+                return;
+            }
+            if ("REJECT_BUSY".equals(responsePolicy)) {
+                reject(method, Response.BUSY_HERE);
+                return;
+            }
+
+            AuthorizationHeader auth = (AuthorizationHeader) request.getHeader(AuthorizationHeader.NAME);
+            String lease = active ? previous.route.leaseId() : null;
+            if (digest && auth == null) {
+                String nonce = DigestServerAuthenticationHelper.generateNonce();
+                Response challenge = response(Response.UNAUTHORIZED);
+                challenge.addHeader(SipRequestUtils.createHeader("WWW-Authenticate",
+                        "Digest realm=\"" + realm + "\", nonce=\"" + nonce + "\", algorithm=MD5, qop=\"auth\""));
+                send(challenge);
+                remember(challenges, nonce, new Challenge(tx, device, request.getRequestURI().toString(), lease, now + NONCE_MS));
+                observe(device, null, method, Response.UNAUTHORIZED, now);
+                return;
+            }
+            if (digest && !authenticated(auth, lease)) {
+                reject(method, Response.FORBIDDEN);
+                return;
+            }
+
+            Response ok = response(Response.OK);
+            ok.setHeader(SipRequestUtils.createExpiresHeader(expires));
+            ContactHeader accepted = (ContactHeader) contact.clone();
+            accepted.setExpires(expires);
+            ok.setHeader(accepted);
+            send(ok);
+            // Do not publish a lease, a refreshed deadline or a lastAckAt when the datagram send failed.
+            Lease row = active ? previous : new Lease(device, previous == null ? "bind-" + UUID.randomUUID() : previous.bindingId, tx);
+            row.sequence = tx.key().cseq();
+            row.expiresAt = now + expires * 1000L;
+            row.lastInteraction = now;
+            if (expires == 0) terminate(row, "MANUAL_OFF");
+            byDevice.put(device, row);
+            observe(device, row, method, Response.OK, now);
+        }
+
+        private boolean authenticated(AuthorizationHeader auth, String leaseId) {
+            Challenge challenge = challenges.get(auth.getNonce());
+            if (challenge == null || challenge.deadline() <= now || !challenge.device().equals(device)
+                    || !challenge.issuedFor().source().equals(tx.source()) || !Objects.equals(challenge.leaseId(), leaseId)
+                    || !challenge.requestUri().equals(request.getRequestURI().toString())) return false;
+            TxKey initial = challenge.issuedFor().key();
+            if (!initial.callId().equals(tx.key().callId()) || initial.cseq() >= tx.key().cseq()
+                    || initial.branch().equals(tx.key().branch())) return false;
+            challenges.remove(auth.getNonce());
+            if (!"Digest".equalsIgnoreCase(auth.getScheme()) || !device.equals(auth.getUsername())
+                    || !realm.equals(auth.getRealm()) || auth.getURI() == null
+                    || !challenge.requestUri().equals(auth.getURI().toString()) || !"auth".equalsIgnoreCase(auth.getQop())
+                    || auth.getCNonce() == null || auth.getCNonce().isBlank() || auth.getNonceCount() != 1
+                    || (auth.getAlgorithm() != null && !"MD5".equalsIgnoreCase(auth.getAlgorithm()))) return false;
+            try {
+                return DigestServerAuthenticationHelper.doAuthenticatePlainTextPassword(request, launch.secret());
+            } catch (RuntimeException invalid) {
+                return false;
+            }
+        }
+
+        private void message(BiPredicate<RegisteredClient, ParsedXml> business) throws Exception {
+            ContentTypeHeader type = (ContentTypeHeader) request.getHeader(ContentTypeHeader.NAME);
+            if (type == null || !"Application".equalsIgnoreCase(type.getContentType())
+                    || !"MANSCDP+xml".equalsIgnoreCase(type.getContentSubType())) {
+                reply(Response.UNSUPPORTED_MEDIA_TYPE);
+                return;
+            }
+            ParsedXml xml;
+            try {
+                xml = LoopbackSipSupport.parseManscdpXml(request.getRawContent());
+            } catch (Exception malformed) {
+                reply(Response.BAD_REQUEST);
+                return;
+            }
+            boolean notify = "Notify".equals(xml.root());
+            String method = notify ? switch (xml.cmdType()) {
+                case "Keepalive" -> "KEEPALIVE";
+                case "Alarm" -> "ALARM";
+                default -> null;
+            } : null;
+            if (!addressed() || !serverId.equals(LoopbackSipSupport.toUser(request)) || previous == null
+                    || !previous.active() || !previous.route.source().equals(tx.source())) {
+                reject(method, Response.FORBIDDEN);
+                return;
+            }
+            if (!xml.sn().matches("[0-9]{1,10}") || !isGbId(xml.deviceId())) {
+                reply(Response.BAD_REQUEST);
+                return;
+            }
+            if ("Response".equals(xml.root())) {
+                reply(business.test(previous.route, xml) ? Response.OK : Response.CALL_OR_TRANSACTION_DOES_NOT_EXIST);
+                return;
+            }
+            if (method == null) {
+                reply(Response.NOT_IMPLEMENTED);
+                return;
+            }
+            if ("KEEPALIVE".equals(method)) {
+                if (!device.equals(xml.deviceId()) || !"OK".equalsIgnoreCase(xml.fields().get("Status"))) {
+                    reject(method, Response.FORBIDDEN);
+                    return;
+                }
+                reply(Response.OK);
+                previous.lastHeartbeat = now;
+            } else {
+                // Alarm DeviceID is allowed to name a shared channel. Attribute it only to the registered From.
+                Lease other = byDevice.get(xml.deviceId());
+                if (other != null && other != previous && other.active()) {
+                    reject(method, Response.FORBIDDEN);
+                    return;
+                }
+                Alarm alarm = new Alarm(previous.route.leaseId(), xml.sn(), xml.deviceId());
+                reply(Response.OK);
+                if (alarms.getOrDefault(alarm, 0L) > now) return;
+                remember(alarms, alarm, now + TRANSACTION_MS);
+                previous.alarms++;
+                alarmCount++;
+            }
+            previous.lastInteraction = now;
+            observe(device, previous, method, Response.OK, now);
+        }
+
+        private void reject(String method, int status) throws Exception {
+            reply(status);
+            if (method != null) observe(device, null, method, status, now);
+        }
+
+        private Response response(int status) throws Exception {
+            Response result = SipRequestUtils.createResponse(status, request);
+            ToHeader to = (ToHeader) result.getHeader(ToHeader.NAME);
+            if (to != null && to.getTag() == null) to.setTag(UUID.randomUUID().toString());
+            return result;
+        }
+
+        private void reply(int status) throws Exception { send(response(status)); }
+
+        private void send(Response response) throws IOException {
+            sender.send(response, tx.source());
+            remember(replies, tx, new CachedReply(fingerprint, response, now + TRANSACTION_MS));
+        }
+    }
+
+    @Override public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        byDevice.values().stream().filter(Lease::active).forEach(row -> retired.accept(row.route));
+        byDevice.clear();
+        challenges.clear();
+        replies.clear();
+        alarms.clear();
+    }
+}
