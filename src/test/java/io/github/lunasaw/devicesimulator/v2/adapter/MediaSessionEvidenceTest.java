@@ -16,16 +16,22 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.when;
@@ -329,10 +335,10 @@ class MediaSessionEvidenceTest {
     void failedGbReaderReleasesItsResourcesWithoutClaimingATimeout() {
         var upper = gbRoute();
         upper.remoteRtpPort = 12340;
-        try (var sockets = mockConstruction(java.net.DatagramSocket.class, (socket, ctx) -> {
+        try (var sockets = mockConstruction(DatagramSocket.class, (socket, ctx) -> {
             when(socket.getLocalPort()).thenReturn(12341);
-            org.mockito.Mockito.doThrow(new java.io.IOException("private-error")).when(socket)
-                    .receive(any(java.net.DatagramPacket.class));
+            doThrow(new IOException("private-error")).when(socket)
+                    .receive(any(DatagramPacket.class));
         })) {
             var result = gateway.startSession(context("GB28181", "UDP", "LIVE", true));
             assertThat(result.sessionState()).isEqualTo("INTERRUPTED");
@@ -346,11 +352,37 @@ class MediaSessionEvidenceTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"SPEED,UNSUPPORTED", "SEEK,UNSUPPORTED", "PAUSE,OBSERVATION_MISSING", "RESUME,OBSERVATION_MISSING"})
+    void replayControlReportsOnlyImplementedAndAcknowledgedActions(String action, String expected) {
+        var upper = gbRoute();
+        upper.remoteRtpPort = 12340;
+        var failure = new AtomicReference<String>();
+        try (var sockets = mockConstruction(DatagramSocket.class, (socket, ctx) -> {
+            when(socket.getLocalPort()).thenReturn(12341);
+            doAnswer(call -> {
+                // The reader runs after the dialog is installed and before any media has been received.
+                try {
+                    gateway.controlSession("M1", action, StrictJson.obj().put("rate", 2));
+                } catch (V2Exception ex) {
+                    failure.set(ex.code);
+                }
+                throw new IOException("reader ended");
+            }).when(socket).receive(any(DatagramPacket.class));
+        })) {
+            var replay = context("GB28181", "UDP", "REPLAY", true);
+            replay.mediaInput().putObject("window").put("start", "2026-12-24T01:00:00Z").put("end", "2026-12-24T01:01:00Z");
+            gateway.startSession(replay);
+            assertThat(failure.get()).isEqualTo(expected);
+            assertThat(upper.controlCount).isEqualTo("UNSUPPORTED".equals(expected) ? 0 : 1);
+        }
+    }
+
     @Test
     void invitationExceptionNeverLeaksOrLeavesAMediaLease() {
         var upper = gbRoute();
         upper.failInvite = true;
-        try (var sockets = mockConstruction(java.net.DatagramSocket.class,
+        try (var sockets = mockConstruction(DatagramSocket.class,
                 (socket, ctx) -> when(socket.getLocalPort()).thenReturn(12341))) {
             var result = gateway.startSession(context("GB28181", "UDP", "LIVE", true));
             assertNoCounters(result);
@@ -417,6 +449,7 @@ class MediaSessionEvidenceTest {
         int remoteRtpPort;
         boolean failInvite;
         int byeCount;
+        int controlCount;
 
         @Override public boolean isDeviceRegistered(String deviceGbId) { return registered; }
 
@@ -431,7 +464,10 @@ class MediaSessionEvidenceTest {
         }
 
         @Override public boolean sendBye(String dialogId, int timeoutMs) { byeCount++; return true; }
-        @Override public boolean sendManSrtsp(String id, String method, String extra, int timeoutMs) { return false; }
+        @Override public boolean sendManSrtsp(String id, String method, String extra, int timeoutMs) {
+            controlCount++;
+            return false;
+        }
     }
 
     private static ObjectNode media(String type) {

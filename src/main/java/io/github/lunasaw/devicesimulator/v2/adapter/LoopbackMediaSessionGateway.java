@@ -170,7 +170,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                 boolean confirmed = switch (action) {
                     case "PAUSE" -> upper.sendManSrtsp(dialogId, "PAUSE", "PauseTime: now", 1000);
                     case "RESUME" -> upper.sendManSrtsp(dialogId, "PLAY", "Range: npt=now-", 1000);
-                    case "SPEED", "RATE" -> upper.sendManSrtsp(dialogId, "PLAY", "Scale: " + body.path("rate").asDouble(), 1000);
+                    // The built-in device handles PAUSE / PLAY, but ignores Range and Scale.
                     default -> throw unsupportedControl();
                 };
                 if (!confirmed) throw unconfirmedControl();

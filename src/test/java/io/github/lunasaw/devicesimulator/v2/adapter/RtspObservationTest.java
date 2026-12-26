@@ -13,6 +13,10 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -29,6 +33,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
@@ -44,13 +49,7 @@ class RtspObservationTest {
     @ValueSource(ints = {96, 97})
     void interleavedReaderChecksNegotiatedTrackAndCountsReceiptOnly(int payloadType) throws Exception {
         // Socket is replaced before the handle is constructed. 'x' is an opaque token for a stub RTP parser.
-        String sdp = "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n";
-        String ok = "RTSP/1.0 200 OK\r\n";
-        String replies = ok + "CSeq: 1\r\n\r\n"
-                + ok + "CSeq: 2\r\nContent-Length: " + sdp.length() + "\r\n\r\n" + sdp
-                + ok + "CSeq: 3\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: M1\r\n\r\n"
-                + ok + "CSeq: 4\r\nSession: M1\r\n\r\n";
-        byte[] input = (replies + "$\0\0\1x").getBytes(StandardCharsets.US_ASCII);
+        byte[] input = rtspReplies("RTP/AVP/TCP;unicast;interleaved=0-1", "$\0\0\1x");
         var buffer = new LoopbackProtocolRegistry.SessionMediaBuffer("M1", "D1", "C1", "ONVIF");
         var codedUnit = new SyntheticMediaCodec.DecodedFrame(null, 3, true, true, true, new byte[]{42});
         try (var sockets = mockConstruction(Socket.class, (socket, ctx) -> {
@@ -71,6 +70,53 @@ class RtspObservationTest {
             assertThat(buffer.decodedFrames.get()).isZero();
             if (payloadType == 96) assertThat(buffer.recentDecodedVideoFrames()).hasSize(1);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {8050, 8051})
+    void udpReaderOnlyCountsTheNegotiatedSourcePort(int port) throws Exception {
+        var address = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+        byte[] input = rtspReplies("RTP/AVP/UDP;unicast;client_port=9000-9001;server_port=8050-8051", "");
+        var buffer = new LoopbackProtocolRegistry.SessionMediaBuffer("M1", "D1", "C1", "ONVIF");
+        try (var sockets = mockConstruction(Socket.class, (socket, ctx) -> {
+                 when(socket.getInetAddress()).thenReturn(address);
+                 when(socket.getLocalAddress()).thenReturn(address);
+                 when(socket.getInputStream()).thenReturn(new ByteArrayInputStream(input));
+                 when(socket.getOutputStream()).thenReturn(new ByteArrayOutputStream());
+             });
+             var datagrams = mockConstruction(DatagramSocket.class, (socket, ctx) -> {
+                 when(socket.getLocalPort()).thenReturn(9000);
+                 doAnswer(call -> {
+                     DatagramPacket packet = call.getArgument(0);
+                     packet.setAddress(address);
+                     packet.setPort(port);
+                     packet.setLength(1);
+                     return null;
+                 }).doThrow(new IOException("reader ended")).when(socket).receive(any());
+             });
+             var parser = mockStatic(SyntheticMediaCodec.class);
+             var depacketizer = mockConstruction(SyntheticMediaCodec.H264RtpDepacketizer.class);
+             var handle = new LoopbackSipSupport.RtspClientHandle(STREAM, true, 800, policy)) {
+            parser.when(() -> SyntheticMediaCodec.parseRtpHeader(any(), anyInt()))
+                    .thenReturn(new SyntheticMediaCodec.RtpHeader(96, true, 1, 2, 3, 0));
+            handle.setupAndPlay();
+            handle.receiveInto(buffer, 200);
+            assertThat(buffer.recvPackets.get()).isEqualTo(port == 8050 ? 1 : 0);
+            assertThat(buffer.sentPackets.get()).isZero();
+            assertThat(buffer.decodedFrames.get()).isZero();
+            assertThat(buffer.observedEmptyWindow()).isFalse();
+            assertThat(buffer.readerInterrupted()).isTrue();
+        }
+    }
+
+    private static byte[] rtspReplies(String transport, String opaqueData) {
+        String sdp = "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n";
+        String ok = "RTSP/1.0 200 OK\r\n";
+        String replies = ok + "CSeq: 1\r\n\r\n"
+                + ok + "CSeq: 2\r\nContent-Length: " + sdp.length() + "\r\n\r\n" + sdp
+                + ok + "CSeq: 3\r\nTransport: " + transport + "\r\nSession: M1\r\n\r\n"
+                + ok + "CSeq: 4\r\nSession: M1\r\n\r\n";
+        return (replies + opaqueData).getBytes(StandardCharsets.US_ASCII);
     }
 
     @ParameterizedTest
