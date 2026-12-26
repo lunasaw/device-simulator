@@ -7,7 +7,7 @@ import {
 } from './mock-peer-config';
 import {
   authorize, bindings, channelEntries, controllerActions, deviceTarget, findDevice, findPeer, labOf,
-  managedActions, peerTarget, profiles, resolvePair, type Scene,
+  managedActions, peerTarget, profiles, resolvePair, type DynamicRegistrationEntry, type Scene,
 } from './mock-lab-access';
 import { bindingOwner, checkListener, refresh, registration, registrations, setPower, syncBindings, updateDeviceStatus } from './mock-registrations';
 
@@ -60,7 +60,7 @@ function forSelection(s: Scene, q: Json) {
   if (q.labId) {
     const lab = labOf(s, q.labId);
     const res = resolvePair(s, lab.pair);
-    allowed(matchesPair(q, lab.pair) && (!q.managedPeerId || (res.peer && q.managedPeerId === res.managed.id)));
+    allowed(matchesPair(q, lab.pair) && (!q.managedPeerId || ((res.peer || res.dynamic) && q.managedPeerId === res.managed.id)));
     return res;
   }
   ready(q.peerId && (q.deviceId || q.managedPeerId), '请选择双方或实验室');
@@ -89,7 +89,10 @@ function capability(s: Scene, q: Json, action: string) {
     requireRole(!q.protocol || d.active.protocols.includes(q.protocol));
     supported(!q.networkMode || q.networkMode === d.active.network.mode);
   }
-  if (q.managedPeerId) findPeer(s, q.managedPeerId);
+  if (q.managedPeerId && !current?.dynamic &&
+      !(s.dynamicRegistrations || []).some(d => d.targetId === q.managedPeerId || d.linkedPeerId === q.managedPeerId)) {
+    findPeer(s, q.managedPeerId);
+  }
   if (action === 'quickPair' && (q.deviceId || q.managedPeerId)) {
     const role = q.role ?? peer?.active.role ?? (q.protocol === 'ONVIF' ? 'ONVIF_CLIENT' : 'GB_UPPER');
     const protocol = q.protocol ?? (role === 'ONVIF_CLIENT' ? 'ONVIF' : 'GB28181');
@@ -115,7 +118,7 @@ function capability(s: Scene, q: Json, action: string) {
       return;
     }
     const res = current ?? forSelection(s, q);
-    const actor = managed ? { role: res.role, source: res.peer?.active.source ?? 'LOCAL' } : res.master.active;
+    const actor = managed ? { role: res.role, source: res.peer?.active.source ?? (res.dynamic ? 'EXTERNAL' : 'LOCAL') } : res.master.active;
     requireRole(matches(q, actor, ['source', 'role']));
     if (q.leaseId && res.binding?.leaseId !== q.leaseId) throw new Refusal(410, 'EXPIRED', '租约已失效');
     if (q.version) supported(res.gb && q.version === (res.master.active.version ?? '2016'));
@@ -206,10 +209,12 @@ export function createPeerLab(state: OfflineState) {
   const previews = new Map<string, Json>();
   const faults = new Map<string, Json>();
   const alarms = new Map<string, Json>();
+  const dynamicByScene: Record<string, DynamicRegistrationEntry[]> = {};
   let seq = 100;
   const nextId = () => 'mock-' + ++seq;
   const scene = (sceneId: string): Scene => ({
     sceneId, peers: state.peers[sceneId], devices: state.devices[sceneId], labs: state.labs[sceneId],
+    dynamicRegistrations: (dynamicByScene[sceneId] ??= []),
   });
   const peers = () => Object.values(state.peers).flat();
   const devices = () => Object.values(state.devices).flat();
@@ -382,7 +387,57 @@ export function createPeerLab(state: OfflineState) {
           return page(registrations(s, p, runId).filter(r => matches(q, r.state, ['bindingId', 'gbId'])));
         }
         case 'createPeer': {
-          const cfg = peerConfig(body, s.peers, s.devices, seq + 1);
+          const regRef = body?.registrationRef;
+          const cfg = peerConfig(body, s.peers, s.devices, seq + 1, undefined, { allowRegistrationRef: regRef !== undefined });
+          if (regRef !== undefined) {
+            const master = findPeer(s, cfg.upperPeerId);
+            const dynList = s.dynamicRegistrations || [];
+            const entry = dynList.find(item =>
+              item.sceneId === sceneId &&
+              item.upperPeerId === cfg.upperPeerId &&
+              (item.targetId === regRef.target.id || item.linkedPeerId === regRef.target.id) &&
+              item.leaseId === regRef.leaseId &&
+              item.runId === regRef.runId &&
+              item.upperGeneration === regRef.upperGeneration,
+            );
+            if (!entry || regRef.target.sceneId !== sceneId || entry.deviceGbId !== cfg.gbId ||
+                entry.state !== 'REGISTERED' || Date.parse(entry.expiresAt) <= Date.now() ||
+                master.status.state !== 'READY' || master.status.generation !== entry.upperGeneration) {
+              throw new Refusal(410, 'EXPIRED', '动态注册租约已过期或不属于当前上级代次', '/registrationRef');
+            }
+            if (entry.resolvedRole && entry.resolvedRole !== cfg.role) {
+              throw new Refusal(422, 'ROLE_MISMATCH', '角色冲突：当前租约已确认为 ' + entry.resolvedRole, '/role');
+            }
+            const matchesExisting = s.peers.filter(p =>
+              p.active.source === 'EXTERNAL' &&
+              p.active.gbId === cfg.gbId &&
+              (!p.active.upperPeerId || p.active.upperPeerId === cfg.upperPeerId),
+            );
+            if (matchesExisting.length > 1) {
+              throw new Refusal(409, 'AMBIGUOUS', '存在多个匹配的外部档案，请先清理冲突档案');
+            }
+            if (matchesExisting.length === 1) {
+              const existing = matchesExisting[0];
+              if (existing.active.role !== cfg.role) {
+                throw new Refusal(422, 'ROLE_MISMATCH', '角色冲突：已有外部档案角色为 ' + String(existing.active.role), '/role');
+              }
+              const existingId = String(existing.status.peerId);
+              entry.origin = 'EXTERNAL_PEER';
+              entry.resolvedRole = cfg.role;
+              entry.linkedPeerId = existingId;
+              refresh(s, runId);
+              return finish(peerTarget(sceneId, existingId), { peerId: existingId, effect: 'APPLIED' });
+            }
+            const id = nextId();
+            const p = makePeer(sceneId, id, cfg);
+            s.peers.push(p);
+            entry.origin = 'EXTERNAL_PEER';
+            entry.resolvedRole = cfg.role;
+            entry.linkedPeerId = id;
+            currentScene.peerCount = s.peers.length;
+            refresh(s, runId);
+            return finish(peerTarget(sceneId, id), { peerId: id, effect: 'SAVED' });
+          }
           uniqueIdentity(cfg);
           checkListener(cfg, peers(), devices());
           const id = nextId();
@@ -643,6 +698,13 @@ export function createPeerLab(state: OfflineState) {
             lab = {
               sceneId, labId: nextId(), viewId: body.viewId, pair, openedAt: now(), sessionIds: [],
               captureIds: [], activeFaultIds: [], subscriptionIds: [], bindingId: res.binding?.bindingId,
+              ...(res.dynamic ? {
+                runId: res.dynamic.runId,
+                upperGeneration: res.dynamic.upperGeneration,
+                leaseId: res.dynamic.leaseId,
+                origin: res.dynamic.origin,
+                resolvedRole: (res.dynamic.resolvedRole ?? pair.managedRole) as 'GB_DEVICE' | 'GB_LOWER' | undefined,
+              } : {}),
               externalView: (res.master.active.source === 'EXTERNAL' ? 'UNSELECTED' : 'NOT_APPLICABLE') as unknown as DS2Lab['externalView'],
             };
             s.labs.push(lab);
@@ -685,12 +747,15 @@ export function createPeerLab(state: OfflineState) {
           const lab = labOf(s, labId);
           const res = resolvePair(s, lab.pair);
           const entry = authorize(res, action, body);
-          const { device, controller, managed, binding, gb } = res;
-          const d = device!;
-          const channel = d.status.channels?.find(c => c.channelId === entry?.target.id);
+          const { device, dynamic, controller, managed, binding, gb } = res;
+          const d = device;
+          const channel = d?.status.channels?.find(c => c.channelId === entry?.target.id);
           const control = (target: DS2Target, extra: Partial<DS2Operation> = {}) => {
-            const op = accept(target, { peerId: controller.id, deviceId: managed.id, initiatedBy: 'LOCAL_CONTROLLER', ...extra });
-            record(op, controller, target, action, 'REQUEST', { bindingId: binding?.bindingId });
+            const op = accept(target, { peerId: controller.id, deviceId: d ? managed.id : undefined, initiatedBy: 'LOCAL_CONTROLLER', ...extra });
+            record(op, controller, target, action, 'REQUEST', {
+              bindingId: binding?.bindingId,
+              ...(dynamic ? { leaseId: dynamic.leaseId, upperGeneration: dynamic.upperGeneration, origin: dynamic.origin } : {}),
+            });
             return op;
           };
           if (action === 'query') {
@@ -698,26 +763,36 @@ export function createPeerLab(state: OfflineState) {
             const catalog = ['CATALOG', 'PROFILES'].includes(body.type);
             supported(catalog || ['DEVICE_INFO', 'STATUS', 'SERVICES', 'CAPABILITIES', 'TIME', 'PTZ_STATUS'].includes(body.type));
             const entries = catalog ? channelEntries(res) : body.type === 'PTZ_STATUS' ?
-              [{ ...entry, pose: channel?.ptz }] : [{ target: managed, name: d.active.name, online: true,
+              [{ ...entry, pose: channel?.ptz ?? { pose: { panDeg: 0, tiltDeg: 0, zoom: 1 }, moving: false, direction: 'STOP', speed: 0, presets: [] } }]
+              : [{ target: managed, name: d?.active.name ?? res.peer?.active.name ?? dynamic?.deviceGbId ?? managed.id, online: true,
                 fields: [{ key: 'protocol', value: lab.pair.protocol }, { key: 'type', value: body.type }] }];
             const op = control(managed);
-            results.set(op.operationId, { operationId: op.operationId, type: body.type, entries, total: entries.length, complete: true });
+            results.set(op.operationId, {
+              operationId: op.operationId, type: body.type, entries, total: entries.length,
+              complete: dynamic && catalog ? (dynamic.catalogComplete ?? true) : true,
+              ...(dynamic ? { leaseId: dynamic.leaseId, upperGeneration: dynamic.upperGeneration } : {}),
+            });
             return receipt(op, false);
           }
           if (action === 'remotePtz') {
-            move(channel!, body);
+            if (channel) move(channel, body);
+            else {
+              supported(['GOTO', 'STOP', 'MOVE'].includes(body.action));
+              fields(body, body.action === 'GOTO' ? ['action', 'pose'] : body.action === 'MOVE' ?
+                ['action', 'pan', 'tilt', 'zoom', 'timeoutMs'] : ['action']);
+            }
             return receipt(control(entry!.target), false);
           }
           if (action === 'remoteDevice') {
             fields(body, body.action === 'SET_TIME' ? ['action', 'at'] : body.action === 'FACTORY_RESET' ? ['action', 'confirm'] : ['action']);
             supported(['SET_TIME', 'RESTART'].includes(body.action));
             if (body.action === 'SET_TIME') check(Number.isFinite(Date.parse(body.at)), '/at');
-            const preview = plan(managed, [d.revision, d.status.generation, res.master.status.generation, binding?.leaseId, lab.sessionIds]);
+            const preview = plan(managed, [d!.revision, d!.status.generation, res.master.status.generation, binding?.leaseId, lab.sessionIds]);
             if (preview) return preview;
             if (body.action === 'RESTART') {
-              d.status.generation = Number(d.status.generation) + 1;
-              syncDevice(d, true);
-            } else d.status.deviceTime = body.at;
+              d!.status.generation = Number(d!.status.generation) + 1;
+              syncDevice(d!, true);
+            } else d!.status.deviceTime = body.at;
             return receipt(control(managed), false);
           }
           if (action === 'subscribe') {
@@ -740,7 +815,7 @@ export function createPeerLab(state: OfflineState) {
           // Simulate a complete local observation window only under a matching, active channel fault.
           // No sender, decoder or presentation data is available in this transport.
           const deadline = Date.now() + windowMs;
-          const loss = [...faults.values()].some(f => f.sceneId === sceneId && f.deviceId === managed.id &&
+          const loss = !!d && [...faults.values()].some(f => f.sceneId === sceneId && f.deviceId === managed.id &&
             f.channelId === entry!.target.id && f.expiresAt >= deadline);
           const issue = loss ? { code: 'TIMEOUT', message: '离线 Mock 模拟断流', phase: 'FIRST_PACKET',
             retryable: true, next: '恢复断流故障' } : undefined;
@@ -752,11 +827,12 @@ export function createPeerLab(state: OfflineState) {
           ) as unknown as DS2Session['stages'];
           const op = control(entry!.target, { sessionId: id, state: loss ? 'FAILED' : 'UNCONFIRMED',
             effect: loss ? 'PARTIAL' : 'UNKNOWN', issue, stages, mediaEngine: 'BUILTIN' });
-          sessions.push({ runId, sceneId, labId, sessionId: id, generation: Number(d.status.generation),
+          sessions.push({ runId, sceneId, labId, sessionId: id, generation: Number(d?.status.generation ?? 1),
             operationId: op.operationId, target: entry!.target, peerId: controller.id, initiatedBy: 'LOCAL_CONTROLLER',
             type: 'LIVE', protocol: lab.pair.protocol, transport: body.transport ?? (gb ? 'UDP' : 'RTSP_TCP'),
             mediaEngine: 'BUILTIN', state: loss ? 'FAILED' : 'NEGOTIATING', stream: body.media.stream ?? 'MAIN',
-            bindingId: binding?.bindingId, leaseId: binding?.leaseId, profileToken: entry!.profileToken,
+            bindingId: binding?.bindingId, leaseId: binding?.leaseId, upperGeneration: dynamic?.upperGeneration,
+            profileToken: entry!.profileToken,
             receiverObservation: loss ? 'OBSERVED' : 'UNAVAILABLE', issue, startedAt: now(), stages });
           lab.sessionIds.push(id);
           return receipt(op, false);
@@ -900,5 +976,170 @@ export function createPeerLab(state: OfflineState) {
         error: { code: e.code, message: e.message, field: e.field, phase: 'VALIDATE', retryable: false, next: '请核对请求和当前配置', ...e.extra } });
     }
   }
-  return { handle, initScene, syncDevice, checkDeviceListener };
+  function registerExternalDynamic(input: {
+    sceneId: string;
+    upperPeerId: string;
+    deviceGbId: string;
+    targetId?: string;
+    resolvedRole?: 'GB_DEVICE' | 'GB_LOWER';
+    remoteAddress?: { ip: string; port: number };
+    transport?: 'UDP' | 'TCP';
+    authenticated?: boolean;
+    expiresSeconds?: number;
+    catalogComplete?: boolean;
+    catalogChannels?: DynamicRegistrationEntry['catalogChannels'];
+  }): DynamicRegistrationEntry {
+    const s = scene(input.sceneId);
+    const master = findPeer(s, input.upperPeerId);
+    const upperGeneration = Number(master.status.generation || 1);
+    const targetId = input.targetId || nextId();
+    const bindingId = 'dyn-bind-' + ++seq;
+    const leaseId = 'dyn-lease-' + ++seq;
+    const timestamp = now();
+    const entry: DynamicRegistrationEntry = {
+      targetId,
+      sceneId: input.sceneId,
+      upperPeerId: input.upperPeerId,
+      deviceGbId: input.deviceGbId,
+      bindingId,
+      leaseId,
+      runId,
+      upperGeneration,
+      origin: 'DYNAMIC_EXTERNAL',
+      resolvedRole: input.resolvedRole,
+      authenticated: input.authenticated ?? master.active.authMode === 'DIGEST',
+      state: 'REGISTERED',
+      heartbeat: 'FRESH',
+      remoteAddress: input.remoteAddress ?? { ip: '127.0.0.50', port: 15060 },
+      transport: input.transport ?? 'UDP',
+      expiresAt: new Date(Date.now() + (input.expiresSeconds ?? 3600) * 1000).toISOString(),
+      lastHeartbeatAt: timestamp,
+      lastAckAt: timestamp,
+      alarmCount: 0,
+      catalogComplete: input.catalogComplete,
+      catalogChannels: input.catalogChannels ?? [],
+    };
+    s.dynamicRegistrations!.push(entry);
+    const evIdSeq = state.nextSequence();
+    state.events[input.sceneId].push({
+      evidenceId: 'ev-' + evIdSeq,
+      seq: evIdSeq,
+      runId,
+      sceneId: input.sceneId,
+      at: timestamp,
+      elapsedMs: 4,
+      actor: peerTarget(input.sceneId, targetId),
+      recipient: peerTarget(input.sceneId, input.upperPeerId),
+      observation: 'RECEIVED',
+      protocol: 'SIP',
+      phase: 'REGISTER',
+      bindingId,
+      leaseId,
+      upperGeneration,
+      origin: 'DYNAMIC_EXTERNAL',
+      fields: [{ key: 'gbId', value: input.deviceGbId }],
+      message: '动态注册 REGISTER 200 OK',
+    });
+    refresh(s, runId);
+    return entry;
+  }
+
+  function expireExternalDynamic(sceneId: string, leaseId: string) {
+    const s = scene(sceneId);
+    const entry = (s.dynamicRegistrations || []).find(item => item.leaseId === leaseId);
+    if (!entry) return;
+    entry.state = 'EXPIRED';
+    entry.heartbeat = 'STALE';
+    entry.expiresAt = new Date(Date.now() - 1000).toISOString();
+    refresh(s, runId);
+  }
+
+  function recordExternalInboundSession(input: {
+    sceneId: string;
+    deviceId?: string;
+    managedPeerId?: string;
+    channelId: string;
+    peerId: string;
+    protocol: 'GB28181' | 'ONVIF';
+    labId?: string;
+    sender?: { packets: number; bytes: number; kbps: number; firstPacketAt?: string };
+    transport?: 'UDP' | 'TCP' | 'RTSP_TCP' | 'RTSP_UDP';
+  }): DS2Session {
+    const sessionId = 'inb-' + ++seq;
+    const target: DS2Target = input.deviceId
+      ? { kind: 'CHANNEL', id: input.channelId, channelId: input.channelId, sceneId: input.sceneId, deviceId: input.deviceId }
+      : { kind: 'CHANNEL', id: input.channelId, channelId: input.channelId, sceneId: input.sceneId, peerId: input.managedPeerId };
+    const op = state.makeOp('play', {
+      sceneId: input.sceneId,
+      peerId: input.peerId,
+      deviceId: input.deviceId,
+      labId: input.labId,
+      sessionId,
+      initiatedBy: 'EXTERNAL_INBOUND',
+      mediaEngine: 'BUILTIN',
+      state: 'UNCONFIRMED',
+      effect: 'APPLIED',
+      targets: [target],
+    });
+    const stages = [
+      { phase: 'SIGNAL', state: 'SUCCEEDED', elapsedMs: 12 },
+      { phase: 'SEND', state: input.sender ? 'SUCCEEDED' : 'UNCONFIRMED', elapsedMs: 18 },
+      { phase: 'FIRST_PACKET', state: 'UNCONFIRMED' },
+      { phase: 'DECODE', state: 'UNCONFIRMED' },
+      { phase: 'PRESENT', state: 'UNCONFIRMED' },
+    ] as unknown as DS2Session['stages'];
+    const session: DS2Session = {
+      runId,
+      sessionId,
+      operationId: op.operationId,
+      sceneId: input.sceneId,
+      generation: 1,
+      ...(input.labId ? { labId: input.labId } : {}),
+      target,
+      type: 'LIVE',
+      peerId: input.peerId,
+      state: 'ACTIVE',
+      stages,
+      ...(input.sender ? { sender: input.sender } : {}),
+      stream: 'MAIN',
+      startedAt: now(),
+      protocol: input.protocol,
+      transport: input.transport ?? (input.protocol === 'ONVIF' ? 'RTSP_TCP' : 'UDP'),
+      receiverObservation: 'UNAVAILABLE',
+      initiatedBy: 'EXTERNAL_INBOUND',
+      mediaEngine: 'BUILTIN',
+    };
+    state.sessions[input.sceneId].push(session);
+    const evIdSeq = state.nextSequence();
+    state.events[input.sceneId].push({
+      evidenceId: 'ev-' + evIdSeq,
+      seq: evIdSeq,
+      runId,
+      sceneId: input.sceneId,
+      at: now(),
+      elapsedMs: 12,
+      actor: peerTarget(input.sceneId, input.peerId),
+      recipient: target,
+      observation: 'RECEIVED',
+      protocol: input.protocol === 'ONVIF' ? 'RTSP' : 'SIP',
+      phase: 'SIGNAL',
+      operationId: op.operationId,
+      sessionId,
+      ...(input.labId ? { labId: input.labId } : {}),
+      initiatedBy: 'EXTERNAL_INBOUND',
+      fields: [],
+      message: input.protocol === 'ONVIF' ? '外部入站 RTSP PLAY' : '外部入站 INVITE / ACK',
+    });
+    return session;
+  }
+
+  return {
+    handle,
+    initScene,
+    syncDevice,
+    checkDeviceListener,
+    registerExternalDynamic,
+    expireExternalDynamic,
+    recordExternalInboundSession,
+  };
 }

@@ -165,3 +165,70 @@ test('opens the selected local registration without a default channel and saves 
   await expect(address).toHaveValue('127.0.0.6');
   expect(errors).toEqual([]);
 });
+
+test('supports external GB direct/passive creation and adaptive C2 external-controller observation on both viewports', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+
+  await page.goto('/peers?mock=1');
+  // 1. Create external GB_UPPER with direct address (rejecting 0.0.0.0 first)
+  await page.getByTestId('create-peer-btn').click();
+  const dialog = page.getByRole('dialog', { name: '新建测试端或保存外部目标' });
+  await dialog.getByText('外部连接（仅保存引用）').click();
+  await dialog.getByTestId('peer-name').fill('外部直连上级丙');
+  await dialog.getByTestId('peer-target-mode').getByText('获准直连地址', { exact: true }).click();
+  await dialog.getByTestId('peer-address-ip').fill('0.0.0.0');
+  await dialog.getByTestId('peer-address-port').fill('5066');
+  await dialog.getByRole('button', { name: '创 建' }).click();
+  // Rejected locally; dialog stays open
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId('peer-address-ip').fill('127.0.0.15');
+  await dialog.getByRole('button', { name: '创 建' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('外部直连上级丙', { exact: true })).toBeVisible();
+  await expect(page.getByText('127.0.0.15:5066')).toBeVisible();
+
+  // 2. Create passive external GB_DEVICE bound to local upper
+  await page.getByTestId('create-peer-btn').click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByText('外部连接（仅保存引用）').click();
+  await dialog.getByTestId('peer-role').click();
+  await page.locator('.ant-select-item-option-content:visible').filter({ hasText: 'GB_DEVICE' }).click();
+  await dialog.getByTestId('peer-name').fill('被动外部枪机丁');
+  await dialog.getByTestId('peer-target-mode').getByText('被动注册引用', { exact: true }).click();
+  await dialog.getByTestId('peer-upper-peer-id').click();
+  await page.locator('.ant-select-item-option-content:visible').filter({ hasText: '本地测试上级甲' }).click();
+  await dialog.getByTestId('peer-gb-id').fill('34020000001320000511');
+  await dialog.getByRole('button', { name: '创 建' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('被动外部枪机丁', { exact: true })).toBeVisible();
+
+  // 3. Open Protocol Lab -> verify 4-group modal sections and C2 external controller adaptive UI
+  await navTo(page, '协议实验室');
+  await page.getByTestId('lab-new-tab-btn').click();
+  const pairing = page.getByRole('dialog', { name: '新建或快速配对调试会话' });
+  await pairing.locator('.ant-select-selector').filter({ hasText: '选择设备或下级' }).click();
+  await expect(page.locator('.ant-select-item-group:visible').filter({ hasText: '本地模拟设备' })).toBeVisible();
+  await expect(page.locator('.ant-select-item-group:visible').filter({ hasText: '外部设备或下级' })).toBeVisible();
+  await page.locator('.ant-select-item-option-content:visible').filter({ hasText: 'IPC-001' }).click();
+  await pairing.locator('.ant-select-selector').filter({ hasText: '选择主控端' }).click();
+  await page.locator('.ant-select-item-option-content:visible').filter({ hasText: '外部上级乙' }).click();
+  await pairing.getByRole('button', { name: '进入调试' }).click();
+  await expect(pairing).toBeHidden();
+
+  if ((page.viewportSize()?.width ?? 1440) < 768) {
+    await page.getByText(/测试端侧/).click();
+  }
+  const rightPane = page.getByTestId('lab-right-pane');
+  await expect(rightPane.getByTestId('lab-external-guidance')).toBeVisible();
+  await expect(rightPane.getByTestId('lab-external-diagnostic-view')).toBeVisible();
+  await expect(rightPane.getByTestId('lab-inbound-sessions')).toBeVisible();
+  await expect(rightPane.getByTestId('lab-play-btn')).toHaveCount(0);
+  await expect(rightPane.getByRole('button', { name: /验证首包超时/ })).toHaveCount(0);
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+  expect(overflow).toBe(false);
+  expect(errors).toEqual([]);
+});

@@ -2,8 +2,9 @@
 import { computed, watch } from 'vue';
 import type { DS2Peer } from '@/api/types';
 import AdvertisedIpField from '@/components/AdvertisedIpField.vue';
+import { readPeerId, readPeerName, readPeerRole, readPeerSource } from '@/components/deviceCreateContract';
 import LowerSharing from './LowerSharing.vue';
-import { draftFor, roles, type PeerDraft, type Credential, type Endpoint, type Role } from './peerConfig';
+import { clearExclusiveTargets, draftFor, roles, type PeerDraft, type Credential, type Endpoint, type Role } from './peerConfig';
 
 const props = defineProps<{
   draft: PeerDraft; peer?: DS2Peer; sceneId: string; peers: DS2Peer[];
@@ -14,6 +15,10 @@ const d = computed(() => props.draft);
 const local = computed(() => d.value.source === 'LOCAL');
 const gb = computed(() => d.value.role.startsWith('GB_'));
 const upper = computed(() => local.value && d.value.role === 'GB_UPPER');
+const passiveSupported = computed(() => !local.value && (d.value.role === 'GB_DEVICE' || d.value.role === 'GB_LOWER'));
+const localUppers = computed(() =>
+  props.peers.filter(p => readPeerSource(p) === 'LOCAL' && readPeerRole(p) === 'GB_UPPER'),
+);
 const visibleRoles = computed(() => (Object.keys(roles) as Role[]).filter(r => !local.value || !r.endsWith('_DEVICE')));
 const aliasOptions = computed(() => props.credentials.map(c => ({
   value: c.credentialRef, label: c.alias + ' · ' + c.credentialRef + (c.ready ? '' : '（不可用）'), disabled: !c.ready,
@@ -22,6 +27,9 @@ watch(() => [d.value.source, d.value.role], () => {
   if (props.peer) return;
   const role = visibleRoles.value.includes(d.value.role) ? d.value.role : 'GB_UPPER';
   Object.assign(d.value, draftFor(undefined, d.value.source, role), { name: d.value.name });
+});
+watch(() => d.value.targetMode, () => {
+  clearExclusiveTargets(d.value);
 });
 watch(() => d.value.passwordAction, () => { d.value.password = ''; });
 </script>
@@ -51,31 +59,54 @@ watch(() => d.value.passwordAction, () => { d.value.password = ''; });
     </a-form-item>
     <template v-if="!local">
       <a-form-item label="外部目标">
-        <a-radio-group v-model:value="d.targetMode">
+        <a-radio-group v-model:value="d.targetMode" data-testid="peer-target-mode">
           <a-radio value="ALIAS">获准别名</a-radio>
-          <a-radio v-if="gb || d.role === 'ONVIF_DEVICE'" value="ADDRESS" :disabled="gb">直接地址</a-radio>
-          <a-radio v-if="gb && d.role !== 'GB_UPPER'" value="PASSIVE" disabled>被动注册</a-radio>
+          <a-radio v-if="gb || d.role === 'ONVIF_DEVICE'" value="ADDRESS">获准直连地址</a-radio>
+          <a-radio v-if="passiveSupported" value="PASSIVE">被动注册引用</a-radio>
         </a-radio-group>
-        <div v-if="gb" class="ds-caption mt-1">尚未启用国标直连与动态租约。仅维护本地档案，不代外部对象执行操作。</div>
+        <div v-if="gb" class="ds-caption mt-1">
+          获准别名、获准直连地址、被动注册（仅外部设备/下级）三者互斥；切换模式自动清理互斥字段，仅维护本地档案。
+        </div>
       </a-form-item>
       <a-form-item v-if="d.targetMode === 'ALIAS'" label="目标别名（targetRef）" required>
         <a-auto-complete v-model:value="d.targetRef" data-testid="peer-target-ref"
           :options="endpoints.filter(e => e.role === d.role).map(e => ({ value: e.targetRef, label: e.alias || e.targetRef }))" />
       </a-form-item>
-      <template v-else-if="!gb && d.role === 'ONVIF_DEVICE'">
+      <template v-else-if="d.targetMode === 'ADDRESS' && gb">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3">
+          <a-form-item label="目标 IPv4" required>
+            <a-input v-model:value="d.address.ip" data-testid="peer-address-ip" placeholder="例如：127.0.0.1（禁止 0.0.0.0）" />
+          </a-form-item>
+          <a-form-item label="端口" required>
+            <a-input-number v-model:value="d.address.port" data-testid="peer-address-port" :min="1" :max="65535" class="w-full" placeholder="例如：5060" />
+          </a-form-item>
+        </div>
+        <div class="ds-caption -mt-2 mb-3">仅接受获准可达的 IPv4 与端口，禁止 0.0.0.0。</div>
+      </template>
+      <template v-else-if="d.targetMode === 'ADDRESS' && !gb && d.role === 'ONVIF_DEVICE'">
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-x-3">
           <a-form-item label="传输">
             <a-select v-model:value="d.address.scheme" :options="['HTTP','HTTPS'].map(value => ({value}))" />
           </a-form-item>
           <a-form-item label="设备 IPv4" required><a-input v-model:value="d.address.ip" data-testid="peer-address-ip" /></a-form-item>
-          <a-form-item label="端口" required><a-input-number v-model:value="d.address.port" :min="1" :max="65535" class="w-full" /></a-form-item>
+          <a-form-item label="端口" required><a-input-number v-model:value="d.address.port" data-testid="peer-address-port" :min="1" :max="65535" class="w-full" /></a-form-item>
         </div>
         <a-form-item label="服务路径"><a-input v-model:value="d.address.path" placeholder="/onvif/device_service" /></a-form-item>
       </template>
+      <template v-else-if="d.targetMode === 'PASSIVE' && passiveSupported">
+        <a-form-item label="所属本地国标上级（upperPeerId）" required>
+          <a-select v-model:value="d.upperPeerId" data-testid="peer-upper-peer-id" placeholder="选择接收该外部注册的本地上级">
+            <a-select-option v-for="up in localUppers" :key="readPeerId(up)" :value="readPeerId(up)">
+              {{ readPeerName(up) }} · {{ readPeerId(up) }}
+            </a-select-option>
+          </a-select>
+          <div class="ds-caption mt-1">被动注册引用不填目标别名或直连地址，须在下方填写 20 位国标编码。</div>
+        </a-form-item>
+      </template>
     </template>
     <div v-if="gb" class="grid grid-cols-1 sm:grid-cols-2 gap-x-3">
-      <a-form-item label="国标编码（20 位）">
-        <a-input v-model:value="d.gbId" :placeholder="local ? '留空自动分配' : '选填'" data-testid="peer-gb-id" />
+      <a-form-item label="国标编码（20 位）" :required="!local && d.targetMode === 'PASSIVE'">
+        <a-input v-model:value="d.gbId" :placeholder="!local && d.targetMode === 'PASSIVE' ? '被动注册必填 20 位国标编码' : local ? '留空自动分配' : '选填'" data-testid="peer-gb-id" />
       </a-form-item>
       <a-form-item label="域（realm）">
         <a-input v-model:value="d.realm" :maxlength="64" :placeholder="upper ? '默认取国标编码前 10 位' : '选填'" data-testid="peer-realm" />

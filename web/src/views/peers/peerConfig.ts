@@ -35,18 +35,37 @@ export type PeerDraft = Omit<PeerConfig, 'passwordConfigured' | 'credentialReady
   uppers: Upper[]; sharedSources: SharedSource[];
 };
 
+export function clearExclusiveTargets(d: PeerDraft) {
+  const onvifDevice = d.role === 'ONVIF_DEVICE';
+  if (d.targetMode === 'ALIAS') {
+    d.address = onvifDevice ? { scheme: 'HTTP', ip: '' } : { ip: '' };
+    d.upperPeerId = undefined;
+  } else if (d.targetMode === 'ADDRESS') {
+    d.targetRef = undefined;
+    d.upperPeerId = undefined;
+    d.address = onvifDevice
+      ? { scheme: d.address.scheme || 'HTTP', ip: d.address.ip || '', port: d.address.port, path: d.address.path }
+      : { ip: d.address.ip || '', port: d.address.port };
+  } else {
+    d.targetRef = undefined;
+    d.address = { ip: '' };
+  }
+}
+
 export function draftFor(peer?: DS2Peer, source: Source = 'LOCAL', role: Role = 'GB_UPPER'): PeerDraft {
   const s = peer?.saved as unknown as PeerConfig | undefined;
+  const resolvedRole = s?.role || role;
   // Project read fields explicitly. No read-back secret or mask ever becomes an input.
   return {
-    name: s?.name || '', source: s?.source || source, role: s?.role || role,
-    network: { mode: 'SHARED_IP', ...(!s && role === 'GB_UPPER' && { sipPort: 15061 }), ...s?.network },
+    name: s?.name || '', source: s?.source || source, role: resolvedRole,
+    network: { mode: 'SHARED_IP', ...(!s && resolvedRole === 'GB_UPPER' && { sipPort: 15061 }), ...s?.network },
     gbId: s?.gbId, realm: s?.realm, version: s?.version, responsePolicy: s?.responsePolicy || 'STANDARD',
     autoStart: s?.autoStart ?? false, profiles: s?.profiles ? [...s.profiles] : undefined,
     registrationPolicy: s?.registrationPolicy || 'OPEN', authMode: s?.authMode || 'DIGEST',
     allowlistRef: s?.allowlistRef, credentialRef: s?.credentialRef, password: '', passwordAction: s ? 'KEEP' : 'REPLACE',
     targetMode: s?.address ? 'ADDRESS' : s?.upperPeerId ? 'PASSIVE' : 'ALIAS',
-    address: { scheme: 'HTTP', ip: '', ...s?.address }, targetRef: s?.targetRef, transport: s?.transport,
+    address: resolvedRole === 'ONVIF_DEVICE' ? { scheme: 'HTTP', ip: '', ...s?.address } : { ip: '', ...s?.address },
+    targetRef: s?.targetRef, transport: s?.transport,
     upperPeerId: s?.upperPeerId, sharedSources: (s?.sharedSources || []).map(row => ({ ...row })),
     uppers: (s?.uppers || []).map(u => ({ ...u, grants: u.grants?.map(g => ({ ...g })) })),
   };
@@ -113,7 +132,7 @@ export function writeConfig(d: PeerDraft, peer?: DS2Peer): Record<string, unknow
   if (peer && (peer.saved.source !== source || peer.saved.role !== role)) throw new Error('不能修改来源或角色');
   const local = source === 'LOCAL';
   const isGb = role.startsWith('GB_');
-  const out: Record<string, unknown> = { name, source, role, credentialRef };
+  const out: Record<string, unknown> = { name, source, role, ...(credentialRef && { credentialRef }) };
   if (local) {
     if (role === 'GB_DEVICE' || role === 'ONVIF_DEVICE') throw new Error('请从设备管理创建本地设备');
     const { mode, listenerId, sipPort, transport, soapPort, rtspPort, discoveryPort } = d.network;
@@ -132,22 +151,46 @@ export function writeConfig(d: PeerDraft, peer?: DS2Peer): Record<string, unknow
     const targetRef = clean(d.targetRef);
     if (!targetRef || !identifier.test(targetRef)) throw new Error('请输入已批准的目标别名（targetRef）');
     out.targetRef = targetRef;
-  } else if (d.targetMode === 'ADDRESS' && role === 'ONVIF_DEVICE') {
-    const { ip, port: servicePort, scheme } = d.address;
-    const path = clean(d.address.path);
-    if (!validAdvertisedIp(ip.trim()) || !port(servicePort)) throw new Error('请检查目标地址 /address/ip 和端口');
-    if (path && !/^\/[A-Za-z0-9_./-]+$/.test(path)) throw new Error('请填写不含凭据的 ONVIF 服务路径');
-    out.address = { ip: ip.trim(), port: servicePort, scheme, path };
+  } else if (d.targetMode === 'ADDRESS') {
+    if (role === 'ONVIF_DEVICE') {
+      const { ip, port: servicePort, scheme } = d.address;
+      const path = clean(d.address.path);
+      if (!validAdvertisedIp(ip.trim()) || !port(servicePort)) throw new Error('请检查目标地址 /address/ip 和端口');
+      if (path && !/^\/[A-Za-z0-9_./-]+$/.test(path)) throw new Error('请填写不含凭据的 ONVIF 服务路径');
+      out.address = { ip: ip.trim(), port: servicePort, scheme, ...(path && { path }) };
+    } else if (isGb) {
+      const ip = (d.address.ip || '').trim();
+      const servicePort = d.address.port;
+      if (!validAdvertisedIp(ip) || !port(servicePort)) {
+        throw new Error('请填写合法可达的 IPv4（禁止 0.0.0.0）与 1–65535 端口');
+      }
+      out.address = { ip, port: servicePort };
+    } else {
+      throw new Error('该角色仅支持获准目标别名（targetRef）');
+    }
+  } else if (d.targetMode === 'PASSIVE') {
+    if (role !== 'GB_DEVICE' && role !== 'GB_LOWER') {
+      throw new Error('仅外部国标设备或国标下级平台支持被动注册引用');
+    }
+    const upperPeerId = clean(d.upperPeerId);
+    if (!upperPeerId || !identifier.test(upperPeerId)) throw new Error('请选择所属本地国标上级');
+    const passiveGbId = clean(d.gbId);
+    if (!passiveGbId || !gb.test(passiveGbId)) throw new Error('被动注册必须填写 20 位国标编码');
+    out.upperPeerId = upperPeerId;
   } else {
-    throw new Error('当前阶段未启用国标直连或动态租约，请使用获准别名');
+    throw new Error('请选择有效的外部目标配置方式');
   }
-  if (!isGb) return { ...out, profiles: d.profiles };
+  if (!isGb) return { ...out, ...(d.profiles !== undefined && { profiles: d.profiles }) };
   if ((local ? d.network.transport : d.transport) === 'TCP') throw new Error('当前阶段不支持 SIP TCP');
   const gbId = clean(d.gbId);
   if (gbId && !gb.test(gbId)) throw new Error('国标编码须为 20 位数字');
-  Object.assign(out, { gbId, realm: clean(d.realm), version: d.version });
-  if (!local) out.transport = d.transport;
-  else if (peer || d.responsePolicy !== 'STANDARD') out.responsePolicy = d.responsePolicy;
+  if (gbId) out.gbId = gbId;
+  const realm = clean(d.realm);
+  if (realm) out.realm = realm;
+  if (d.version) out.version = d.version;
+  if (!local) {
+    if (d.transport) out.transport = d.transport;
+  } else if (peer || d.responsePolicy !== 'STANDARD') out.responsePolicy = d.responsePolicy;
   if (d.passwordAction === 'CLEAR' && peer) out.clearPassword = true;
   if (d.passwordAction === 'REPLACE' && d.password) {
     if (!d.password.trim() || /^[*•●·]+$/.test(d.password.trim()) || d.password.length > 512)

@@ -137,7 +137,7 @@ export function syncBindings(s: Scene, owner: Owner, nextId: () => string, start
 
 export function registrations(s: Scene, master: DS2Peer, runId: string) {
   const owners: Owner[] = [...s.devices, ...s.peers.filter(p => p.active.role === 'GB_LOWER' && p.active.source === 'LOCAL')];
-  return owners.flatMap(o => bindings(o).filter(b => b.peerId === master.status.peerId).map(b => {
+  const localRows = owners.flatMap(o => bindings(o).filter(b => b.peerId === master.status.peerId).map(b => {
     const active = b.state === 'REGISTERED';
     return {
       runId, target: bindingOwner(o), state: b, origin: origin(o), resolvedRole: o.status.deviceId ? 'GB_DEVICE' : 'GB_LOWER',
@@ -146,6 +146,47 @@ export function registrations(s: Scene, master: DS2Peer, runId: string) {
       transport: b.transport, lastHeartbeatAt: b.lastHeartbeatAt, expiresAt: b.expiresAt, catalogComplete: false,
     };
   }));
+  const dynamicRows = (s.dynamicRegistrations || [])
+    .filter(entry => entry.upperPeerId === master.status.peerId)
+    .map(entry => {
+      const active = entry.state === 'REGISTERED';
+      const targetId = entry.linkedPeerId || entry.targetId;
+      return {
+        runId: entry.runId,
+        target: peerTarget(s.sceneId, targetId),
+        state: {
+          bindingId: entry.bindingId,
+          peerId: entry.upperPeerId,
+          generation: 1,
+          gbId: entry.deviceGbId,
+          state: entry.state,
+          heartbeat: entry.heartbeat,
+          lastAckAt: entry.lastAckAt,
+          lastHeartbeatAt: entry.lastHeartbeatAt,
+          expiresAt: entry.expiresAt,
+          upperGeneration: entry.upperGeneration,
+          leaseId: active ? entry.leaseId : undefined,
+          transport: entry.transport,
+          sharedChannels: entry.catalogChannels.map(ch => ({ channelId: String(ch.target.id), gbId: ch.sharedCode })),
+        },
+        origin: entry.origin,
+        ...(entry.resolvedRole ? { resolvedRole: entry.resolvedRole } : {}),
+        authenticated: entry.authenticated,
+        channelCount: active ? entry.catalogChannels.length : 0,
+        upperPeerId: entry.upperPeerId,
+        deviceGbId: entry.deviceGbId,
+        remoteAddress: entry.remoteAddress,
+        transport: entry.transport,
+        upperGeneration: entry.upperGeneration,
+        leaseId: active ? entry.leaseId : undefined,
+        expiresAt: entry.expiresAt,
+        lastHeartbeatAt: entry.lastHeartbeatAt,
+        alarmCount: entry.alarmCount,
+        ...(entry.catalogComplete !== undefined ? { catalogComplete: entry.catalogComplete } : {}),
+        ...(entry.catalogChannels.length ? { catalogChannels: entry.catalogChannels } : {}),
+      };
+    });
+  return [...localRows, ...dynamicRows];
 }
 
 export function refresh(s: Scene, runId: string, onTimeout?: (owner: Owner, binding: Binding) => void) {
@@ -158,6 +199,15 @@ export function refresh(s: Scene, runId: string, onTimeout?: (owner: Owner, bind
         onTimeout?.(o, b);
         expire(b);
       }
+    }
+  }
+  for (const entry of s.dynamicRegistrations || []) {
+    if (entry.state !== 'REGISTERED') continue;
+    const master = s.peers.find(p => p.status.peerId === entry.upperPeerId);
+    if (master?.status.state !== 'READY' || master.status.generation !== entry.upperGeneration ||
+        Date.parse(entry.expiresAt) <= Date.now()) {
+      entry.state = 'EXPIRED';
+      entry.heartbeat = 'STALE';
     }
   }
   for (const p of s.peers) {

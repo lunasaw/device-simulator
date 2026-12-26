@@ -152,6 +152,9 @@ export interface OfflineMockController {
   transport: DS2Transport;
   requestLog: Array<{ operationId: string; method: string; url: string; headers: Record<string, string>; body?: unknown }>;
   reset(): void;
+  registerExternalDynamic: ReturnType<typeof createPeerLab>['registerExternalDynamic'];
+  expireExternalDynamic: ReturnType<typeof createPeerLab>['expireExternalDynamic'];
+  recordExternalInboundSession: ReturnType<typeof createPeerLab>['recordExternalInboundSession'];
 }
 
 export function createOfflineMockTransport(seed?: { instance: DS2Instance }): OfflineMockController {
@@ -2314,5 +2317,8 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
       runSeq += 1;
       initState();
     },
+    registerExternalDynamic: (...args) => peerLab.registerExternalDynamic(...args),
+    expireExternalDynamic: (...args) => peerLab.expireExternalDynamic(...args),
+    recordExternalInboundSession: (...args) => peerLab.recordExternalInboundSession(...args),
   };
 }
