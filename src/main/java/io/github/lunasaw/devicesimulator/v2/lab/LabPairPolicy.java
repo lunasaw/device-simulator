@@ -157,18 +157,108 @@ final class LabPairPolicy {
         Endpoint controller = endpoint(scene, controlTarget, protocol);
         if (!role.equals(controller.role())) throw mismatch("控制端角色与协议方向不符");
         checkGeneration(controller);
+        String requestedRole = spec.path("managedRole").asText(null);
+        String requestedLease = spec.path("leaseId").asText(null);
+        if ("PEER".equals(subject.path("kind").asText()) && !peers.hasPeer(scene, subject.path("id").asText())) {
+            return resolveDynamic(scene, spec, protocol, controller, subject, requestedRole, requestedLease);
+        }
         Endpoint managed = endpoint(scene, subject, protocol);
         checkGeneration(managed);
-        validateManaged(managed, protocol, spec.path("managedRole").asText(null));
+        validateManaged(managed, protocol, requestedRole);
         if (!controller.local() && !managed.local()) throw mismatch("模拟器不能代替两个外部端点建立会话");
         ObjectNode registration = null;
         if ("GB28181".equals(protocol) && !managed.local()) {
-            registration = registration(scene, controller, managed, spec.path("leaseId").asText(null));
+            if (managed.active().has("upperPeerId") && !controller.id().equals(managed.active().path("upperPeerId").asText())) {
+                throw V2Exception.targetDenied("被动外部档案仅绑定于指定本地上级");
+            }
+            registration = registration(scene, controller, managed, requestedLease);
         } else if (spec.has("leaseId")) {
             throw mismatch("该配对不使用外部注册租约");
         }
         if ("GB28181".equals(protocol) && spec.has("profileToken")) throw mismatch("国标配对不支持 ONVIF Profile");
         return new Pair(scene, spec, controller, managed, registration);
+    }
+
+    /** Resolves an unsaved DYNAMIC_EXTERNAL temporary PEER target directly against its owning local GB_UPPER. */
+    private Pair resolveDynamic(String scene, ObjectNode spec, String protocol, Endpoint controller,
+                                ObjectNode subject, String requestedRole, String requestedLease) {
+        String id = subject.path("id").asText();
+        boolean looksDynamic = id.startsWith("dyn-") || requestedLease != null || requestedRole != null;
+        if (!"GB28181".equals(protocol)) {
+            if (looksDynamic) throw mismatch("动态外部国标注册仅支持 GB28181 协议");
+            throw V2Exception.notFound("场景 " + scene + " 中未找到测试端: " + id);
+        }
+        if (!controller.local()) {
+            if (looksDynamic) throw mismatch("模拟器不能代替两个外部端点建立会话");
+            throw V2Exception.notFound("场景 " + scene + " 中未找到测试端: " + id);
+        }
+        if (spec.has("profileToken")) throw mismatch("国标配对不支持 ONVIF Profile");
+        if (subject.has("generation") && subject.path("generation").asLong(-1) != controller.generation()) {
+            throw V2Exception.expired("动态注册所属上级代次已变更，请重新选择目标");
+        }
+        List<ObjectNode> rows = peers.registrations(scene, controller.id());
+        ObjectNode matched = null;
+        boolean sawInactiveMatch = false;
+        for (ObjectNode row : rows) {
+            if (!controller.id().equals(row.path("upperPeerId").asText())
+                    || !runtime.runId().equals(row.path("runId").asText())
+                    || row.path("upperGeneration").asLong(-1) != controller.generation()
+                    || !scene.equals(row.at("/target/sceneId").asText())
+                    || !"PEER".equals(row.at("/target/kind").asText())
+                    || !row.hasNonNull("leaseId")) continue;
+            String rowLease = row.path("leaseId").asText();
+            boolean idMatches = id.equals(row.at("/target/id").asText())
+                    || peers.matchesDynamicTarget(scene, controller.id(), id, rowLease);
+            if (!idMatches) continue;
+            if (requestedLease != null && !requestedLease.equals(rowLease)) {
+                sawInactiveMatch = true;
+                continue;
+            }
+            if (!"REGISTERED".equals(row.at("/state/state").asText())) {
+                sawInactiveMatch = true;
+                continue;
+            }
+            if (subject.has("bindingId") && !subject.path("bindingId").asText().equals(row.at("/state/bindingId").asText())) {
+                sawInactiveMatch = true;
+                continue;
+            }
+            if (matched != null) throw prerequisite("多个动态注册租约匹配，请明确指定 leaseId");
+            matched = row.deepCopy();
+        }
+        if (matched == null) {
+            if (peers.findOtherUpperOwningDynamic(scene, controller.id(), id, requestedLease) != null) {
+                throw V2Exception.targetDenied("动态注册租约仅属于原注册上级，不可切换到另一上级复用");
+            }
+            if (sawInactiveMatch || looksDynamic) {
+                throw V2Exception.expired("动态注册租约不存在、已过期、已注销或所属上级已停止");
+            }
+            throw V2Exception.notFound("场景 " + scene + " 中未找到测试端: " + id);
+        }
+        if (!"READY".equals(controller.status().path("state").asText())) {
+            throw V2Exception.expired("所属本地上级已停止，动态租约已失效");
+        }
+        String resolvedRole = matched.path("resolvedRole").asText(null);
+        if (resolvedRole == null || resolvedRole.isBlank()) {
+            if (requestedRole == null || requestedRole.isBlank()) {
+                throw prerequisite("动态注册角色待确认，请显式提交 pair.managedRole（GB_DEVICE 或 GB_LOWER）");
+            }
+            if (!Set.of("GB_DEVICE", "GB_LOWER").contains(requestedRole)) {
+                throw mismatch("动态外部注册角色仅支持 GB_DEVICE 或 GB_LOWER");
+            }
+            resolvedRole = requestedRole;
+        } else if (requestedRole != null && !requestedRole.equals(resolvedRole)) {
+            throw mismatch("注册角色与提交的 managedRole 不一致");
+        }
+        ObjectNode syntheticDoc = StrictJson.obj();
+        syntheticDoc.putObject("active").put("source", "EXTERNAL").put("role", resolvedRole)
+                .put("gbId", matched.path("deviceGbId").asText())
+                .put("transport", matched.path("transport").asText("UDP"))
+                .put("upperPeerId", controller.id());
+        syntheticDoc.putObject("status").put("peerId", id).put("sceneId", scene)
+                .put("source", "EXTERNAL").put("role", resolvedRole).put("state", "EXTERNAL")
+                .put("generation", controller.generation());
+        Endpoint managed = new Endpoint(subject, syntheticDoc, resolvedRole, "EXTERNAL");
+        return new Pair(scene, spec, controller, managed, matched);
     }
 
     record Quick(Endpoint subject, Pair selected, String channel) {
@@ -367,8 +457,13 @@ final class LabPairPolicy {
     }
 
     private static boolean owns(Pair pair, JsonNode target) {
-        return "CHANNEL".equals(target.path("kind").asText()) && pair.scene().equals(target.path("sceneId").asText())
-                && pair.managed().id().equals(target.path(pair.managed().device() ? "deviceId" : "peerId").asText());
+        if (!"CHANNEL".equals(target.path("kind").asText()) || !pair.scene().equals(target.path("sceneId").asText())) {
+            return false;
+        }
+        String owner = target.path(pair.managed().device() ? "deviceId" : "peerId").asText();
+        if (pair.managed().id().equals(owner)) return true;
+        return !pair.managed().device() && pair.registration() != null
+                && pair.registration().at("/target/id").asText("").equals(owner);
     }
 
     private static JsonNode byId(JsonNode rows, String field, String id) {

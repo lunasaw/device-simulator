@@ -594,9 +594,11 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         private final class BindingSession {
             final String bindingId;
             final String peerId;
+            final boolean external;
             final String remoteHost;
             final int remotePort;
             final String serverId;
+            final String realm;
             final String registeredId;
             final String targetRef;
             final String credentialRef;
@@ -607,17 +609,19 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             volatile boolean heartbeatPaused;
             volatile ScheduledFuture<?> keepaliveTask;
 
-            BindingSession(String bindingId, String peerId, String remoteHost, int remotePort, String serverId,
-                           String targetRef, String credentialRef) {
+            BindingSession(String bindingId, String peerId, boolean external, String remoteHost, int remotePort,
+                           String serverId, String realm, String targetRef, String credentialRef) {
                 this.bindingId = bindingId;
                 this.peerId = peerId;
+                this.external = external;
                 this.registeredId = identityFor(peerId);
                 this.remoteHost = remoteHost;
                 this.remotePort = remotePort;
                 this.serverId = serverId;
+                this.realm = realm;
                 this.targetRef = targetRef;
                 this.credentialRef = credentialRef;
-                var local = registry.peer(peerId);
+                var local = external ? null : registry.peer(peerId);
                 this.upperGeneration = local == null ? -1 : local.generation();
             }
 
@@ -902,7 +906,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         }
 
         private boolean isCurrentUpperSession(BindingSession bs) {
-            if (bs.targetRef != null) return true;
+            if (bs.external) return registry.policy().isHostAllowed(bs.remoteHost);
             if (bs.upperGeneration < 0) return false;
             var upper = registry.peer(bs.peerId);
             var controller = registry.upperController(bs.peerId);
@@ -926,7 +930,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         }
 
         private String credentialFor(BindingSession session, LoopbackProtocolRegistry.GbUpper target) {
-            if (target == null || !Objects.equals(target.targetRef(), session.targetRef)) {
+            if (target == null || target.external() != session.external
+                    || !Objects.equals(target.targetRef(), session.targetRef)
+                    || (target.external() && target.targetRef() == null
+                    && (!Objects.equals(target.directHost(), session.remoteHost) || target.directPort() != session.remotePort))) {
                 throw V2Exception.targetDenied("原上级已不可用");
             }
             return target.external() ? target.secret() : registry.resolveGbPassword(session.credentialRef, session.peerId);
@@ -938,32 +945,48 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             if (!target.external()) {
                 var peer = registry.peer(peerId);
                 if (peer == null || !"GB_UPPER".equals(peer.role()) || peer.sipPort() <= 0) return null;
-                return sessionFor(bindingId, peerId, peer.bindIp(), peer.sipPort(), peer.serverId(), null, credentialRef);
+                String realm = firstNonBlank(target.realm(), peer.serverId().length() >= 10 ? peer.serverId().substring(0, 10) : null);
+                return sessionFor(bindingId, peerId, false, peer.bindIp(), peer.sipPort(), peer.serverId(), realm, null, credentialRef);
             }
             String ref = target.targetRef();
-            ObjectNode ep = registry.policy().endpoint(ref);
-            if (ep == null || !"GB_UPPER".equals(ep.path("role").asText())) return null;
-            String[] hp = ep.path("address").asText().split(":", 2);
-            if (hp.length != 2 || !registry.policy().isHostAllowed(hp[0])) return null;
-            // uppers[].gbId identifies the device on this binding, never the registrar.
-            String serverId = firstNonBlank(target.gbId(),
-                    registry.deploymentProps().getProperty("gb." + ref + ".serverId"), "34020000002000000001");
-            return sessionFor(bindingId, peerId, hp[0], Integer.parseInt(hp[1]), serverId, ref, credentialRef);
+            if (ref != null) {
+                ObjectNode ep = registry.policy().endpoint(ref);
+                if (ep == null || !"GB_UPPER".equals(ep.path("role").asText())) return null;
+                String[] hp = ep.path("address").asText().split(":", 2);
+                if (hp.length != 2 || !registry.policy().isHostAllowed(hp[0])) return null;
+                // uppers[].gbId identifies the device on this binding, never the registrar.
+                String serverId = firstNonBlank(target.gbId(),
+                        registry.deploymentProps().getProperty("gb." + ref + ".serverId"), "34020000002000000001");
+                String realm = firstNonBlank(target.realm(), serverId.substring(0, 10));
+                return sessionFor(bindingId, peerId, true, hp[0], Integer.parseInt(hp[1]), serverId, realm, ref, credentialRef);
+            }
+            if (target.directHost() != null && target.directPort() >= 1 && target.directPort() <= 65535) {
+                if (!registry.policy().isHostAllowed(target.directHost())) {
+                    throw V2Exception.targetDenied("外部上级直连地址未获部署授权");
+                }
+                String serverId = firstNonBlank(target.gbId(), "34020000002000000001");
+                String realm = firstNonBlank(target.realm(), serverId.substring(0, 10));
+                return sessionFor(bindingId, peerId, true, target.directHost(), target.directPort(),
+                        serverId, realm, null, credentialRef);
+            }
+            return null;
         }
 
-        private BindingSession sessionFor(String bindingId, String peerId, String host, int port,
-                                          String serverId, String targetRef, String credentialRef) {
+        private BindingSession sessionFor(String bindingId, String peerId, boolean external, String host, int port,
+                                          String serverId, String realm, String targetRef, String credentialRef) {
             BindingSession existing = bindings.get(bindingId);
-            var currentUpper = registry.peer(peerId);
-            if (existing != null && existing.peerId.equals(peerId) && existing.remotePort == port
+            var currentUpper = external ? null : registry.peer(peerId);
+            if (existing != null && existing.peerId.equals(peerId) && existing.external == external
+                    && existing.remotePort == port
                     && existing.upperGeneration == (currentUpper == null ? -1 : currentUpper.generation())
                     && existing.registeredId.equals(identityFor(peerId))
                     && existing.remoteHost.equals(host) && existing.serverId.equals(serverId)
+                    && Objects.equals(existing.realm, realm)
                     && Objects.equals(existing.targetRef, targetRef) && Objects.equals(existing.credentialRef, credentialRef)) {
                 return existing;
             }
             if (existing != null) existing.cancelKeepalive();
-            return new BindingSession(bindingId, peerId, host, port, serverId, targetRef, credentialRef);
+            return new BindingSession(bindingId, peerId, external, host, port, serverId, realm, targetRef, credentialRef);
         }
 
         private String firstNonBlank(String... values) {

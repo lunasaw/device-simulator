@@ -188,12 +188,25 @@ public final class LoopbackProtocolRegistry {
         record InviteHandle(String dialogId, String callId, String remoteIp, int remotePort,
                             int negotiatedPt, long ssrc, int sipStatus, String error) {}
 
+        record LeaseClient(String deviceGbId, InetSocketAddress source, String leaseId) {
+            public String host() { return source.getAddress().getHostAddress(); }
+            public int port() { return source.getPort(); }
+        }
+
         InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
                                 long ssrc, String transport, String mediaType, int timeoutMs);
         default InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
                                         long ssrc, String transport, String mediaType, int timeoutMs,
                                         java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             return inviteLive(deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs);
+        }
+        default InviteHandle inviteLiveForLease(String leaseId, String channelGbId, int localRtpPort,
+                                                long ssrc, String transport, String mediaType, int timeoutMs,
+                                                java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "未实现按租约点播");
+        }
+        default LeaseClient registeredClientByLease(String leaseId) {
+            return null;
         }
         boolean sendBye(String dialogId, int timeoutMs);
         default boolean sendBye(String dialogId, int timeoutMs,
@@ -222,8 +235,13 @@ public final class LoopbackProtocolRegistry {
     private volatile GbUpperResolver gbUpperResolver;
 
     /** A single active revision supplies both the destination and its private credential. */
-    public record GbUpper(boolean external, String targetRef, String gbId,
+    public record GbUpper(boolean external, String targetRef, String directHost, int directPort,
+                          String gbId, String realm,
                           @com.fasterxml.jackson.annotation.JsonIgnore String secret) {
+        public GbUpper(boolean external, String targetRef, String gbId, String secret) {
+            this(external, targetRef, null, 0, gbId, null, secret);
+        }
+
         @Override public String toString() { return "GbUpper[credentials redacted]"; }
     }
 

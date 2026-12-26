@@ -145,7 +145,7 @@ public final class V2Application implements AutoCloseable {
         this.adapterBundle = customBundle != null
                 ? customBundle
                 : (mode == V2AdapterBundle.Mode.LOOPBACK
-                ? V2AdapterBundle.loopback(policy, safeCfg, logBuffer)
+                ? V2AdapterBundle.loopback(policy, safeCfg, logBuffer, safeClock)
                 : V2AdapterBundle.mock());
 
         this.templates = new TemplateService(store, runtime, plans);

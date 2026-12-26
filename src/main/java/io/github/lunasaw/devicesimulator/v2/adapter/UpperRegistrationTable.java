@@ -141,6 +141,9 @@ final class UpperRegistrationTable {
         long lastHeartbeat;
         int alarms;
         String state = "REGISTERED";
+        Boolean catalogComplete;
+        List<ObjectNode> catalogChannels = List.of();
+        long catalogQuerySeq;
 
         Lease(String device, String bindingId, Transaction tx) {
             this.route = new RegisteredClient(device, tx.source(), "lease-" + UUID.randomUUID());
@@ -156,6 +159,74 @@ final class UpperRegistrationTable {
         if (row == null || closed) return null;
         expire(row, clock.millis());
         return row.active() && allowed(row.route.source(), device) ? row.route : null;
+    }
+
+    synchronized RegisteredClient routeByLease(String leaseId) {
+        if (closed || leaseId == null || leaseId.isBlank()) return null;
+        long now = clock.millis();
+        for (Lease row : byDevice.values()) {
+            if (!leaseId.equals(row.route.leaseId())) continue;
+            expire(row, now);
+            return row.active() && allowed(row.route.source(), row.route.deviceGbId()) ? row.route : null;
+        }
+        return null;
+    }
+
+    synchronized RegisteredClient routeByTemporaryId(String temporaryId) {
+        if (closed || temporaryId == null || temporaryId.isBlank()) return null;
+        long now = clock.millis();
+        for (Lease row : byDevice.values()) {
+            if (!temporaryId.equals(row.temporaryId)) continue;
+            expire(row, now);
+            return row.active() && allowed(row.route.source(), row.route.deviceGbId()) ? row.route : null;
+        }
+        return null;
+    }
+
+    synchronized String temporaryIdFor(RegisteredClient client) {
+        if (client == null) return null;
+        Lease row = byDevice.get(client.deviceGbId());
+        return row != null && client.equals(row.route) ? row.temporaryId : null;
+    }
+
+    synchronized void updateCatalog(RegisteredClient client, long querySeq, List<ObjectNode> channels, boolean complete) {
+        if (closed || client == null) return;
+        Lease row = byDevice.get(client.deviceGbId());
+        if (row == null) return;
+        expire(row, clock.millis());
+        if (!row.active() || !client.equals(row.route)) return;
+        if (querySeq < row.catalogQuerySeq) return;
+        row.catalogQuerySeq = querySeq;
+        row.catalogComplete = complete;
+        row.catalogChannels = channels == null ? List.of() : channels.stream().map(ObjectNode::deepCopy).toList();
+    }
+
+    synchronized String confirmedChannelCode(RegisteredClient client, String channelId, String sharedCode) {
+        if (closed || client == null) return null;
+        Lease row = byDevice.get(client.deviceGbId());
+        if (row == null) return null;
+        expire(row, clock.millis());
+        if (!row.active() || !client.equals(row.route) || !allowed(row.route.source(), row.route.deviceGbId())) return null;
+        String match = null;
+        for (ObjectNode entry : row.catalogChannels) {
+            String id = entry.at("/target/id").asText("");
+            String code = entry.path("sharedCode").asText("");
+            if (!isGbId(code)) continue;
+            boolean byChannel = channelId != null && (channelId.equals(id) || channelId.equals(code));
+            boolean byShared = sharedCode != null && sharedCode.equals(code);
+            if (channelId != null && sharedCode != null) {
+                if (!byChannel || !byShared) continue;
+            } else if (channelId != null) {
+                if (!byChannel) continue;
+            } else if (sharedCode != null) {
+                if (!byShared) continue;
+            } else {
+                continue;
+            }
+            if (match != null && !match.equals(code)) return null;
+            match = code;
+        }
+        return match;
     }
 
     synchronized boolean current(RegisteredClient client) {
@@ -177,11 +248,12 @@ final class UpperRegistrationTable {
     private ObjectNode snapshot(Lease row) {
         RegisteredClient client = row.route;
         String expiry = utc(row.expiresAt);
+        int channelsCount = row.active() && row.catalogComplete != null ? row.catalogChannels.size() : 0;
         ObjectNode result = StrictJson.obj().put("origin", "DYNAMIC_EXTERNAL").put("runId", launch.runId())
                 .put("upperGeneration", generation).put("upperPeerId", peerId).put("leaseId", client.leaseId())
                 .put("deviceGbId", client.deviceGbId()).put("transport", "UDP").put("authenticated", digest)
                 .put("expiresAt", expiry).put("lastInteractionAt", utc(row.lastInteraction))
-                .put("channelCount", 0).put("alarmCount", row.alarms);
+                .put("channelCount", channelsCount).put("alarmCount", row.alarms);
         result.putObject("remoteAddress").put("ip", client.host()).put("port", client.port());
         result.putObject("target").put("kind", "PEER").put("id", row.temporaryId)
                 .put("sceneId", launch.sceneId()).put("generation", generation).put("protocol", "GB28181")
@@ -198,6 +270,12 @@ final class UpperRegistrationTable {
         }
         if (!row.active()) {
             result.put("catalogComplete", false).putArray("catalogChannels");
+        } else if (row.catalogComplete != null) {
+            result.put("catalogComplete", row.catalogComplete);
+            var arr = result.putArray("catalogChannels");
+            for (ObjectNode entry : row.catalogChannels) {
+                arr.add(entry.deepCopy());
+            }
         }
         if ("EXPIRED".equals(row.state)) {
             state.putObject("issue").put("code", "EXPIRED").put("phase", "REGISTER").put("retryable", true)
@@ -223,6 +301,8 @@ final class UpperRegistrationTable {
 
     private void terminate(Lease row, String state) {
         row.state = state;
+        row.catalogChannels = List.of();
+        row.catalogComplete = Boolean.FALSE;
         retired.accept(row.route);
         challenges.values().removeIf(c -> row.route.leaseId().equals(c.leaseId()));
         alarms.keySet().removeIf(a -> row.route.leaseId().equals(a.leaseId()));

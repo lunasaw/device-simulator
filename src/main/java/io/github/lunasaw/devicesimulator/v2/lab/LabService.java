@@ -420,9 +420,11 @@ public final class LabService {
             var gateway = peers.peerGateway();
             String controller = route.pair().controller().id();
             String managed = route.pair().managed().id();
-            var response = localGbChannelQuery(route.pair(), qType)
-                    ? gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(), route.sharedCode(), protocol, qType, body)
-                    : gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(), protocol, qType, query);
+            String leaseId = route.pair().registration() != null
+                    ? route.pair().registration().path("leaseId").asText(null)
+                    : (route.binding() != null ? route.binding().path("leaseId").asText(null) : null);
+            var response = gateway.queryPeerDetailed(sceneId, controller, managed, route.channel(),
+                    route.sharedCode(), leaseId, protocol, qType, query);
             if (response == null || response.entries() == null) {
                 response = PeerProtocolGateway.QueryOutcome.failed("UNREACHABLE", "未收到业务响应", true, "核对注册与协议连接");
             }
@@ -441,6 +443,13 @@ public final class LabService {
                     .put("total", entries.size());
             result.set("entries", entries);
             if (queryIssue != null) result.set("issue", queryIssue.deepCopy());
+            if (leaseId != null && !leaseId.isBlank()) {
+                result.put("leaseId", leaseId);
+                long upperGen = route.pair().registration() != null
+                        ? route.pair().registration().path("upperGeneration").asLong(route.pair().controller().generation())
+                        : route.pair().controller().generation();
+                if (upperGen > 0) result.put("upperGeneration", upperGen);
+            }
             queryResults.put(handle.operationId(), result.put("labId", labId));
 
             boolean queryFailed = !complete || queryIssue != null;
@@ -491,6 +500,8 @@ public final class LabService {
         slice.items().forEach(arr::add);
         if (slice.nextCursor() != null) out.put("nextCursor", slice.nextCursor());
         if (res.has("issue")) out.set("issue", res.get("issue").deepCopy());
+        if (res.has("leaseId")) out.put("leaseId", res.path("leaseId").asText());
+        if (res.has("upperGeneration")) out.put("upperGeneration", res.path("upperGeneration").asLong());
         return out;
     }
 
@@ -502,8 +513,12 @@ public final class LabService {
             var route = authorize(sceneId, labId, "remotePtz", body);
             ObjectNode cmd = body.get("command") instanceof ObjectNode nested ? nested : body;
             ObjectNode command = route.profileToken() == null ? cmd : cmd.deepCopy().put("profileToken", route.profileToken());
+            String leaseId = route.pair().registration() != null
+                    ? route.pair().registration().path("leaseId").asText(null)
+                    : (route.binding() != null ? route.binding().path("leaseId").asText(null) : null);
             boolean applied = peers.peerGateway().sendRemotePtz(sceneId, route.pair().controller().id(),
-                    route.pair().managed().id(), route.channel(), route.pair().protocol(), command);
+                    route.pair().managed().id(), route.channel(), route.sharedCode(), leaseId,
+                    route.pair().protocol(), command);
             return controlOutcome(requireLab(sceneId, labId), target, route.channelTarget(), handle.operationId(),
                     "remotePtz", cmd, applied);
         });
@@ -1564,15 +1579,17 @@ public final class LabService {
             throw LabPairPolicy.prerequisite("观察视图尚未绑定此租约，请重新选择目标");
         }
         var route = policy.authorize(pair, action, body);
-        boolean ptz = "remotePtz".equals(action) && pair.gb() && pair.managed().device();
-        if (ptz || ("query".equals(action) && localGbChannelQuery(pair, body.path("type").asText()))) {
+        boolean ptz = "remotePtz".equals(action) && pair.gb();
+        if ((ptz && pair.managed().device()) || ("query".equals(action) && localGbChannelQuery(pair, body.path("type").asText()))) {
             var grants = devices.grantedChannelsForPeer(scene, pair.managed().id(), pair.controller().id());
             String deviceGbId = pair.managed().active().at("/identity/gbId").asText();
             if (PeerProtocolGateway.ChannelGrant.resolve(grants, deviceGbId, route.channel(), route.sharedCode()) == null) {
                 throw LabPairPolicy.prerequisite("当前绑定没有唯一的通道授权编码");
             }
+        }
+        if (ptz) {
             JsonNode command = body.has("command") ? body.path("command") : body;
-            if (ptz && command.has("action") && !PeerProtocolGateway.supportsGbPtz(command)) {
+            if (command.has("action") && !PeerProtocolGateway.supportsGbPtz(command)) {
                 throw LabPairPolicy.unsupported("当前国标云台仅支持非零方向移动、停止和编号 1–255 的预置位操作");
             }
         }
@@ -1587,8 +1604,10 @@ public final class LabService {
         for (String side : List.of("initiator", "responder")) {
             JsonNode t = pair.path(side);
             if ("PEER".equals(t.path("kind").asText())) {
+                String id = t.path("id").asText();
+                if (!peers.hasPeer(sceneId, id)) return true;
                 try {
-                    ObjectNode p = peers.getPeer(sceneId, t.path("id").asText());
+                    ObjectNode p = peers.getPeer(sceneId, id);
                     if ("EXTERNAL".equals(p.path("active").path("source").asText())) return true;
                 } catch (V2Exception ignored) {}
             }

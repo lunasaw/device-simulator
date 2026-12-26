@@ -272,25 +272,51 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     @Override
     public QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
                                           String sharedCode, String protocol, String queryType, ObjectNode queryBody) {
+        return queryPeerDetailed(sceneId, peerId, deviceId, channelId, sharedCode, null, protocol, queryType, queryBody);
+    }
+
+    @Override
+    public QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
+                                          String sharedCode, String leaseId, String protocol,
+                                          String queryType, ObjectNode queryBody) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
             if (up == null || !up.inScene(sceneId)) {
                 return QueryOutcome.failed("UNREACHABLE", "本地上级未启动或不属于当前场景", true, "检查已生效的上级配置");
             }
-            RegisteredClient client = up.registeredClient(deviceId);
+            boolean localDevice = deviceId != null && registry.gbDevice(deviceId) != null;
+            boolean localLower = !localDevice && deviceId != null && registry.peer(deviceId) != null
+                    && "GB_LOWER".equals(registry.peer(deviceId).role());
+            RegisteredClient client;
+            if (localDevice || localLower) {
+                client = up.registeredClient(deviceId);
+                if (client != null && leaseId != null && !leaseId.isBlank() && !leaseId.equals(client.leaseId())) {
+                    client = null;
+                }
+            } else {
+                client = (leaseId != null && !leaseId.isBlank())
+                        ? up.routeByLease(leaseId)
+                        : (deviceId != null && deviceId.startsWith("dyn-") ? up.routeByTemporaryId(deviceId) : null);
+            }
             if (client == null) {
                 return QueryOutcome.failed("UNREACHABLE",
-                        "目标国标设备未启动或无国标编码，无法执行 " + queryType + " 查询",
-                        true, "先启动设备并确认设备已向当前本地上级注册");
+                        "目标国标端未在本代本地上级有效注册，无法执行 " + queryType + " 查询",
+                        true, "确认目标已向当前本地上级注册且租约有效");
             }
             String targetGbId = client.deviceGbId();
-            if (("RECORDINGS".equals(queryType) || "PRESETS".equals(queryType))
-                    && (sharedCode != null || registry.gbDevice(deviceId) != null)) {
-                var grant = currentGrant(deviceId, peerId, client, channelId, sharedCode);
-                if (grant == null) return channelDenied();
-                targetGbId = grant.sharedCode();
+            boolean channelScoped = "RECORDINGS".equals(queryType) || "PRESETS".equals(queryType);
+            if (channelScoped) {
+                if (localDevice) {
+                    var grant = currentGrant(deviceId, peerId, client, channelId, sharedCode);
+                    if (grant == null) return channelDenied();
+                    targetGbId = grant.sharedCode();
+                } else if (!localLower) {
+                    String confirmedCode = up.registrations.confirmedChannelCode(client, channelId, sharedCode);
+                    if (confirmedCode == null) return channelDenied();
+                    targetGbId = confirmedCode;
+                }
             }
-            return up.executeQueryDetailed(sceneId, deviceId, client, channelId, targetGbId, queryType, queryBody);
+            return up.executeQueryDetailed(sceneId, deviceId, !localDevice, client, channelId, targetGbId, queryType, queryBody);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
@@ -320,14 +346,31 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     @Override
     public boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
                                  String protocol, ObjectNode command) {
+        return sendRemotePtz(sceneId, peerId, deviceId, channelId, null, null, protocol, command);
+    }
+
+    @Override
+    public boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
+                                 String sharedCode, String leaseId, String protocol, ObjectNode command) {
         if ("GB28181".equals(protocol)) {
             LocalGbUpperRuntime up = upperRuntimes.get(peerId);
             if (up == null || !up.inScene(sceneId) || channelId == null || channelId.isBlank()) return false;
             if (!PeerProtocolGateway.supportsGbPtz(command)) return false;
-            RegisteredClient client = up.registeredClient(deviceId);
+            boolean localDevice = deviceId != null && registry.gbDevice(deviceId) != null;
+            if (localDevice) {
+                RegisteredClient client = up.registeredClient(deviceId);
+                if (client == null || (leaseId != null && !leaseId.isBlank() && !leaseId.equals(client.leaseId()))) {
+                    return false;
+                }
+                var grant = currentGrant(deviceId, peerId, client, channelId, sharedCode);
+                return grant != null && up.sendPtz(client, grant.sharedCode(), command);
+            }
+            RegisteredClient client = (leaseId != null && !leaseId.isBlank())
+                    ? up.routeByLease(leaseId)
+                    : (deviceId != null && deviceId.startsWith("dyn-") ? up.routeByTemporaryId(deviceId) : null);
             if (client == null) return false;
-            var grant = currentGrant(deviceId, peerId, client, channelId, null);
-            return grant != null && up.sendPtz(client, grant.sharedCode(), command);
+            String confirmedCode = up.registrations.confirmedChannelCode(client, channelId, sharedCode);
+            return confirmedCode != null && up.sendPtz(client, confirmedCode, command);
         }
         if ("ONVIF".equals(protocol)) {
             LocalOnvifClientRuntime oc = onvifClients.get(peerId);
@@ -425,13 +468,98 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         private final AtomicBoolean rtClosed = new AtomicBoolean();
         private final AtomicLong cseqSeq = new AtomicLong(1);
         private final AtomicLong snSeq = new AtomicLong(1000);
+        private final AtomicLong catalogQuerySeq = new AtomicLong();
         private final UpperRegistrationTable registrations;
         private final Map<LoopbackSipSupport.TxKey, Transaction> pendingTx = new ConcurrentHashMap<>();
         private final Map<String, Query> pendingXmlBySn = new ConcurrentHashMap<>();
+        private final Map<String, CatalogCollector> pendingCatalogBySn = new ConcurrentHashMap<>();
         private final Map<String, DialogInfo> activeDialogs = new ConcurrentHashMap<>();
         private final ConcurrentLinkedQueue<UpperEvent> events = new ConcurrentLinkedQueue<>();
         private final AtomicBoolean publishing = new AtomicBoolean();
         private ScheduledFuture<?> expiry;
+
+        private record CatalogSnapshot(boolean receivedAny, boolean errorResult, boolean missingSumNum,
+                                       Integer expectedSumNum, boolean complete, List<Map<String, String>> items) {}
+
+        private final class CatalogCollector {
+            final RegisteredClient client;
+            final String targetGbId;
+            final long querySeq;
+            final CompletableFuture<Void> done = new CompletableFuture<>();
+            final Map<String, Map<String, String>> itemsByDeviceId = new java.util.LinkedHashMap<>();
+            Integer expectedSumNum;
+            boolean receivedAny;
+            boolean errorResult;
+            boolean missingSumNum;
+            boolean closed;
+
+            CatalogCollector(RegisteredClient client, String targetGbId, long querySeq) {
+                this.client = client;
+                this.targetGbId = targetGbId;
+                this.querySeq = querySeq;
+            }
+
+            synchronized boolean accept(RegisteredClient sender, LoopbackSipSupport.ParsedXml xml) {
+                if (closed || !client.equals(sender) || !"Catalog".equals(xml.cmdType())
+                        || !targetGbId.equals(xml.deviceId())) {
+                    return false;
+                }
+                receivedAny = true;
+                if ("ERROR".equalsIgnoreCase(xml.fields().getOrDefault("Result", ""))) {
+                    errorResult = true;
+                    closed = true;
+                    done.complete(null);
+                    return true;
+                }
+                String sumRaw = xml.fields().get("SumNum");
+                if (sumRaw != null && !sumRaw.isBlank()) {
+                    try {
+                        int sum = Integer.parseInt(sumRaw.strip());
+                        if (sum < 0) {
+                            missingSumNum = true;
+                            closed = true;
+                            done.complete(null);
+                            return true;
+                        }
+                        if (expectedSumNum == null) expectedSumNum = sum;
+                    } catch (NumberFormatException invalid) {
+                        missingSumNum = true;
+                        closed = true;
+                        done.complete(null);
+                        return true;
+                    }
+                } else if (expectedSumNum == null && xml.items().isEmpty()) {
+                    missingSumNum = true;
+                    closed = true;
+                    done.complete(null);
+                    return true;
+                }
+                for (Map<String, String> item : xml.items()) {
+                    String chGb = item.getOrDefault("DeviceID", "").strip();
+                    if (chGb.matches("[0-9]{20}")) {
+                        itemsByDeviceId.putIfAbsent(chGb, Map.copyOf(item));
+                    }
+                }
+                if (expectedSumNum != null && (expectedSumNum == 0 || itemsByDeviceId.size() >= expectedSumNum)) {
+                    closed = true;
+                    done.complete(null);
+                }
+                return true;
+            }
+
+            synchronized void closeCollector() {
+                closed = true;
+                done.complete(null);
+            }
+
+            synchronized CatalogSnapshot snapshot() {
+                closed = true;
+                boolean complete = !errorResult && !missingSumNum && expectedSumNum != null
+                        && (expectedSumNum == 0 || itemsByDeviceId.size() >= expectedSumNum);
+                return new CatalogSnapshot(receivedAny, errorResult, missingSumNum, expectedSumNum,
+                        complete, new ArrayList<>(itemsByDeviceId.values()));
+            }
+        }
 
         LocalGbUpperRuntime(String peerId, String serverId, String bindIp, String advertisedIp,
                             int requestedPort, ObjectNode config, Launch launch, long generation) {
@@ -482,6 +610,20 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return registrations.route(deviceGbId) != null;
         }
 
+        @Override
+        public LeaseClient registeredClientByLease(String leaseId) {
+            RegisteredClient rc = registrations.routeByLease(leaseId);
+            return rc == null ? null : new LeaseClient(rc.deviceGbId(), rc.source(), rc.leaseId());
+        }
+
+        private RegisteredClient routeByLease(String leaseId) {
+            return registrations.routeByLease(leaseId);
+        }
+
+        private RegisteredClient routeByTemporaryId(String tempId) {
+            return registrations.routeByTemporaryId(tempId);
+        }
+
         /** A local object cannot borrow a dynamic lease sharing only its GB ID. */
         private RegisteredClient registeredClient(String deviceId) {
             if (deviceId == null) return null;
@@ -503,6 +645,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             activeDialogs.values().removeIf(d -> d.client().equals(client));
             pendingTx.values().forEach(t -> { if (t.client().equals(client)) t.result().complete(null); });
             pendingXmlBySn.values().forEach(q -> { if (q.client().equals(client)) q.result().complete(null); });
+            pendingCatalogBySn.values().forEach(c -> { if (c.client.equals(client)) c.closeCollector(); });
         }
 
         private void publishEvents() {
@@ -569,20 +712,120 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 pendingTx.clear();
                 pendingXmlBySn.values().forEach(q -> q.result().complete(null));
                 pendingXmlBySn.clear();
+                pendingCatalogBySn.values().forEach(CatalogCollector::closeCollector);
+                pendingCatalogBySn.clear();
                 registry.onWorkerStopped();
             }
         }
 
         private boolean acceptBusiness(RegisteredClient client, LoopbackSipSupport.ParsedXml xml) {
+            if ("Catalog".equals(xml.cmdType())) {
+                CatalogCollector collector = pendingCatalogBySn.get(xml.sn());
+                return collector != null && collector.accept(client, xml);
+            }
             Query q = pendingXmlBySn.get(xml.sn());
             return q != null && q.client().equals(client) && q.command().equals(xml.cmdType())
                     && q.target().equals(xml.deviceId()) && q.result().complete(xml);
         }
 
-        QueryOutcome executeQueryDetailed(String sceneId, String deviceId, RegisteredClient rc, String channelId,
-                                          String targetGbId, String queryType, ObjectNode queryBody) {
+        private QueryOutcome executeCatalogQuery(String sceneId, String managedId, boolean isPeerManaged,
+                                                 RegisteredClient rc, String targetGbId, ObjectNode queryBody) {
+            int waitMs = queryBody != null && queryBody.has("timeoutMs")
+                    ? Math.max(100, Math.min(queryBody.path("timeoutMs").asInt(SIP_TIMEOUT_MS), 10_000))
+                    : SIP_TIMEOUT_MS;
+            String sn = String.valueOf(snSeq.incrementAndGet());
+            long qSeq = catalogQuerySeq.incrementAndGet();
+            String xml = LoopbackSipSupport.manscdp("Query", "Catalog", sn, targetGbId, "");
+            CatalogCollector collector = new CatalogCollector(rc, targetGbId, qSeq);
+            pendingCatalogBySn.put(sn, collector);
+            try {
+                Response tx = sendMessage(rc, targetGbId, xml);
+                if (tx == null) {
+                    return QueryOutcome.failed("TIMEOUT",
+                            "SIP QUERY Catalog 无应答超时",
+                            true, "确认目标在线且已注册到当前本地上级");
+                }
+                if (tx.getStatusCode() >= 300) {
+                    String code = tx.getStatusCode() == 403 ? "NOT_SHARED" : "PEER_REJECTED";
+                    return QueryOutcome.failed(code,
+                            "目标拒绝 Catalog 查询 (SIP " + tx.getStatusCode() + ")",
+                            false, "核对上级绑定与通道授权后重试");
+                }
+                try {
+                    collector.done.get(waitMs, TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.TimeoutException ignored) {
+                    // Snapshot atomically closes the collector and retains any partial items received before timeout.
+                }
+                CatalogSnapshot snap = collector.snapshot();
+                if (!snap.receivedAny()) {
+                    return QueryOutcome.failed("TIMEOUT",
+                            "等待目标 Catalog 业务响应超时（" + waitMs + "ms）",
+                            true, "确认目标已注册到当前本地上级后重试");
+                }
+                if (snap.errorResult()) {
+                    return QueryOutcome.failed("PEER_REJECTED",
+                            "目标返回 Catalog 查询错误结果",
+                            false, "检查目标状态及查询参数后重试");
+                }
+                if (snap.missingSumNum()) {
+                    return QueryOutcome.failed("UNCONFIRMED",
+                            "目标 Catalog 响应缺少有效 SumNum 与目录列表",
+                            true, "检查目标侧 Catalog XML 响应报文");
+                }
+                String tempPeerId = isPeerManaged ? registrations.temporaryIdFor(rc) : null;
+                List<ObjectNode> entries = new ArrayList<>();
+                List<ObjectNode> cacheEntries = new ArrayList<>();
+                for (Map<String, String> item : snap.items()) {
+                    String chGb = item.get("DeviceID");
+                    String rawName = item.getOrDefault("Name", "").strip();
+                    String chName = rawName.isEmpty() ? chGb : (rawName.length() > 96 ? rawName.substring(0, 96) : rawName);
+                    boolean online = !"OFF".equalsIgnoreCase(item.getOrDefault("Status", "ON"));
+                    String targetId = isPeerManaged
+                            ? chGb
+                            : (!rawName.isEmpty() && rawName.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}") ? rawName : chGb);
+                    ObjectNode e = StrictJson.obj()
+                            .put("name", chName)
+                            .put("online", online)
+                            .put("sharedCode", chGb);
+                    ObjectNode t = StrictJson.obj().put("kind", "CHANNEL").put("id", targetId).put("sceneId", sceneId);
+                    if (isPeerManaged) t.put("peerId", managedId);
+                    else t.put("deviceId", managedId);
+                    e.set("target", t);
+                    entries.add(e);
+
+                    ObjectNode cached = e.deepCopy();
+                    if (isPeerManaged && tempPeerId != null) {
+                        ((ObjectNode) cached.path("target")).put("peerId", tempPeerId);
+                    }
+                    cacheEntries.add(cached);
+                }
+                registrations.updateCatalog(rc, qSeq, cacheEntries, snap.complete());
+                if (!snap.complete()) {
+                    String msg = snap.expectedSumNum() == null
+                            ? "目录响应不完整，缺少 SumNum 或部分批次"
+                            : "仅收到部分目录批次（已收 " + entries.size() + "/" + snap.expectedSumNum() + "）";
+                    ObjectNode iss = StrictJson.obj().put("code", "TIMEOUT").put("message", msg)
+                            .put("phase", "BUSINESS").put("retryable", true)
+                            .put("next", "按当前租约重新查询，不能混入迟到批次");
+                    return new QueryOutcome(entries, false, iss);
+                }
+                return QueryOutcome.ok(entries);
+            } catch (Exception ex) {
+                return QueryOutcome.failed("UNREACHABLE",
+                        "执行 Catalog 查询失败",
+                        true, "检查目标与本地上级链路后重试");
+            } finally {
+                pendingCatalogBySn.remove(sn, collector);
+                collector.closeCollector();
+            }
+        }
+
+        QueryOutcome executeQueryDetailed(String sceneId, String deviceId, boolean isPeerManaged, RegisteredClient rc,
+                                          String channelId, String targetGbId, String queryType, ObjectNode queryBody) {
+            if ("CATALOG".equals(queryType)) {
+                return executeCatalogQuery(sceneId, deviceId, isPeerManaged, rc, targetGbId, queryBody);
+            }
             String cmdType = switch (queryType) {
-                case "CATALOG" -> "Catalog";
                 case "DEVICE_INFO" -> "DeviceInfo";
                 case "STATUS", "DEVICE_STATUS" -> "DeviceStatus";
                 case "RECORDINGS" -> "RecordInfo";
@@ -597,6 +840,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 return QueryOutcome.failed("UNSUPPORTED", msg, false,
                         "请改用 CATALOG、DEVICE_INFO、STATUS、PRESETS、POSITION 或 RECORDINGS");
             }
+            int waitMs = queryBody != null && queryBody.has("timeoutMs")
+                    ? Math.max(100, Math.min(queryBody.path("timeoutMs").asInt(SIP_TIMEOUT_MS), 10_000))
+                    : SIP_TIMEOUT_MS;
             String sn = String.valueOf(snSeq.incrementAndGet());
             String extra = "";
             if ("RecordInfo".equals(cmdType) && queryBody != null && queryBody.has("window")) {
@@ -620,7 +866,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             "设备拒绝 " + cmdType + " 查询 (SIP " + tx.getStatusCode() + ")",
                             false, "核对设备上级绑定与通道授权后重试");
                 }
-                LoopbackSipSupport.ParsedXml parsed = respFut.get(SIP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                LoopbackSipSupport.ParsedXml parsed = respFut.get(waitMs, TimeUnit.MILLISECONDS);
                 if (parsed == null) {
                     return QueryOutcome.failed("TIMEOUT",
                             "等待设备 " + cmdType + " 业务响应超时",
@@ -631,36 +877,30 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             "设备返回 " + cmdType + " 查询错误结果",
                             false, "检查设备状态及查询参数后重试");
                 }
-                if (!targetGbId.equals(rc.deviceGbId())) {
-                    // Never relabel a reply after a grant changed, or an item naming another channel.
-                    var grant = currentGrant(deviceId, peerId, rc, channelId, targetGbId);
-                    if (grant == null || !registrations.current(rc)) return channelDenied();
+                boolean isChannelResp = "RecordInfo".equals(cmdType) || "PresetQuery".equals(cmdType);
+                if (!targetGbId.equals(rc.deviceGbId()) || (isPeerManaged && isChannelResp)) {
+                    if (!isPeerManaged) {
+                        // Never relabel a reply after a grant changed, or an item naming another channel.
+                        var grant = currentGrant(deviceId, peerId, rc, channelId, targetGbId);
+                        if (grant == null || !registrations.current(rc)) return channelDenied();
+                        channelId = grant.channelId();
+                    } else {
+                        if (!registrations.current(rc)
+                                || registrations.confirmedChannelCode(rc, channelId, targetGbId) == null) {
+                            return channelDenied();
+                        }
+                        if (channelId == null || channelId.isBlank()) channelId = targetGbId;
+                    }
                     // Preset items inherit the top-level ID. RecordInfo identifies each segment separately.
                     String inherited = "PresetQuery".equals(cmdType) ? targetGbId : null;
                     if (parsed.items().stream().anyMatch(item -> !targetGbId.equals(item.getOrDefault("DeviceID", inherited)))) {
                         return QueryOutcome.failed("PEER_REJECTED", "无法确认查询结果的通道归属", false, "核对业务响应中的通道编码");
                     }
-                    channelId = grant.channelId();
                 }
+                String ownerKind = isPeerManaged ? "PEER" : "DEVICE";
+                String ownerField = isPeerManaged ? "peerId" : "deviceId";
                 List<ObjectNode> entries = new ArrayList<>();
-                if ("Catalog".equals(cmdType)) {
-                    for (Map<String, String> item : parsed.items()) {
-                        String chName = item.getOrDefault("Name", "C1");
-                        String chGb = item.getOrDefault("DeviceID", targetGbId);
-                        ObjectNode e = StrictJson.obj()
-                                .put("name", chName)
-                                .put("online", !"OFF".equalsIgnoreCase(item.getOrDefault("Status", "ON")))
-                                .put("sharedCode", chGb);
-                        e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", chName)
-                                .put("sceneId", sceneId).put("deviceId", deviceId));
-                        entries.add(e);
-                    }
-                    if (!parsed.fields().containsKey("SumNum") && entries.isEmpty()) {
-                        return QueryOutcome.failed("UNCONFIRMED",
-                                "设备 Catalog 响应缺少 SumNum 与目录列表",
-                                true, "检查设备侧 Catalog XML 响应报文");
-                    }
-                } else if ("RecordInfo".equals(cmdType)) {
+                if ("RecordInfo".equals(cmdType)) {
                     for (Map<String, String> item : parsed.items()) {
                         ObjectNode seg = StrictJson.obj()
                                 .put("segmentId", item.getOrDefault("Name", "SEG-1"))
@@ -672,7 +912,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                 .put("end", item.getOrDefault("EndTime", StrictJson.nowUtc())));
                         ObjectNode e = StrictJson.obj().put("name", seg.path("segmentId").asText());
                         e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
-                                .put("sceneId", sceneId).put("deviceId", deviceId));
+                                .put("sceneId", sceneId).put(ownerField, deviceId));
                         e.set("segment", seg);
                         entries.add(e);
                     }
@@ -682,7 +922,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         String pname = item.getOrDefault("PresetName", pid.isBlank() ? "Preset" : pid);
                         ObjectNode e = StrictJson.obj().put("name", pname);
                         e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
-                                .put("sceneId", sceneId).put("deviceId", deviceId));
+                                .put("sceneId", sceneId).put(ownerField, deviceId));
                         var fArr = e.putArray("fields");
                         if (!pid.isBlank()) fArr.add(StrictJson.obj().put("key", "presetId").put("value", pid));
                         if (!pname.isBlank()) fArr.add(StrictJson.obj().put("key", "presetName").put("value", pname));
@@ -707,7 +947,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     String altRaw = parsed.fields().get("Altitude");
                     if (altRaw != null) pos.put("altitudeM", Double.parseDouble(altRaw));
                     ObjectNode e = StrictJson.obj().put("name", deviceId + " position");
-                    e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                    e.set("target", StrictJson.obj().put("kind", ownerKind).put("id", deviceId).put("sceneId", sceneId));
                     e.set("position", pos);
                     var fArr = e.putArray("fields");
                     fArr.add(StrictJson.obj().put("key", "longitude").put("value", lonRaw));
@@ -718,7 +958,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     ObjectNode e = StrictJson.obj()
                             .put("name", parsed.fields().getOrDefault("DeviceName", deviceId))
                             .put("online", true);
-                    e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                    e.set("target", StrictJson.obj().put("kind", ownerKind).put("id", deviceId).put("sceneId", sceneId));
                     var fArr = e.putArray("fields");
                     for (String k : List.of("DeviceName", "Manufacturer", "Model", "Firmware", "Channel")) {
                         String v = parsed.fields().get(k);
@@ -730,7 +970,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     ObjectNode e = StrictJson.obj()
                             .put("name", deviceId)
                             .put("online", !"OFFLINE".equalsIgnoreCase(onlineVal));
-                    e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                    e.set("target", StrictJson.obj().put("kind", ownerKind).put("id", deviceId).put("sceneId", sceneId));
                     var fArr = e.putArray("fields");
                     for (String k : List.of("Online", "Status", "DeviceTime")) {
                         String v = parsed.fields().get(k);
@@ -741,13 +981,13 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     ObjectNode e = StrictJson.obj()
                             .put("name", parsed.fields().getOrDefault("DeviceName", deviceId))
                             .put("online", !"OFFLINE".equalsIgnoreCase(parsed.fields().getOrDefault("Online", "ONLINE")));
-                    e.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
+                    e.set("target", StrictJson.obj().put("kind", ownerKind).put("id", deviceId).put("sceneId", sceneId));
                     entries.add(e);
                 }
                 return QueryOutcome.ok(entries);
             } catch (java.util.concurrent.TimeoutException ex) {
                 return QueryOutcome.failed("TIMEOUT",
-                        "等待设备 " + cmdType + " 业务响应超时（" + SIP_TIMEOUT_MS + "ms）",
+                        "等待设备 " + cmdType + " 业务响应超时（" + waitMs + "ms）",
                         true, "确认设备已绑定并注册到当前本地上级后重试");
             } catch (Exception ex) {
                 return QueryOutcome.failed("UNREACHABLE",
@@ -786,13 +1026,35 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         public InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
                                        long ssrc, String transport, String mediaType, int timeoutMs,
                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
-            long startNs = System.nanoTime();
             // The local media controller is addressed by a GB code only. It cannot target external leases.
             var device = deviceGbId == null ? null : registry.findGbDeviceByGbId(deviceGbId, peerId);
             RegisteredClient rc = device == null ? null : registeredAt(deviceGbId, device.bindIp(), device.sipPort());
             if (rc == null) {
                 return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "目标国标设备未在本地上级注册或不可达");
             }
+            return sendInvite(rc, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace,
+                    () -> device.equals(registry.gbDevice(device.deviceId())));
+        }
+
+        @Override
+        public InviteHandle inviteLiveForLease(String leaseId, String channelGbId, int localRtpPort,
+                                               long ssrc, String transport, String mediaType, int timeoutMs,
+                                               java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            RegisteredClient rc = registrations.routeByLease(leaseId);
+            if (rc == null) {
+                return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "目标注册租约不存在或已失效");
+            }
+            if (channelGbId == null || !channelGbId.matches("[0-9]{20}")) {
+                return new InviteHandle(null, null, null, 0, 0, ssrc, 400, "通道国标编码无效");
+            }
+            return sendInvite(rc, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace, () -> true);
+        }
+
+        private InviteHandle sendInvite(RegisteredClient rc, String channelGbId, int localRtpPort,
+                                        long ssrc, String transport, String mediaType, int timeoutMs,
+                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace,
+                                        java.util.function.BooleanSupplier stillValid) {
+            long startNs = System.nanoTime();
             boolean isAudio = "TALK".equals(mediaType) || "BROADCAST".equals(mediaType);
             boolean isSubStream = mediaType != null && mediaType.endsWith(":SUB");
             String pureMediaType = isSubStream ? mediaType.substring(0, mediaType.length() - 4)
@@ -861,7 +1123,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 String fromTag = ((FromHeader) invite.getHeader(FromHeader.NAME)).getTag();
                 String dialogId = "DLG-" + callId;
                 synchronized (registrations) {
-                    if (rtClosed.get() || !registrations.current(rc) || !device.equals(registry.gbDevice(device.deviceId()))) {
+                    if (rtClosed.get() || !registrations.current(rc) || !stillValid.getAsBoolean()) {
                         return new InviteHandle(null, callId, null, 0, pt, ssrc, reply.getStatusCode(), "设备或上级注册租约已失效");
                     }
                     activeDialogs.put(dialogId, new DialogInfo(dialogId, callId, channelGbId, rc, fromTag, toTag, seq));

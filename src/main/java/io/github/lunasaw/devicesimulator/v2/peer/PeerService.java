@@ -228,15 +228,160 @@ public final class PeerService {
             throw V2Exception.unprocessable("ROLE_MISMATCH", "注册目标不是国标上级", "选择同场景国标上级");
         }
         if ("LOCAL".equals(rec.active.path("source").asText())) {
-            return new LoopbackProtocolRegistry.GbUpper(false, null, null, null);
+            return new LoopbackProtocolRegistry.GbUpper(false, null, null, 0,
+                    rec.active.path("gbId").asText(null), rec.active.path("realm").asText(null), null);
         }
         String targetRef = rec.active.path("targetRef").asText(null);
-        if (targetRef == null) return null;
+        String directHost = null;
+        int directPort = 0;
+        if (targetRef == null) {
+            JsonNode address = rec.active.path("address");
+            if (!address.isObject()) return null;
+            directHost = address.path("ip").asText("");
+            directPort = address.path("port").asInt(-1);
+            policy.validateGbAddress(directHost, directPort);
+        }
         String secret = resolveExternalGbSecret(rec, bindingRef);
         if (secret == null || secret.isBlank()) {
             throw V2Exception.unprocessable("MISSING_REFERENCE", "缺少外部上级凭据", "设置口令或有效的国标凭据别名");
         }
-        return new LoopbackProtocolRegistry.GbUpper(true, targetRef, rec.active.path("gbId").asText(null), secret);
+        String gbId = rec.active.path("gbId").asText(null);
+        String realm = rec.active.path("realm").asText(null);
+        if (realm == null && gbId != null && gbId.matches("[0-9]{20}")) realm = gbId.substring(0, 10);
+        return new LoopbackProtocolRegistry.GbUpper(true, targetRef, directHost, directPort, gbId, realm, secret);
+    }
+
+    public synchronized boolean hasPeer(String sceneId, String peerId) {
+        return byScene.getOrDefault(sceneId, Map.of()).containsKey(peerId);
+    }
+
+    /** Verifies whether an open lab holding a temporary dynamic peer ID still maps to an active lease on this upper. */
+    public synchronized boolean matchesDynamicTarget(String sceneId, String upperPeerId, String tempTargetId, String leaseId) {
+        PeerRecord upper = byScene.getOrDefault(sceneId, Map.of()).get(upperPeerId);
+        if (upper == null || !"LOCAL".equals(upper.active.path("source").asText())
+                || !"GB_UPPER".equals(upper.active.path("role").asText())
+                || !"READY".equals(upper.state) || upper.generation < 1) {
+            return false;
+        }
+        for (ObjectNode wire : gateway.registrations(upperPeerId, upper.generation)) {
+            if (!upperPeerId.equals(wire.path("upperPeerId").asText())
+                    || !sceneId.equals(wire.at("/target/sceneId").asText())
+                    || !runtime.runId().equals(wire.path("runId").asText())
+                    || wire.path("upperGeneration").asLong(-1) != upper.generation) continue;
+            if (!"REGISTERED".equals(wire.at("/state/state").asText())) continue;
+            if (tempTargetId.equals(wire.at("/target/id").asText())
+                    && (leaseId == null || leaseId.equals(wire.path("leaseId").asText()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns another local GB_UPPER in the same scene owning the referenced dynamic target or lease, if any. */
+    public synchronized String findOtherUpperOwningDynamic(String sceneId, String excludeUpperId,
+                                                           String tempTargetId, String leaseId) {
+        for (PeerRecord candidate : byScene.getOrDefault(sceneId, Map.of()).values()) {
+            if (candidate.peerId.equals(excludeUpperId) || candidate.generation < 1
+                    || !"LOCAL".equals(candidate.active.path("source").asText())
+                    || !"GB_UPPER".equals(candidate.active.path("role").asText())) continue;
+            for (ObjectNode wire : gateway.registrations(candidate.peerId, candidate.generation)) {
+                if (!candidate.peerId.equals(wire.path("upperPeerId").asText())
+                        || !sceneId.equals(wire.at("/target/sceneId").asText())
+                        || !runtime.runId().equals(wire.path("runId").asText())
+                        || wire.path("upperGeneration").asLong(-1) != candidate.generation) continue;
+                if (tempTargetId.equals(wire.at("/target/id").asText())
+                        || (leaseId != null && leaseId.equals(wire.path("leaseId").asText()))) {
+                    return candidate.peerId;
+                }
+            }
+        }
+        return null;
+    }
+
+    private ObjectNode peerConfigInScene(String sceneId, String peerId) {
+        PeerRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(peerId);
+        return rec == null ? null : rec.active;
+    }
+
+    /** Validates registrationRef against the live upper generation and resolves idempotent save / conflict. */
+    private String resolveRegistrationSaveLocked(String sceneId, ObjectNode input) {
+        if (!input.has("registrationRef")) return null;
+        JsonNode ref = input.path("registrationRef");
+        if (!ref.isObject()) throw V2Exception.invalidInput("registrationRef 必须为对象", "/registrationRef");
+        String refRunId = ref.path("runId").asText("");
+        if (!runtime.runId().equals(refRunId)) {
+            throw V2Exception.expired("注册引用不属于当前运行实例，请刷新注册列表后重试");
+        }
+        JsonNode refTarget = ref.path("target");
+        if (!"PEER".equals(refTarget.path("kind").asText())) {
+            throw V2Exception.invalidInput("registrationRef.target.kind 必须为 PEER", "/registrationRef/target/kind");
+        }
+        if (!sceneId.equals(refTarget.path("sceneId").asText())) {
+            throw V2Exception.targetDenied("注册引用不属于当前场景");
+        }
+        String upperPeerId = input.path("upperPeerId").asText("");
+        PeerRecord upper = byScene.getOrDefault(sceneId, Map.of()).get(upperPeerId);
+        if (upper == null) {
+            throw V2Exception.unprocessable("MISSING_REFERENCE", "注册引用指向的本地上级不存在于当前场景: " + upperPeerId,
+                    "请先确认同场景本地 GB_UPPER");
+        }
+        if (!"LOCAL".equals(upper.active.path("source").asText()) || !"GB_UPPER".equals(upper.active.path("role").asText())) {
+            throw V2Exception.unprocessable("ROLE_MISMATCH", "注册引用的 upperPeerId 必须为本地 GB_UPPER", "请选择所属本地国标上级");
+        }
+        long refGen = ref.path("upperGeneration").asLong(-1);
+        if (!"READY".equals(upper.state) || upper.generation < 1 || upper.generation != refGen) {
+            throw V2Exception.expired("所属本地上级已停止或代次已变更，注册租约已失效");
+        }
+        if (refTarget.has("generation") && refTarget.path("generation").asLong(-1) != upper.generation) {
+            throw V2Exception.expired("注册引用的目标代次与当前上级代次不一致");
+        }
+        String refLeaseId = ref.path("leaseId").asText("");
+        ObjectNode matchedWire = null;
+        for (ObjectNode wire : gateway.registrations(upperPeerId, upper.generation)) {
+            if (!upperPeerId.equals(wire.path("upperPeerId").asText())
+                    || !sceneId.equals(wire.at("/target/sceneId").asText())
+                    || !runtime.runId().equals(wire.path("runId").asText())
+                    || wire.path("upperGeneration").asLong(-1) != upper.generation
+                    || !refLeaseId.equals(wire.path("leaseId").asText())) continue;
+            matchedWire = wire;
+            break;
+        }
+        if (matchedWire == null || !"REGISTERED".equals(matchedWire.at("/state/state").asText())) {
+            throw V2Exception.expired("注册租约不存在、已过期或已注销，不能保存为活跃引用");
+        }
+        if (!input.path("gbId").asText("").equals(matchedWire.path("deviceGbId").asText())) {
+            throw V2Exception.targetDenied("注册租约的国标编码与保存请求的 gbId 不一致");
+        }
+        if (!input.path("transport").asText("UDP").equals(matchedWire.path("transport").asText("UDP"))) {
+            throw V2Exception.unprocessable("ROLE_MISMATCH", "保存请求的传输协议与注册租约不一致", "核对 transport 后重试");
+        }
+        if (refTarget.has("bindingId") && !refTarget.path("bindingId").asText().equals(matchedWire.at("/state/bindingId").asText())) {
+            throw V2Exception.expired("注册引用的绑定标识已失效");
+        }
+        String requestedTargetId = refTarget.path("id").asText("");
+        String rawTempId = matchedWire.at("/target/id").asText("");
+        List<PeerRecord> existing = RegistrationIndex.matchingExternalPeers(
+                matchedWire, upperPeerId, byScene.getOrDefault(sceneId, Map.of()).values(), policy::endpoint);
+        boolean matchesTargetId = rawTempId.equals(requestedTargetId)
+                || (existing.size() == 1 && existing.get(0).peerId.equals(requestedTargetId));
+        if (!matchesTargetId) {
+            throw V2Exception.expired("注册引用的目标标识与当前活跃租约不符");
+        }
+        if (existing.size() > 1) {
+            throw V2Exception.conflict("RESOURCE_CONFLICT", "当前场景存在多个匹配该注册的外部档案，无法自动关联",
+                    "请先清理重复外部档案后再保存");
+        }
+        if (existing.size() == 1) {
+            PeerRecord match = existing.get(0);
+            String requestedRole = input.path("role").asText();
+            if (!requestedRole.equals(match.active.path("role").asText())) {
+                throw V2Exception.unprocessable("ROLE_MISMATCH",
+                        "已存在匹配该注册的外部档案（" + match.peerId + "），但角色冲突",
+                        "请核对已有档案角色或先调整冲突档案");
+            }
+            return match.peerId;
+        }
+        return "";
     }
 
     /** Only for the protocol adapter. Never include this value in a JSON projection. */
@@ -266,7 +411,7 @@ public final class PeerService {
         String id = "P" + (peerSeq.get() + 1);
         ObjectNode cfg = configuration.sanitized(input, id, null, direct);
         String password = input.path("password").asText(null);
-        var prepared = configuration.prepare(sceneId, cfg, password, defaults);
+        var prepared = configuration.prepare(sceneId, cfg, password, defaults, pid -> peerConfigInScene(sceneId, pid));
         PeerRecord rec = new PeerRecord(sceneId, id, cfg);
         if (password != null) rec.activeSecret = rec.savedSecret = secrets.save(sceneId, id, password);
         try {
@@ -293,10 +438,16 @@ public final class PeerService {
             synchronized (this) {
                 scenes.requireExists(sceneId);
                 var cfg = configuration.sanitized(input, "P" + (peerSeq.get() + 1), null, false);
-                configuration.prepare(sceneId, cfg, input.path("password").asText(null), defaults);
+                configuration.prepare(sceneId, cfg, input.path("password").asText(null), defaults,
+                        pid -> peerConfigInScene(sceneId, pid));
+                resolveRegistrationSaveLocked(sceneId, input);
             }
         }, handle -> {
             synchronized (this) {
+                String existingId = resolveRegistrationSaveLocked(sceneId, input);
+                if (existingId != null && !existingId.isBlank()) {
+                    return success(peerTarget(sceneId, existingId), "SAVED");
+                }
                 String id = createLocked(sceneId, input, false, false);
                 runtime.bumpInstanceRevision();
                 return success(peerTarget(sceneId, id), "SAVED");
@@ -319,7 +470,8 @@ public final class PeerService {
                           boolean pending, boolean discard, PeerConfiguration.Prepared runtime) {}
 
     private PeerConfiguration.Prepared prepared(PeerRecord rec, ObjectNode cfg, String secretId, ObjectNode settings) {
-        return configuration.prepare(rec.sceneId, cfg, secrets.load(rec.sceneId, rec.peerId, secretId), settings);
+        return configuration.prepare(rec.sceneId, cfg, secrets.load(rec.sceneId, rec.peerId, secretId), settings,
+                pid -> peerConfigInScene(rec.sceneId, pid));
     }
 
     private Update update(PeerRecord rec, ObjectNode body, boolean resolve) {
@@ -338,7 +490,7 @@ public final class PeerService {
         ObjectNode cfg = configuration.sanitized(raw, rec.peerId, rec.saved, false);
         String ref = raw.has("clearPassword") || raw.has("password") ? null : rec.savedSecret;
         String password = raw.has("password") ? raw.path("password").asText() : secrets.load(rec.sceneId, rec.peerId, ref);
-        var prepared = configuration.prepare(rec.sceneId, cfg, password, defaults);
+        var prepared = configuration.prepare(rec.sceneId, cfg, password, defaults, pid -> peerConfigInScene(rec.sceneId, pid));
         return new Update(cfg, ref, raw.has("password"), "LATER".equals(body.path("apply").asText()), false, prepared);
     }
 
@@ -616,9 +768,11 @@ public final class PeerService {
                         .put("sceneId", rec.sceneId));
             }
         }
-        for (PeerRecord lower : byScene.getOrDefault(rec.sceneId, Map.of()).values()) {
-            if (refersTo(lower.active, rec.peerId) || refersTo(lower.saved, rec.peerId)) {
-                refs.add(peerTarget(rec.sceneId, lower.peerId));
+        for (PeerRecord peer : byScene.getOrDefault(rec.sceneId, Map.of()).values()) {
+            if (refersTo(peer.active, rec.peerId) || refersTo(peer.saved, rec.peerId)
+                    || rec.peerId.equals(peer.active.path("upperPeerId").asText(null))
+                    || rec.peerId.equals(peer.saved.path("upperPeerId").asText(null))) {
+                refs.add(peerTarget(rec.sceneId, peer.peerId));
             }
         }
         refs.sort(Comparator.comparing(target -> target.path("id").asText()));
@@ -834,18 +988,26 @@ public final class PeerService {
 
     public synchronized void remapLowerPeerReferences(String dstSceneId, Map<String, String> peerIdMap, Map<String, String> deviceIdMap) {
         for (PeerRecord rec : byScene.getOrDefault(dstSceneId, Map.of()).values()) {
-            if (!"GB_LOWER".equals(rec.saved.path("role").asText())) continue;
             boolean changed = false;
-            if (peerIdMap != null) {
-                for (JsonNode up : rec.saved.path("uppers")) {
-                    String mapped = peerIdMap.get(up.path("peerId").asText());
-                    if (mapped != null) { ((ObjectNode) up).put("peerId", mapped); changed = true; }
+            if ("EXTERNAL".equals(rec.saved.path("source").asText()) && rec.saved.has("upperPeerId") && peerIdMap != null) {
+                String mapped = peerIdMap.get(rec.saved.path("upperPeerId").asText());
+                if (mapped != null) {
+                    rec.saved.put("upperPeerId", mapped);
+                    changed = true;
                 }
             }
-            if (deviceIdMap != null) {
-                for (JsonNode ss : rec.saved.path("sharedSources")) {
-                    String mapped = deviceIdMap.get(ss.path("deviceId").asText());
-                    if (mapped != null) { ((ObjectNode) ss).put("deviceId", mapped); changed = true; }
+            if ("GB_LOWER".equals(rec.saved.path("role").asText()) && "LOCAL".equals(rec.saved.path("source").asText())) {
+                if (peerIdMap != null) {
+                    for (JsonNode up : rec.saved.path("uppers")) {
+                        String mapped = peerIdMap.get(up.path("peerId").asText());
+                        if (mapped != null) { ((ObjectNode) up).put("peerId", mapped); changed = true; }
+                    }
+                }
+                if (deviceIdMap != null) {
+                    for (JsonNode ss : rec.saved.path("sharedSources")) {
+                        String mapped = deviceIdMap.get(ss.path("deviceId").asText());
+                        if (mapped != null) { ((ObjectNode) ss).put("deviceId", mapped); changed = true; }
+                    }
                 }
             }
             if (changed) {
