@@ -21,9 +21,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class DeploymentPolicy {
     private final Map<String, ObjectNode> credentials = new LinkedHashMap<>();
     private final Map<String, String> credentialFiles = new HashMap<>();
+    private final Map<String, String> credentialUsernames = new HashMap<>();
+    private final Map<String, Boolean> credentialDigestAuth = new HashMap<>();
     private final Set<String> builtIns = new HashSet<>();
     private final Map<String, ObjectNode> endpoints = new ConcurrentHashMap<>();
     private final Map<String, String> endpointCredentials = new HashMap<>();
+    private final Map<String, Integer> endpointDiscoveryPorts = new HashMap<>();
     private final boolean allowPrivate;
     private final Boolean allowOpenRegistration;
     private final boolean allowNoAuth;
@@ -89,17 +92,26 @@ public final class DeploymentPolicy {
             String p = "onvif." + alias + ".";
             String host = props.getProperty(p + "host", props.getProperty(p + "bind", "127.0.0.1"));
             String port = props.getProperty(p + "httpPort", "8080");
+            String scheme = props.getProperty(p + "scheme", "http").toLowerCase(Locale.ROOT);
+            String path = props.getProperty(p + "path", "/onvif/device_service");
             String pwFile = props.getProperty(p + "passwordFile");
             String credRef = "onvif-" + alias;
             addCredential(credRef, "ONVIF 目标凭据 (" + alias + ")", "ONVIF", "EXTERNAL", true, pwFile);
+            String user = props.getProperty(p + "username");
+            if (user != null && !user.isBlank()) credentialUsernames.put(credRef, user.strip());
+            if (props.containsKey(p + "digestAuth")) {
+                credentialDigestAuth.put(credRef, Boolean.parseBoolean(props.getProperty(p + "digestAuth")));
+            }
 
             ObjectNode ep = StrictJson.obj()
                     .put("targetRef", alias)
                     .put("alias", props.getProperty(p + "alias", alias))
                     .put("role", "ONVIF_DEVICE")
-                    .put("address", "http://" + host + ":" + port + "/onvif/device_service")
+                    .put("address", scheme + "://" + host + ":" + port + path)
                     .put("credentialReady", true);
             ep.putArray("credentialRefs").add(credRef);
+            if (pwFile != null || explicitCredentials.contains(credRef)) endpointCredentials.put(alias, credRef);
+            parseDiscoveryPort(props.getProperty(p + "discoveryPort"), alias);
             endpoints.put(alias, ep);
         }
 
@@ -111,6 +123,11 @@ public final class DeploymentPolicy {
             addCredential(ref, props.getProperty(p + "alias", ref),
                     props.getProperty(p + "protocol", "ANY"),
                     props.getProperty(p + "scope", "EXTERNAL"), ready, pwFile);
+            String user = props.getProperty(p + "username");
+            if (user != null && !user.isBlank()) credentialUsernames.put(ref, user.strip());
+            if (props.containsKey(p + "digestAuth")) {
+                credentialDigestAuth.put(ref, Boolean.parseBoolean(props.getProperty(p + "digestAuth")));
+            }
         }
         for (String ref : extractAliases(props, "v2.endpoint.")) {
             String p = "v2.endpoint." + ref + ".";
@@ -126,6 +143,7 @@ public final class DeploymentPolicy {
                 ep.putArray("credentialRefs").add(cRef);
                 endpointCredentials.put(ref, cRef);
             }
+            parseDiscoveryPort(props.getProperty(p + "discoveryPort"), ref);
             String diagUrl = props.getProperty(p + "diagnosticViewUrl");
             if (diagUrl != null && !diagUrl.isBlank()) ep.put("diagnosticViewUrl", diagUrl.strip());
             if (props.containsKey(p + "embedSupport")) ep.put("embedSupport", props.getProperty(p + "embedSupport"));
@@ -194,6 +212,14 @@ public final class DeploymentPolicy {
         throw V2Exception.unprocessable("MISSING_REFERENCE", "指定凭据不存在、失效或与对象不匹配", "确认协议、使用范围和部署凭据文件");
     }
 
+    private void parseDiscoveryPort(String raw, String ref) {
+        if (raw == null || raw.isBlank()) return;
+        try {
+            int p = Integer.parseInt(raw.strip());
+            if (p >= 1 && p <= 65535) endpointDiscoveryPorts.put(ref, p);
+        } catch (NumberFormatException ignored) {}
+    }
+
     /** No alias means no supplied secret. A configured but unreadable alias is a hard failure. */
     public String externalGbCredential(String targetRef) {
         validateTargetRef(targetRef);
@@ -203,6 +229,35 @@ public final class DeploymentPolicy {
             throw V2Exception.unprocessable("MISSING_REFERENCE", "目标凭据未启用", "检查部署凭据状态");
         }
         return requireCredential(ref, "GB28181", "EXTERNAL");
+    }
+
+    public String externalOnvifCredentialRef(String targetRef) {
+        validateTargetRef(targetRef);
+        return endpointCredentials.get(targetRef);
+    }
+
+    public String externalOnvifCredential(String targetRef) {
+        validateTargetRef(targetRef);
+        String ref = endpointCredentials.get(targetRef);
+        if (ref == null) return null;
+        if (!endpoints.get(targetRef).path("credentialReady").asBoolean()) {
+            throw V2Exception.unprocessable("MISSING_REFERENCE", "目标凭据未启用", "检查部署凭据状态");
+        }
+        return requireCredential(ref, "ONVIF", "EXTERNAL");
+    }
+
+    public String onvifUsername(String credentialRef) {
+        if (credentialRef == null || credentialRef.isBlank()) return "admin";
+        return credentialUsernames.getOrDefault(credentialRef, "admin");
+    }
+
+    public boolean onvifDigestAuth(String credentialRef) {
+        if (credentialRef == null || credentialRef.isBlank()) return false;
+        return credentialDigestAuth.getOrDefault(credentialRef, false);
+    }
+
+    public Integer endpointDiscoveryPort(String targetRef) {
+        return targetRef == null ? null : endpointDiscoveryPorts.get(targetRef);
     }
 
     /** OPEN never grants anonymous access. An empty result here always means authorized OPEN. */

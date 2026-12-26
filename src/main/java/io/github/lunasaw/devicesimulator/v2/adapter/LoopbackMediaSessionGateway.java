@@ -793,7 +793,10 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         boolean isDownload = "DOWNLOAD".equals(mediaType);
         long startNs = System.nanoTime();
         var ep = ctx.deviceId() == null ? null : registry.onvifDevice(ctx.deviceId());
-        if (ep == null || ctx.peerId() == null || registry.isNetworkDown(ctx.deviceId())) {
+        if (ep == null) {
+            return runExternalOnvifRtspSession(ctx, mediaType, isReplayOrDownload, isDownload, startNs);
+        }
+        if (ctx.peerId() == null || registry.isNetworkDown(ctx.deviceId())) {
             return signalFailed("UNREACHABLE", "目标 ONVIF 设备未启动或不可达", false);
         }
 
@@ -809,6 +812,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         }
 
         URI rtspUri;
+        registry.enterInternalOnvifSoap(ctx.deviceId());
         try {
             OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ep.digestAuth());
             OnvifClient.Credentials creds = new OnvifClient.Credentials(ep.username(), ep.password());
@@ -865,24 +869,143 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
             }
         } catch (Exception ex) {
             return signalFailed("UNREACHABLE", isReplayOrDownload ? "ONVIF Profile G 回放地址获取失败" : "ONVIF GetStreamUri 失败", false);
+        } finally {
+            registry.leaveInternalOnvifSoap(ctx.deviceId());
         }
 
         if (!currentOnvifRoute(ctx, ep, profiles, selected)) {
             return signalFailed("PRECONDITION", "ONVIF 端点或 Profile 已发生变化", false);
         }
+        return openAndObserveRtsp(ctx, rtspUri, mediaType, isDownload, startNs, true,
+                () -> currentOnvifRoute(ctx, ep, profiles, selected));
+    }
+
+    private Observation runExternalOnvifRtspSession(SessionContext ctx, String mediaType,
+                                                    boolean isReplayOrDownload, boolean isDownload, long startNs) {
+        if (ctx.deviceId() == null || ctx.peerId() == null) {
+            return signalFailed("UNREACHABLE", "目标 ONVIF 设备未启动或不可达", false);
+        }
+        LoopbackProtocolRegistry.ExternalOnvif ext;
+        try {
+            ext = registry.resolveExternalOnvif(ctx.sceneId(), ctx.deviceId());
+        } catch (V2Exception v2) {
+            return signalFailed(v2.code, v2.getMessage(), false);
+        }
+        if (ext == null) {
+            return signalFailed("UNREACHABLE", "目标 ONVIF 设备未启动或不可达", false);
+        }
+        if (!LocalOnvifProfiles.allowedExternalUri(registry.policy(), ext.soapUri())) {
+            return signalFailed("TARGET_DENIED", "外部 ONVIF 设备地址未获部署授权", false);
+        }
+        var profiles = registry.onvifProfiles(ctx.peerId());
+        var selected = profiles == null ? null : LocalOnvifProfiles.selectExternal(
+                profiles.confirmedExternal(ctx.sceneId(), ext), ctx.channelId(), ctx.mediaInput());
+        if (selected == null && (registry.hasOnvifGateway() || registry.peer(ctx.peerId()) != null)) {
+            return signalFailed("PRECONDITION", "未确认当前客户端与外部 ONVIF 设备的 Profile 映射", false);
+        }
+
+        URI rtspUri;
+        try {
+            OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ext.digestAuth());
+            OnvifClient.Credentials creds = resolveExternalCredentials(ext, ctx.peerId());
+            if (isReplayOrDownload) {
+                var svcs = client.services(ext.soapUri(), creds);
+                URI recUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.RECORDING_SERVICE);
+                URI searchUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.SEARCH_SERVICE);
+                URI replaySvcUri = svcs.get(io.github.lunasaw.onvif.client.RecordingClient.REPLAY_SERVICE);
+                if (recUri == null || searchUri == null || replaySvcUri == null) {
+                    return signalFailed("UNSUPPORTED", "该外部 ONVIF 设备未暴露 Profile G Recording/Search/Replay 服务", false);
+                }
+                if (!LocalOnvifProfiles.allowedServiceUri(registry.policy(), ext.soapUri(), recUri)
+                        || !LocalOnvifProfiles.allowedServiceUri(registry.policy(), ext.soapUri(), searchUri)
+                        || !LocalOnvifProfiles.allowedServiceUri(registry.policy(), ext.soapUri(), replaySvcUri)) {
+                    return signalFailed("TARGET_DENIED", "外部 ONVIF 录像服务地址未获部署授权", false);
+                }
+                JsonNode win = ctx.mediaInput() == null ? null : ctx.mediaInput().path("window");
+                if (win == null || !win.has("start") || !win.has("end")) {
+                    return signalFailed("INVALID_INPUT", "ONVIF 录像回放/下载必须提供 window.start 与 window.end", false);
+                }
+                java.time.Instant from = java.time.Instant.parse(win.path("start").asText());
+                java.time.Instant to = java.time.Instant.parse(win.path("end").asText());
+                var rc = new io.github.lunasaw.onvif.client.RecordingClient(client, recUri, replaySvcUri);
+                var matched = rc.search(searchUri, from, to, creds).stream()
+                        .filter(c -> c.earliest() != null && c.latest() != null
+                                && c.earliest().isBefore(to) && c.latest().isAfter(from))
+                        .findFirst().orElse(null);
+                if (matched == null) {
+                    return signalFailed("NOT_FOUND", "指定时间窗内无可用的外部 ONVIF 录像片段", false);
+                }
+                rtspUri = rc.replayUri(matched.token(), creds);
+            } else {
+                URI mediaUri = client.mediaService(ext.soapUri(), creds);
+                if (!LocalOnvifProfiles.allowedServiceUri(registry.policy(), ext.soapUri(), mediaUri)) {
+                    return signalFailed("TARGET_DENIED", "外部 ONVIF 媒体服务地址未获部署授权", false);
+                }
+                var advertised = LocalOnvifProfiles.bindExternal(client.profiles(mediaUri, creds));
+                var live = LocalOnvifProfiles.selectExternal(advertised, ctx.channelId(), ctx.mediaInput());
+                if (live == null || (selected != null && !selected.sameToken(live))
+                        || (profiles != null && !profiles.confirmsExternal(ctx.sceneId(), ext, selected))) {
+                    return signalFailed("PRECONDITION", "所选 Profile 不属于当前外部 ONVIF 设备", false);
+                }
+                rtspUri = client.streamUri(mediaUri, live.token(), creds);
+            }
+            if (!LocalOnvifProfiles.allowedRtspUri(registry.policy(), ext.soapUri(), rtspUri)) {
+                return signalFailed("TARGET_DENIED", "外部 ONVIF 返回的 RTSP 地址未获部署授权", false);
+            }
+        } catch (Exception ex) {
+            var err = LocalOnvifProfiles.classifyOnvifError(ex, isReplayOrDownload ? "Profile G 回放" : "GetStreamUri");
+            return signalFailed(err.code(), err.message(), false);
+        }
+
+        if (profiles != null && !profiles.confirmsExternal(ctx.sceneId(), ext, selected)) {
+            return signalFailed("PRECONDITION", "外部 ONVIF 端点或 Profile 已发生变化", false);
+        }
+        return openAndObserveRtsp(ctx, rtspUri, mediaType, isDownload, startNs, false,
+                () -> !closed.get() && (profiles == null || profiles.confirmsExternal(ctx.sceneId(), ext, selected)));
+    }
+
+    private OnvifClient.Credentials resolveExternalCredentials(LoopbackProtocolRegistry.ExternalOnvif ep, String clientPeerId) {
+        if (ep.password() != null && !ep.password().isBlank()) {
+            String u = ep.username() == null || ep.username().isBlank() ? "admin" : ep.username();
+            return new OnvifClient.Credentials(u, ep.password());
+        }
+        ObjectNode clientCfg = clientPeerId == null ? null : registry.lookupPeerConfig(clientPeerId);
+        if (clientCfg != null && clientCfg.hasNonNull("credentialRef")) {
+            String ref = clientCfg.path("credentialRef").asText("");
+            if (!ref.isBlank() && !"onvif-local-default".equals(ref)) {
+                String pass = registry.policy().requireCredential(ref, "ONVIF", "LOCAL");
+                if (pass != null && !pass.isBlank()) {
+                    return new OnvifClient.Credentials(registry.policy().onvifUsername(ref), pass);
+                }
+            }
+        }
+        return null;
+    }
+
+    private Observation openAndObserveRtsp(SessionContext ctx, URI rtspUri, String mediaType, boolean isDownload,
+                                           long startNs, boolean localTarget, java.util.function.BooleanSupplier stillValid) {
         boolean useUdp = "RTSP_UDP".equals(ctx.transport());
         LoopbackSipSupport.RtspClientHandle rtsp;
+        InetSocketAddress localAddr = null;
         try {
-            rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, useUdp, Math.max(800, Math.min(ctx.observationMs(), 3000)), registry.policy());
+            rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, useUdp,
+                    Math.max(800, Math.min(ctx.observationMs(), 3000)), registry.policy());
             registry.onSocketOpened();
+            if (localTarget) {
+                localAddr = rtsp.localSocketAddress();
+                registry.markInternalRtspClient(localAddr);
+            }
             boolean accepted = false;
             try {
                 rtsp.setupAndPlay();
-                accepted = currentOnvifRoute(ctx, ep, profiles, selected);
+                accepted = stillValid.getAsBoolean();
                 if (!accepted) return signalFailed("PRECONDITION", "RTSP 建连期间 ONVIF 端点已变更", false);
             } finally {
                 if (!accepted) {
-                    try { rtsp.teardown(); } finally { registry.onSocketClosed(); }
+                    try { rtsp.teardown(); } finally {
+                        if (localAddr != null) registry.unmarkInternalRtspClient(localAddr);
+                        registry.onSocketClosed();
+                    }
                 }
             }
         } catch (UnsupportedOperationException ex) {
@@ -896,16 +1019,26 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         steps.add(new WireStep("PEER", "DEVICE", "CONFIRMED", "RTSP", "RTSP SETUP / PLAY", signalMs, null));
         var buf = registry.registerSessionBuffer(
                 new SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "ONVIF"));
+        final InetSocketAddress trackedLocalAddr = localAddr;
         activeSessions.put(ctx.sessionId(), new ActiveSession() {
             @Override
             public StopResult stop(boolean external, Consumer<WireStep> trace) {
-                boolean remoteConfirmed;
+                boolean remoteConfirmed = false;
                 try {
-                    remoteConfirmed = !external && rtsp.teardown();
+                    if (!external) {
+                        remoteConfirmed = rtsp.teardown();
+                        if (trace != null) {
+                            trace.accept(new WireStep("PEER", "DEVICE", remoteConfirmed ? "CONFIRMED" : "SENT", "RTSP",
+                                    "RTSP TEARDOWN", 0L, null));
+                        }
+                    } else {
+                        rtsp.close();
+                    }
                 } catch (RuntimeException ex) {
                     rtsp.close();
                     remoteConfirmed = false;
                 } finally {
+                    if (trackedLocalAddr != null) registry.unmarkInternalRtspClient(trackedLocalAddr);
                     registry.onSocketClosed();
                     registry.removeSessionBuffer(buf);
                 }

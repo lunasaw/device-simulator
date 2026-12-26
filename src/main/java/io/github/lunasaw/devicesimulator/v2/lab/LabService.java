@@ -93,8 +93,25 @@ public final class LabService {
         }
     }
 
+    private record InboundRtspState(
+            String sessionId,
+            String operationId,
+            String requestId,
+            String sceneId,
+            String deviceId,
+            String channelId,
+            String rtspSession,
+            long deviceGeneration,
+            String transport,
+            String correlation,
+            List<String> evidenceIds
+    ) {}
+
+    private static final String UNATTRIBUTED_ONVIF_ACTOR_ID = "onvif-external-unattributed";
+
     private record InboundRecordedAction(
             String sceneId,
+            String protocol,
             String managedKind,
             String deviceId,
             String peerId,
@@ -133,6 +150,8 @@ public final class LabService {
     private final Map<String, ObjectNode> sessions = new ConcurrentHashMap<>();
     private final Map<String, InboundDialogState> inboundByDialog = new ConcurrentHashMap<>();
     private final Map<String, InboundDialogState> inboundBySession = new ConcurrentHashMap<>();
+    private final Map<String, InboundRtspState> inboundRtspByToken = new ConcurrentHashMap<>();
+    private final Map<String, InboundRtspState> inboundRtspBySession = new ConcurrentHashMap<>();
     private final List<InboundRecordedAction> inboundActions = new CopyOnWriteArrayList<>();
     private final Set<String> mediaReleased = ConcurrentHashMap.newKeySet();
     private final Map<String, ObjectNode> subscriptions = new ConcurrentHashMap<>();
@@ -192,6 +211,8 @@ public final class LabService {
         sessions.clear();
         inboundByDialog.clear();
         inboundBySession.clear();
+        inboundRtspByToken.clear();
+        inboundRtspBySession.clear();
         inboundActions.clear();
         mediaReleased.clear();
         subscriptions.clear();
@@ -569,24 +590,31 @@ public final class LabService {
             String leaseId = route.pair().registration() != null
                     ? route.pair().registration().path("leaseId").asText(null)
                     : (route.binding() != null ? route.binding().path("leaseId").asText(null) : null);
-            boolean applied = peers.peerGateway().sendRemotePtz(sceneId, route.pair().controller().id(),
+            var ptzResult = peers.peerGateway().sendRemotePtzDetailed(sceneId, route.pair().controller().id(),
                     route.pair().managed().id(), route.channel(), route.sharedCode(), leaseId,
                     route.pair().protocol(), command);
             return controlOutcome(requireLab(sceneId, labId), target, route.channelTarget(), handle.operationId(),
-                    "remotePtz", cmd, applied);
+                    "remotePtz", cmd, ptzResult.confirmed(), ptzResult.issue());
         });
     }
 
     private OperationEngine.Outcome controlOutcome(LabRecord lab, ObjectNode target, ObjectNode recipient,
                                                     String operationId, String action, ObjectNode body, boolean confirmed) {
+        return controlOutcome(lab, target, recipient, operationId, action, body, confirmed, null);
+    }
+
+    private OperationEngine.Outcome controlOutcome(LabRecord lab, ObjectNode target, ObjectNode recipient,
+                                                    String operationId, String action, ObjectNode body, boolean confirmed,
+                                                    ObjectNode reportedIssue) {
         String state = confirmed ? "SUCCEEDED" : "FAILED";
         String effect = confirmed ? "APPLIED" : "NONE";
         ObjectNode actor = peerSideTarget(lab.pair);
         ObjectNode stage = StrictJson.obj().put("phase", "APPLY").put("state", state);
         ObjectNode issue = null;
         if (!confirmed) {
-            issue = StrictJson.obj().put("code", "UNREACHABLE").put("phase", "APPLY")
-                    .put("message", "控制请求未取得确认").put("next", "核对协议连接并回读目标状态").put("retryable", true);
+            issue = reportedIssue != null ? reportedIssue.deepCopy()
+                    : StrictJson.obj().put("code", "UNREACHABLE").put("phase", "APPLY")
+                            .put("message", "控制请求未取得确认").put("next", "核对协议连接并回读目标状态").put("retryable", true);
             stage.set("issue", issue.deepCopy());
         }
         String event = timeline.append(lab.sceneId, actor, recipient, confirmed ? "CONFIRMED" : "LOCAL",
@@ -998,6 +1026,29 @@ public final class LabService {
                 } else {
                     devices.deviceGateway().stopInboundDialog(inbound.deviceId(), inbound.dialogKey(), inbound.deviceGeneration());
                 }
+                ObjectNode cleanup = session.get("cleanup") instanceof ObjectNode old
+                        ? old.deepCopy() : localRelease(true);
+                cleanup.put("local", "RELEASED");
+                if (!cleanup.has("remaining")) cleanup.putArray("remaining");
+                boolean previewsDone = true;
+                try {
+                    previews.releaseForSession(sceneId, sessionId);
+                } catch (RuntimeException failure) {
+                    previewsDone = false;
+                    cleanup.put("local", "FAILED");
+                }
+                session.set("cleanup", cleanup.deepCopy());
+                if (previewsDone) {
+                    session.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+                    ownership.end(sessionId);
+                }
+                return new Release(previewsDone, true, cleanup);
+            }
+            InboundRtspState inboundRtsp = inboundRtspBySession.get(sessionId);
+            if (inboundRtsp != null) {
+                inboundRtspByToken.remove(inboundRtsp.rtspSession(), inboundRtsp);
+                devices.deviceGateway().stopInboundRtspReader(
+                        inboundRtsp.deviceId(), inboundRtsp.rtspSession(), inboundRtsp.deviceGeneration());
                 ObjectNode cleanup = session.get("cleanup") instanceof ObjectNode old
                         ? old.deepCopy() : localRelease(true);
                 cleanup.put("local", "RELEASED");
@@ -1498,7 +1549,10 @@ public final class LabService {
         }
         for (InboundRecordedAction ira : inboundActions) {
             if (!sceneId.equals(ira.sceneId())) continue;
-            if (!labMatchesInbound(l, ira.managedKind(), ira.deviceId(), ira.peerId(), ira.channelId(), ira.channelGbId())) continue;
+            boolean matches = "ONVIF".equals(ira.protocol())
+                    ? labMatchesInboundOnvif(l, ira.deviceId(), ira.channelId())
+                    : labMatchesInbound(l, ira.managedKind(), ira.deviceId(), ira.peerId(), ira.channelId(), ira.channelGbId());
+            if (!matches) continue;
             if (ira.action().operationId() != null && !existingOps.add(ira.action().operationId())) continue;
             combined.add(ira.action());
         }
@@ -1516,6 +1570,11 @@ public final class LabService {
                     var dlg = inboundBySession.get(ra.sessionId());
                     synchronized (dlg.evidenceIds()) {
                         explicitEvidenceIds.addAll(dlg.evidenceIds());
+                    }
+                } else if (ra.sessionId() != null && inboundRtspBySession.containsKey(ra.sessionId())) {
+                    var rtsp = inboundRtspBySession.get(ra.sessionId());
+                    synchronized (rtsp.evidenceIds()) {
+                        explicitEvidenceIds.addAll(rtsp.evidenceIds());
                     }
                 } else {
                     explicitEvidenceIds.addAll(ra.evidenceIds());
@@ -1552,7 +1611,8 @@ public final class LabService {
             ArrayNode oArr = step.putArray("observed");
             List<ObjectNode> liveObserved = ra.observed();
             List<String> liveEvIds = ra.evidenceIds();
-            if (ra.sessionId() != null && inboundBySession.containsKey(ra.sessionId())) {
+            if (ra.sessionId() != null && (inboundBySession.containsKey(ra.sessionId())
+                    || inboundRtspBySession.containsKey(ra.sessionId()))) {
                 ObjectNode liveSess = sessions.get(ra.sessionId());
                 if (liveSess != null) {
                     List<ObjectNode> currentStages = new ArrayList<>();
@@ -1561,9 +1621,16 @@ public final class LabService {
                     }
                     if (!currentStages.isEmpty()) liveObserved = currentStages;
                 }
-                var dlg = inboundBySession.get(ra.sessionId());
-                synchronized (dlg.evidenceIds()) {
-                    liveEvIds = List.copyOf(dlg.evidenceIds());
+                if (inboundBySession.containsKey(ra.sessionId())) {
+                    var dlg = inboundBySession.get(ra.sessionId());
+                    synchronized (dlg.evidenceIds()) {
+                        liveEvIds = List.copyOf(dlg.evidenceIds());
+                    }
+                } else {
+                    var rtsp = inboundRtspBySession.get(ra.sessionId());
+                    synchronized (rtsp.evidenceIds()) {
+                        liveEvIds = List.copyOf(rtsp.evidenceIds());
+                    }
                 }
             }
             liveObserved.forEach(o -> oArr.add(o.deepCopy()));
@@ -1781,7 +1848,7 @@ public final class LabService {
                 actor.deepCopy(), target.deepCopy(), "PLATFORM", "EXTERNAL", params, initialStages,
                 List.of("核对外部入站会话的本地发送统计与接收侧 UNCONFIRMED 边界"),
                 sessionId, List.of(evId), null);
-        inboundActions.add(new InboundRecordedAction(sceneId, managedKind, event.deviceId(), event.peerId(),
+        inboundActions.add(new InboundRecordedAction(sceneId, "GB28181", managedKind, event.deviceId(), event.peerId(),
                 event.channelId(), event.channelGbId(), recorded));
 
         synchronized (this) {
@@ -2042,7 +2109,7 @@ public final class LabService {
                             .put("type", "STRING").put("location", "BODY")),
                     List.of(StrictJson.obj().put("phase", phase).put("state", "SUCCEEDED")),
                     List.of("核对设备侧实际收到的外部平台命令与响应"), null, List.of(evId), null);
-            inboundActions.add(new InboundRecordedAction(sceneId, managedKind, event.deviceId(), event.peerId(),
+            inboundActions.add(new InboundRecordedAction(sceneId, "GB28181", managedKind, event.deviceId(), event.peerId(),
                     event.channelId(), event.targetGbId(), recorded));
         }
     }
@@ -2070,6 +2137,291 @@ public final class LabService {
                 "inb-sub-" + event.callId(), event.rawRedacted(), 0L, fields,
                 new TimelineService.Context(null, null, event.deviceGeneration(), 0L, null,
                         "EXTERNAL_INBOUND", null, null));
+    }
+
+    // ==================== External Inbound ONVIF SOAP & RTSP Observation (C8, §6.6) ====================
+
+    public void onInboundOnvifSoap(DeviceProtocolGateway.InboundOnvifSoapEvent event) {
+        if (event == null || event.deviceId() == null) return;
+        String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        if (sceneId == null) return;
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", UNATTRIBUTED_ONVIF_ACTOR_ID).put("sceneId", sceneId);
+        ObjectNode recipient = (event.channelId() != null && !event.channelId().isBlank())
+                ? StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId())
+                        .put("sceneId", sceneId).put("deviceId", event.deviceId())
+                : StrictJson.obj().put("kind", "DEVICE").put("id", event.deviceId()).put("sceneId", sceneId);
+        boolean discovery = "Discovery".equals(event.service());
+        String proto = discovery ? "DISCOVERY" : "SOAP";
+        String phase = switch (event.service()) {
+            case "Discovery" -> "DISCOVERY";
+            case "PTZ" -> "APPLY";
+            case "Events" -> "CreatePullPointSubscription".equals(event.operation()) || "Renew".equals(event.operation())
+                    ? "REQUEST" : ("Unsubscribe".equals(event.operation()) ? "RELEASE" : "NOTIFY");
+            default -> "BUSINESS";
+        };
+        List<ObjectNode> fields = new ArrayList<>();
+        fields.add(StrictJson.obj().put("key", "attribution").put("value", "UNATTRIBUTED"));
+        fields.add(StrictJson.obj().put("key", "service").put("value", event.service()));
+        fields.add(StrictJson.obj().put("key", "operation").put("value", event.operation()));
+        fields.add(StrictJson.obj().put("key", "success").put("value", String.valueOf(event.success())));
+        if (event.httpStatus() > 0) {
+            fields.add(StrictJson.obj().put("key", "httpStatus").put("value", String.valueOf(event.httpStatus())));
+        }
+        String evId = timeline.append(sceneId, actor, recipient, "RECEIVED", proto,
+                "Inbound ONVIF " + event.service() + "/" + event.operation()
+                        + (event.httpStatus() > 0 ? " (" + event.httpStatus() + ")" : ""),
+                phase, null, null, null, null, null, null,
+                "inb-onvif-" + event.deviceId() + "-" + event.operation(), null, 0L, fields,
+                new TimelineService.Context(null, null, Math.max(1L, event.deviceGeneration()), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        if (event.success()) {
+            RecordedAction recorded = new RecordedAction(null, "inboundOnvif" + event.service(), StrictJson.nowUtc(),
+                    actor.deepCopy(), recipient.deepCopy(), "PLATFORM", "EXTERNAL",
+                    List.of(StrictJson.obj().put("key", "/operation").put("value", event.operation())
+                            .put("type", "STRING").put("location", "BODY")),
+                    List.of(StrictJson.obj().put("phase", phase).put("state", "SUCCEEDED")),
+                    List.of("无可靠外部引用匹配时保持未归属入站记录，不按来源 IP 猜测客户端档案"),
+                    null, List.of(evId), null);
+            inboundActions.add(new InboundRecordedAction(sceneId, "ONVIF", "DEVICE", event.deviceId(), null,
+                    event.channelId(), null, recorded));
+        }
+    }
+
+    public void onInboundRtspEvent(DeviceProtocolGateway.InboundRtspEvent event) {
+        if (event == null || event.deviceId() == null) return;
+        String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        if (sceneId == null) return;
+        InboundRtspState existing = inboundRtspByToken.get(event.rtspSession());
+        String sessionId = existing == null ? null : existing.sessionId();
+        String opId = existing == null ? null : existing.operationId();
+        String corr = existing != null ? existing.correlation() : "inb-rtsp-" + event.rtspSession();
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", UNATTRIBUTED_ONVIF_ACTOR_ID).put("sceneId", sceneId);
+        ObjectNode recipient = StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId())
+                .put("sceneId", sceneId).put("deviceId", event.deviceId());
+        String phase = switch (event.method()) {
+            case "DESCRIBE", "SETUP", "PLAY", "PAUSE" -> "SIGNAL";
+            case "TEARDOWN", "DISCONNECT", "LEASE_EXPIRED" -> "RELEASE";
+            default -> "SIGNAL";
+        };
+        List<ObjectNode> fields = new ArrayList<>();
+        fields.add(StrictJson.obj().put("key", "attribution").put("value", "UNATTRIBUTED"));
+        fields.add(StrictJson.obj().put("key", "method").put("value", event.method()));
+        fields.add(StrictJson.obj().put("key", "rtspSession").put("value", event.rtspSession()));
+        if (event.role() != null && !event.role().isBlank()) {
+            fields.add(StrictJson.obj().put("key", "role").put("value", event.role()));
+        }
+        if (event.transport() != null && !event.transport().isBlank()) {
+            fields.add(StrictJson.obj().put("key", "transport").put("value", event.transport()));
+        }
+        if (event.rtspStatus() > 0) {
+            fields.add(StrictJson.obj().put("key", "rtspStatus").put("value", String.valueOf(event.rtspStatus())));
+        }
+        String evId = timeline.append(sceneId, actor, recipient,
+                "LEASE_EXPIRED".equals(event.method()) ? "LOCAL" : "RECEIVED", "RTSP",
+                "Inbound RTSP " + event.method() + " (session=" + event.rtspSession() + ")",
+                phase, opId, null, sessionId, null, null, null, corr, null, 0L, fields,
+                new TimelineService.Context(null, null, Math.max(1L, event.deviceGeneration()), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        if (existing != null) {
+            synchronized (existing.evidenceIds()) { existing.evidenceIds().add(evId); }
+        }
+    }
+
+    public void onInboundRtspPlay(DeviceProtocolGateway.InboundRtspPlayEvent event, OperationEngine ops) {
+        if (event == null || event.deviceId() == null || event.rtspSession() == null) return;
+        if (inboundRtspByToken.containsKey(event.rtspSession())) return;
+        String sceneId = devices.findSceneIdForDevice(event.deviceId());
+        if (sceneId == null) return;
+
+        String sessionId = "M" + sessSeq.incrementAndGet();
+        String correlation = "inb-rtsp-" + sessionId;
+        String mediaType = event.role() != null && event.role().startsWith("replay-") ? "REPLAY" : "LIVE";
+        String stream = "sub".equals(event.role()) ? "SUB" : ("main".equals(event.role()) ? "MAIN" : null);
+
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", UNATTRIBUTED_ONVIF_ACTOR_ID).put("sceneId", sceneId);
+        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", event.channelId())
+                .put("sceneId", sceneId).put("deviceId", event.deviceId());
+        ObjectNode opIssue = StrictJson.obj().put("code", "OBSERVATION_MISSING")
+                .put("message", "外部 ONVIF 客户端接收侧不可观测").put("phase", "FIRST_PACKET")
+                .put("retryable", true).put("next", "在外部客户端侧独立核实首包、解码与呈现");
+        List<ObjectNode> initialStages = inboundActiveStages(false, opIssue);
+
+        Map<String, String> namedIds = new LinkedHashMap<>();
+        namedIds.put("sceneId", sceneId);
+        namedIds.put("deviceId", event.deviceId());
+        namedIds.put("sessionId", sessionId);
+
+        ObjectNode res = StrictJson.obj().put("state", "UNCONFIRMED").put("effect", "APPLIED");
+        res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", sessionId).put("sceneId", sceneId));
+        ObjectNode op = ops.recordInboundOperation("inboundRtspPlay", "EXTERNAL_INBOUND", "BUILTIN",
+                "UNCONFIRMED", "APPLIED", List.of(target), initialStages, List.of(res), opIssue, null, namedIds);
+        String opId = op.path("operationId").asText();
+        String reqId = op.path("requestId").asText();
+
+        ObjectNode sess = StrictJson.obj()
+                .put("runId", runtime.runId())
+                .put("sessionId", sessionId)
+                .put("operationId", opId)
+                .put("sceneId", sceneId)
+                .put("generation", Math.max(1L, event.deviceGeneration()))
+                .put("initiatedBy", "EXTERNAL_INBOUND")
+                .put("mediaEngine", "BUILTIN")
+                .put("type", mediaType)
+                .put("state", "ACTIVE")
+                .put("startedAt", StrictJson.nowUtc())
+                .put("protocol", "ONVIF")
+                .put("transport", event.transport())
+                .put("ssrc", String.format("%010d", event.ssrc()))
+                .put("source", "PROTOCOL")
+                .put("direction", "DEVICE_TO_PEER")
+                .put("receiverObservation", "UNAVAILABLE");
+        if (stream != null) sess.put("stream", stream);
+        sess.set("target", target.deepCopy());
+        sess.set("issue", opIssue.deepCopy());
+        ArrayNode stArr = sess.putArray("stages");
+        initialStages.forEach(s -> stArr.add(s.deepCopy()));
+
+        List<String> evIds = new ArrayList<>();
+        InboundRtspState state = new InboundRtspState(
+                sessionId, opId, reqId, sceneId, event.deviceId(), event.channelId(),
+                event.rtspSession(), Math.max(1L, event.deviceGeneration()), event.transport(), correlation, evIds);
+
+        var scope = new ProtocolOwnership.Scope(sceneId, "ONVIF", event.deviceId(), UNATTRIBUTED_ONVIF_ACTOR_ID,
+                event.channelId(), null, null, Math.max(1L, event.deviceGeneration()), 0L, null);
+        ownership.begin(sessionId, scope);
+        sessions.put(sessionId, sess);
+        inboundRtspByToken.put(event.rtspSession(), state);
+        inboundRtspBySession.put(sessionId, state);
+
+        List<ObjectNode> fields = List.of(
+                StrictJson.obj().put("key", "attribution").put("value", "UNATTRIBUTED"),
+                StrictJson.obj().put("key", "rtspSession").put("value", event.rtspSession()),
+                StrictJson.obj().put("key", "transport").put("value", event.transport()),
+                StrictJson.obj().put("key", "mediaType").put("value", mediaType));
+        String evId = timeline.append(sceneId, actor, target, "RECEIVED", "RTSP",
+                "Inbound RTSP PLAY -> ACTIVE (" + event.transport() + ")",
+                "SIGNAL", opId, null, sessionId, null, null, null, correlation, null, 0L, fields,
+                new TimelineService.Context(null, null, state.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        synchronized (evIds) { evIds.add(evId); }
+
+        List<ObjectNode> params = new ArrayList<>();
+        params.add(StrictJson.obj().put("key", "/media/type").put("value", mediaType).put("type", "STRING").put("location", "BODY"));
+        params.add(StrictJson.obj().put("key", "/transport").put("value", event.transport()).put("type", "STRING").put("location", "BODY"));
+        RecordedAction recorded = new RecordedAction(opId, "inboundRtspPlay", StrictJson.nowUtc(),
+                actor.deepCopy(), target.deepCopy(), "PLATFORM", "EXTERNAL", params, initialStages,
+                List.of("核对本地 RTSP 发送统计与外部客户端接收侧 UNCONFIRMED 边界"),
+                sessionId, List.of(evId), null);
+        inboundActions.add(new InboundRecordedAction(sceneId, "ONVIF", "DEVICE", event.deviceId(), null,
+                event.channelId(), null, recorded));
+    }
+
+    public void onInboundRtspSenderProgress(DeviceProtocolGateway.InboundRtspSenderStats stats, OperationEngine ops) {
+        if (stats == null || stats.sentPackets() <= 0 || stats.sentBytes() <= 0) return;
+        InboundRtspState state = inboundRtspByToken.get(stats.rtspSession());
+        if (state == null || state.deviceGeneration() != stats.deviceGeneration()) return;
+        ObjectNode sess = sessions.get(state.sessionId());
+        if (sess == null) return;
+
+        boolean firstSend;
+        List<ObjectNode> stages = null;
+        ObjectNode opIssue = null;
+        synchronized (sess) {
+            if (!"ACTIVE".equals(sess.path("state").asText())) return;
+            firstSend = !sess.has("sender");
+            long kbps = (long) (stats.sentBytes() * 8.0 / Math.max(1L, stats.elapsedMs()));
+            sess.set("sender", StrictJson.obj()
+                    .put("packets", stats.sentPackets())
+                    .put("bytes", stats.sentBytes())
+                    .put("kbps", kbps));
+            sess.remove("receiver");
+            sess.put("receiverObservation", "UNAVAILABLE");
+            if (firstSend) {
+                opIssue = StrictJson.obj().put("code", "OBSERVATION_MISSING")
+                        .put("message", "外部 ONVIF 客户端接收侧不可观测").put("phase", "FIRST_PACKET")
+                        .put("retryable", true).put("next", "在外部客户端侧独立核实首包、解码与呈现");
+                stages = inboundActiveStages(true, opIssue);
+                ArrayNode stArr = sess.putArray("stages");
+                stages.forEach(s -> stArr.add(s.deepCopy()));
+                sess.set("issue", opIssue.deepCopy());
+            }
+        }
+        if (firstSend) {
+            ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", state.channelId())
+                    .put("sceneId", state.sceneId()).put("deviceId", state.deviceId());
+            ObjectNode peer = StrictJson.obj().put("kind", "PEER").put("id", UNATTRIBUTED_ONVIF_ACTOR_ID)
+                    .put("sceneId", state.sceneId());
+            String evId = timeline.append(state.sceneId(), target, peer, "SENT", "RTP",
+                    "Outbound RTSP/RTP (" + stats.sentPackets() + " packets)", "SEND",
+                    state.operationId(), null, state.sessionId(), null, null, null,
+                    state.correlation(), null, stats.elapsedMs(),
+                    List.of(StrictJson.obj().put("key", "attribution").put("value", "UNATTRIBUTED"),
+                            StrictJson.obj().put("key", "rtspSession").put("value", state.rtspSession()),
+                            StrictJson.obj().put("key", "packets").put("value", String.valueOf(stats.sentPackets())),
+                            StrictJson.obj().put("key", "bytes").put("value", String.valueOf(stats.sentBytes()))),
+                    new TimelineService.Context(null, null, state.deviceGeneration(), 0L, null,
+                            "EXTERNAL_INBOUND", null, null));
+            synchronized (state.evidenceIds()) { state.evidenceIds().add(evId); }
+
+            ObjectNode res = StrictJson.obj().put("state", "UNCONFIRMED").put("effect", "APPLIED");
+            res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", state.sessionId()).put("sceneId", state.sceneId()));
+            ops.updateInboundOperation(state.operationId(), "UNCONFIRMED", "APPLIED", stages, List.of(res),
+                    opIssue, false, null, Map.of());
+        }
+    }
+
+    public void onInboundRtspRelease(DeviceProtocolGateway.InboundRtspReleaseEvent event, OperationEngine ops) {
+        if (event == null || event.rtspSession() == null) return;
+        InboundRtspState state = inboundRtspByToken.remove(event.rtspSession());
+        if (state == null || state.deviceGeneration() != event.deviceGeneration()) return;
+        ObjectNode sess = sessions.get(state.sessionId());
+        if (sess == null) return;
+
+        boolean remoteConfirmed = event.remoteInitiated() && "TEARDOWN".equals(event.reason());
+        ObjectNode cleanup = StrictJson.obj()
+                .put("local", "RELEASED")
+                .put("remote", remoteConfirmed ? "CONFIRMED" : "UNCONFIRMED")
+                .put("restored", "NOT_NEEDED");
+        cleanup.putArray("remaining");
+
+        synchronized (sess) {
+            if ("RELEASED".equals(sess.path("state").asText())) return;
+            if (event.sentPackets() > 0 && event.sentBytes() > 0) {
+                long kbps = (long) (event.sentBytes() * 8.0 / Math.max(1L, event.elapsedMs()));
+                sess.set("sender", StrictJson.obj()
+                        .put("packets", event.sentPackets())
+                        .put("bytes", event.sentBytes())
+                        .put("kbps", kbps));
+                for (JsonNode st : sess.path("stages")) {
+                    if ("SEND".equals(st.path("phase").asText()) && "WAITING".equals(st.path("state").asText())) {
+                        ((ObjectNode) st).put("state", "SUCCEEDED");
+                    }
+                }
+            }
+            try { previews.releaseForSession(state.sceneId(), state.sessionId()); } catch (RuntimeException ignored) {}
+            sess.set("cleanup", cleanup.deepCopy());
+            sess.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
+            ownership.end(state.sessionId());
+        }
+
+        ObjectNode peer = StrictJson.obj().put("kind", "PEER").put("id", UNATTRIBUTED_ONVIF_ACTOR_ID).put("sceneId", state.sceneId());
+        ObjectNode target = StrictJson.obj().put("kind", "CHANNEL").put("id", state.channelId())
+                .put("sceneId", state.sceneId()).put("deviceId", state.deviceId());
+        String evId = timeline.append(state.sceneId(),
+                event.remoteInitiated() ? peer : target,
+                event.remoteInitiated() ? target : peer,
+                event.remoteInitiated() ? "RECEIVED" : "LOCAL", "RTSP",
+                "Inbound RTSP " + event.reason() + " -> RELEASED", "RELEASE",
+                state.operationId(), null, state.sessionId(), null, null, null,
+                state.correlation(), null, 0L,
+                List.of(StrictJson.obj().put("key", "attribution").put("value", "UNATTRIBUTED"),
+                        StrictJson.obj().put("key", "rtspSession").put("value", state.rtspSession()),
+                        StrictJson.obj().put("key", "reason").put("value", event.reason())),
+                new TimelineService.Context(null, null, state.deviceGeneration(), 0L, null,
+                        "EXTERNAL_INBOUND", null, null));
+        synchronized (state.evidenceIds()) { state.evidenceIds().add(evId); }
+
+        ops.updateInboundOperation(state.operationId(), null, null, null, null, null, false, cleanup, Map.of());
     }
 
     private synchronized List<LabRecord> matchingOpenLabs(String sceneId, String managedKind, String deviceId, String peerId,
@@ -2100,10 +2452,33 @@ public final class LabService {
         return true;
     }
 
+    private boolean labMatchesInboundOnvif(LabRecord l, String deviceId, String channelId) {
+        if (!"ONVIF".equals(l.pair.path("protocol").asText())) return false;
+        if (!RelationIndex.matches(l.pair, "DEVICE", deviceId)) return false;
+        String ctrlId = LabPairPolicy.controllerTarget(l.pair).path("id").asText("");
+        if (ctrlId.isBlank() || !isExternalPeerId(l.sceneId, ctrlId)) return false;
+        if (l.pair.has("channelId") && channelId != null && !channelId.isBlank()) {
+            return l.pair.path("channelId").asText().equals(channelId);
+        }
+        return true;
+    }
+
+    private boolean isExternalPeerId(String sceneId, String peerId) {
+        if (!peers.hasPeer(sceneId, peerId)) return false;
+        try {
+            return "EXTERNAL".equals(peers.getPeer(sceneId, peerId).at("/active/source").asText());
+        } catch (V2Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean labMatchesInboundSession(String labId, ObjectNode session) {
         if (!"EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())) return false;
         LabRecord l = labs.get(labId);
         if (l == null || !session.path("sceneId").asText().equals(l.sceneId)) return false;
+        if ("ONVIF".equals(session.path("protocol").asText())) {
+            return labMatchesInboundOnvif(l, session.at("/target/deviceId").asText(null), session.at("/target/id").asText(null));
+        }
         InboundDialogState dlg = inboundBySession.get(session.path("sessionId").asText());
         if (dlg != null) {
             return labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
@@ -2122,6 +2497,9 @@ public final class LabService {
         synchronized (s) { copy = s.deepCopy(); }
         if (!"EXTERNAL_INBOUND".equals(copy.path("initiatedBy").asText())) return false;
         if (!copy.path("sceneId").asText().equals(l.sceneId)) return false;
+        if ("ONVIF".equals(copy.path("protocol").asText())) {
+            return labMatchesInboundOnvif(l, copy.at("/target/deviceId").asText(null), copy.at("/target/id").asText(null));
+        }
         InboundDialogState dlg = inboundBySession.get(sessionId);
         if (dlg != null) {
             return labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
@@ -2141,11 +2519,21 @@ public final class LabService {
             InboundDialogState dlg = inboundBySession.get(sid);
             return labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId());
         }
+        if (sid != null && inboundRtspBySession.containsKey(sid)) {
+            InboundRtspState rtsp = inboundRtspBySession.get(sid);
+            return labMatchesInboundOnvif(l, rtsp.deviceId(), rtsp.channelId());
+        }
         JsonNode actor = ev.path("actor");
         JsonNode recipient = ev.path("recipient");
         if ("PEER".equals(actor.path("kind").asText())) {
             String peerId = actor.path("id").asText(null);
             String rKind = recipient.path("kind").asText();
+            if (UNATTRIBUTED_ONVIF_ACTOR_ID.equals(peerId)) {
+                String dId = "CHANNEL".equals(rKind) ? recipient.path("deviceId").asText(null)
+                        : ("DEVICE".equals(rKind) ? recipient.path("id").asText(null) : null);
+                String cId = "CHANNEL".equals(rKind) ? recipient.path("id").asText(null) : null;
+                return dId != null && labMatchesInboundOnvif(l, dId, cId);
+            }
             if ("CHANNEL".equals(rKind)) {
                 boolean isDev = recipient.has("deviceId");
                 String mId = isDev ? recipient.path("deviceId").asText(null) : recipient.path("peerId").asText(null);
@@ -2256,6 +2644,12 @@ public final class LabService {
             if (l.sceneId.equals(dlg.sceneId())
                     && labMatchesInbound(l, dlg.managedKind(), dlg.deviceId(), dlg.peerId(), dlg.channelId(), dlg.channelGbId())) {
                 allSessionIds.add(dlg.sessionId());
+            }
+        }
+        for (InboundRtspState rtsp : inboundRtspBySession.values()) {
+            if (l.sceneId.equals(rtsp.sceneId())
+                    && labMatchesInboundOnvif(l, rtsp.deviceId(), rtsp.channelId())) {
+                allSessionIds.add(rtsp.sessionId());
             }
         }
         List<String> sortedSessionIds = new ArrayList<>(allSessionIds);

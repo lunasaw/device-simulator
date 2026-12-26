@@ -479,6 +479,10 @@ final class LoopbackSipSupport {
             }
         }
 
+        InetSocketAddress localSocketAddress() {
+            return socket.getLocalSocketAddress() instanceof InetSocketAddress isa ? isa : null;
+        }
+
         void setupAndPlay() throws IOException {
             request("OPTIONS", uri, "");
             String sdp = request("DESCRIBE", uri, "Accept: application/sdp\r\n");

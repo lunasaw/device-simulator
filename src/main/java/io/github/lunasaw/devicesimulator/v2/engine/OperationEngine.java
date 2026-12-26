@@ -447,7 +447,9 @@ public final class OperationEngine implements AutoCloseable {
 
     @Override
     public void close() {
-        closed = true;
+        synchronized (ledgerLock) {
+            closed = true;
+        }
         workers.shutdownNow();
         try {
             workers.awaitTermination(2, TimeUnit.SECONDS);

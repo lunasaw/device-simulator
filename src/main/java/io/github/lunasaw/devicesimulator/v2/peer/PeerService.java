@@ -271,6 +271,81 @@ public final class PeerService {
             DeviceProtocolGateway.AlarmDeliveryEvidence evidence
     ) {}
 
+    /**
+     * Resolves an external ONVIF_DEVICE peer's authorized SOAP endpoint and protected credentials.
+     * Re-checks DeploymentPolicy on every call and never exposes secrets to JSON projections or logs.
+     */
+    public LoopbackProtocolRegistry.ExternalOnvif resolveExternalOnvif(String sceneId, String peerId) {
+        if (sceneId == null || peerId == null) return null;
+        PeerRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(peerId);
+        if (rec == null) return null;
+        ObjectNode active = rec.active;
+        if (!"EXTERNAL".equals(active.path("source").asText())
+                || !"ONVIF_DEVICE".equals(active.path("role").asText())) {
+            return null;
+        }
+        java.net.URI soapUri;
+        java.net.InetSocketAddress discoveryAddress = null;
+        String targetRef = active.path("targetRef").asText(null);
+        if (targetRef != null && !targetRef.isBlank()) {
+            policy.validateTargetRef(targetRef);
+            ObjectNode ep = policy.endpoint(targetRef);
+            if (ep == null || !"ONVIF_DEVICE".equals(ep.path("role").asText())) {
+                throw V2Exception.unprocessable("ROLE_MISMATCH", "外部角色与部署目标不匹配", "选择 ONVIF_DEVICE 目标别名");
+            }
+            String addr = ep.path("address").asText("");
+            if ("REDACTED".equals(addr) || addr.isBlank()) {
+                throw V2Exception.targetDenied("部署目标 ONVIF 地址不可用");
+            }
+            try {
+                soapUri = java.net.URI.create(addr);
+            } catch (IllegalArgumentException ex) {
+                throw V2Exception.targetDenied("部署目标 ONVIF 地址格式非法");
+            }
+            String scheme = soapUri.getScheme();
+            if ((!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || soapUri.getHost() == null || !policy.isHostAllowed(soapUri.getHost())
+                    || soapUri.getRawUserInfo() != null || soapUri.getRawQuery() != null
+                    || soapUri.getRawFragment() != null
+                    || (soapUri.getRawPath() != null && soapUri.getRawPath().contains(".."))) {
+                throw V2Exception.targetDenied("目标别名的 ONVIF 地址未获部署授权");
+            }
+            Integer discPort = policy.endpointDiscoveryPort(targetRef);
+            if (discPort != null) {
+                discoveryAddress = new java.net.InetSocketAddress(soapUri.getHost(), discPort);
+            }
+        } else if (active.has("address") && active.path("address").isObject()) {
+            JsonNode a = active.path("address");
+            String ip = a.path("ip").asText("");
+            int port = a.path("port").asInt(-1);
+            String scheme = a.path("scheme").asText("");
+            String path = a.path("path").asText("");
+            if (path.isBlank()) path = "/onvif/device_service";
+            policy.validateOnvifAddress(ip, port, scheme, path);
+            soapUri = java.net.URI.create(scheme.toLowerCase(Locale.ROOT) + "://" + ip + ":" + port + path);
+        } else {
+            return null;
+        }
+        String username = null;
+        String password = null;
+        boolean digestAuth = false;
+        if (active.has("credentialRef")) {
+            String credRef = active.path("credentialRef").asText();
+            password = policy.requireCredential(credRef, "ONVIF", "EXTERNAL");
+            username = policy.onvifUsername(credRef);
+            digestAuth = policy.onvifDigestAuth(credRef);
+        } else if (targetRef != null && !targetRef.isBlank()) {
+            String boundRef = policy.externalOnvifCredentialRef(targetRef);
+            if (boundRef != null) {
+                password = policy.externalOnvifCredential(targetRef);
+                username = policy.onvifUsername(boundRef);
+                digestAuth = policy.onvifDigestAuth(boundRef);
+            }
+        }
+        return new LoopbackProtocolRegistry.ExternalOnvif(
+                sceneId, peerId, rec.activeRevision, soapUri, discoveryAddress, username, password, digestAuth);
+    }
+
     public synchronized boolean hasPeer(String sceneId, String peerId) {
         return byScene.getOrDefault(sceneId, Map.of()).containsKey(peerId);
     }
@@ -739,6 +814,9 @@ public final class PeerService {
                 }
             });
         }
+        if (!change.pending && "EXTERNAL".equals(next.active.path("source").asText())) {
+            authorityObserver.accept(AuthorityChange.peer(rec.sceneId, rec.peerId));
+        }
         return success(target, change.pending ? "PENDING" : "APPLIED");
     }
 
@@ -948,6 +1026,9 @@ public final class PeerService {
                     byScene.get(sceneId).remove(peerId);
                     ports.releaseOwner(peerId);
                     retireUnused(rec, null);
+                    if ("EXTERNAL".equals(rec.active.path("source").asText())) {
+                        authorityObserver.accept(AuthorityChange.peer(sceneId, peerId));
+                    }
                     runtime.bumpInstanceRevision();
                     return success(target, "APPLIED");
                 }

@@ -610,12 +610,10 @@ public final class DeviceService {
                     : StrictJson.obj().put("channelId", "C" + (i + 1)).put("name", "通道 " + (i + 1)).put("enabled", true)
                     .set("source", StrictJson.obj().put("type", "BUILTIN"));
             if (!ch.has("capabilities")) ch.putArray("capabilities").add("AUDIO").add("EVENTS").add("REPLAY");
-            // Validate NVR IPC source reference belongs to same scene
+            // Validate NVR IPC source reference belongs to same scene local IPC (never external ONVIF_DEVICE)
             if ("IPC".equals(ch.path("source").path("type").asText())) {
                 String ipcId = ch.path("source").path("ipcId").asText();
-                if (!existsInScene(sceneId, ipcId)) {
-                    throw V2Exception.unprocessable("MISSING_REFERENCE", "通道引用的同场景模拟 IPC 不存在: " + ipcId, "先创建同场景 IPC");
-                }
+                validateIpcChannelSourceLocked(sceneId, ownerId, ipcId);
             }
             if (hasGb && !dryRun) {
                 String explicitChGb = ch.has("gbId") ? ch.path("gbId").asText() : null;
@@ -1830,7 +1828,7 @@ public final class DeviceService {
 
     public synchronized void linkNvrChannelDirectly(String sceneId, String nvrDeviceId, String channelId, String ipcDeviceId, String access) {
         DeviceRecord nvr = requireRecord(sceneId, nvrDeviceId);
-        requireRecord(sceneId, ipcDeviceId);
+        validateIpcChannelSourceLocked(sceneId, nvrDeviceId, ipcDeviceId);
         ObjectNode src = StrictJson.obj().put("type", "IPC").put("ipcId", ipcDeviceId).put("access", access == null ? "DIRECT" : access);
         for (JsonNode ch : nvr.saved.path("channels")) {
             if (channelId.equals(ch.path("channelId").asText())) ((ObjectNode) ch).set("source", src.deepCopy());
@@ -2453,7 +2451,26 @@ public final class DeviceService {
         }
     }
 
+    private void validateIpcChannelSourceLocked(String sceneId, String ownerDeviceId, String ipcId) {
+        DeviceRecord ipc = byScene.getOrDefault(sceneId, Map.of()).get(ipcId);
+        if (ipc == null) {
+            throw V2Exception.unprocessable("MISSING_REFERENCE",
+                    "通道引用的同场景模拟 IPC 不存在（禁止引用外部 ONVIF 设备）: " + ipcId,
+                    "仅允许引用同场景本地模拟 IPC");
+        }
+        if (ipcId.equals(ownerDeviceId) || !"IPC".equals(ipc.active.path("kind").asText())) {
+            throw V2Exception.unprocessable("ROLE_MISMATCH",
+                    "通道来源仅允许引用同场景本地模拟 IPC 设备: " + ipcId,
+                    "请选择同场景本地模拟 IPC");
+        }
+    }
+
     private void validateAndCheckChannelGbIdsLocked(DeviceRecord rec, ObjectNode config, String fieldPath) {
+        for (JsonNode ch : config.path("channels")) {
+            if ("IPC".equals(ch.path("source").path("type").asText())) {
+                validateIpcChannelSourceLocked(rec.sceneId, rec.deviceId, ch.path("source").path("ipcId").asText());
+            }
+        }
         boolean hasGb = containsText(config.path("protocols"), "GB28181");
         String devGb = config.path("identity").path("gbId").asText("");
         List<String> chCodes = collectChannelGbIds(config);

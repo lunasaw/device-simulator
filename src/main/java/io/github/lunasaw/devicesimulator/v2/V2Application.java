@@ -297,6 +297,31 @@ public final class V2Application implements AutoCloseable {
             public void onInboundSubscribe(DeviceProtocolGateway.InboundSubscribeEvent event) {
                 labs.onInboundSubscribe(event);
             }
+
+            @Override
+            public void onInboundOnvifSoap(DeviceProtocolGateway.InboundOnvifSoapEvent event) {
+                labs.onInboundOnvifSoap(event);
+            }
+
+            @Override
+            public void onInboundRtspEvent(DeviceProtocolGateway.InboundRtspEvent event) {
+                labs.onInboundRtspEvent(event);
+            }
+
+            @Override
+            public void onInboundRtspPlay(DeviceProtocolGateway.InboundRtspPlayEvent event) {
+                labs.onInboundRtspPlay(event, ops);
+            }
+
+            @Override
+            public void onInboundRtspSenderProgress(DeviceProtocolGateway.InboundRtspSenderStats stats) {
+                labs.onInboundRtspSenderProgress(stats, ops);
+            }
+
+            @Override
+            public void onInboundRtspRelease(DeviceProtocolGateway.InboundRtspReleaseEvent event) {
+                labs.onInboundRtspRelease(event, ops);
+            }
         });
         if (adapterBundle.registry() != null) {
             adapterBundle.registry().setPeerConfigLookup(peers::peerActiveConfigById);
@@ -306,6 +331,7 @@ public final class V2Application implements AutoCloseable {
                 if (sid == null) sid = peers.findSceneIdForPeer(deviceId);
                 return peers.resolveGbUpper(sid, peerId, credentialRef);
             });
+            adapterBundle.registry().setExternalOnvifResolver(peers::resolveExternalOnvif);
         }
     }
 

@@ -145,6 +145,21 @@ public interface PeerProtocolGateway {
         return slot <= 255 ? slot : -1;
     }
 
+    record ControlOutcome(boolean confirmed, ObjectNode issue) {
+        public static ControlOutcome ok() {
+            return new ControlOutcome(true, null);
+        }
+
+        public static ControlOutcome failed(String code, String message, boolean retryable, String next) {
+            return new ControlOutcome(false, StrictJson.obj()
+                    .put("code", code)
+                    .put("message", message)
+                    .put("phase", "APPLY")
+                    .put("retryable", retryable)
+                    .put("next", next));
+        }
+    }
+
     default boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
                                   String protocol, ObjectNode command) {
         return false;
@@ -154,6 +169,14 @@ public interface PeerProtocolGateway {
     default boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
                                   String sharedCode, String leaseId, String protocol, ObjectNode command) {
         return sendRemotePtz(sceneId, peerId, deviceId, channelId, protocol, command);
+    }
+
+    /** Detailed PTZ control outcome preserving exact AUTH_FAILED / TARGET_DENIED / PEER_REJECTED attribution. */
+    default ControlOutcome sendRemotePtzDetailed(String sceneId, String peerId, String deviceId, String channelId,
+                                                 String sharedCode, String leaseId, String protocol, ObjectNode command) {
+        boolean ok = sendRemotePtz(sceneId, peerId, deviceId, channelId, sharedCode, leaseId, protocol, command);
+        return ok ? ControlOutcome.ok()
+                : ControlOutcome.failed("UNREACHABLE", "控制请求未取得确认", true, "核对协议连接并回读目标状态");
     }
     record EventNotificationRecord(
             String topic,
