@@ -2,6 +2,7 @@ package io.github.lunasaw.devicesimulator.v2.runtime;
 
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.Ipv4Literal;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
@@ -163,10 +164,8 @@ public final class DeploymentPolicy {
         }
     }
 
-    private static final String IPV4_REGEX = "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$";
-
     public void validateOnvifAddress(String host, int port, String scheme, String path) {
-        if (host == null || !host.matches(IPV4_REGEX)) {
+        if (!Ipv4Literal.matches(host)) {
             throw V2Exception.invalidInput("ONVIF 地址必须为合法 IPv4", "/address/host");
         }
         if (port < 1 || port > 65535) {
@@ -187,7 +186,7 @@ public final class DeploymentPolicy {
 
     public boolean isHostAllowed(String ip) {
         // Only canonical dotted IPv4. Never use DNS to decide whether a target is local.
-        if (ip == null || !ip.matches(IPV4_REGEX)) return false;
+        if (!Ipv4Literal.matches(ip)) return false;
         if (ip.startsWith("127.")) return true;
         if (!allowPrivate || "0.0.0.0".equals(ip)) return false;
         try {
@@ -200,7 +199,7 @@ public final class DeploymentPolicy {
 
     /** Wildcard 0.0.0.0 is opt-in listener-only (requires v2.allowPrivate=true); never allowed as an outbound target. */
     public boolean isBindAddressAllowed(String ip) {
-        if (ip == null || ip.isBlank() || !ip.matches(IPV4_REGEX)) return false;
+        if (!Ipv4Literal.matches(ip)) return false;
         if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return true;
         if (!allowPrivate) return false;
         if ("0.0.0.0".equals(ip)) return true;
@@ -214,7 +213,7 @@ public final class DeploymentPolicy {
 
     public void validateBindAddress(String ip, String field) {
         if (ip == null || ip.isBlank()) return;
-        if (!ip.matches(IPV4_REGEX)) {
+        if (!Ipv4Literal.matches(ip)) {
             throw V2Exception.invalidInput("绑定地址必须为合法 IPv4: " + ip, field);
         }
         if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return;
@@ -240,7 +239,7 @@ public final class DeploymentPolicy {
     public String resolveAdvertisedIp(String bindIp, com.fasterxml.jackson.databind.JsonNode network) {
         String adv = network == null ? "" : network.path("advertisedIp").asText("").strip();
         if (!adv.isBlank()) {
-            if (!adv.matches(IPV4_REGEX) || "0.0.0.0".equals(adv)) {
+            if (!Ipv4Literal.matches(adv) || "0.0.0.0".equals(adv)) {
                 throw V2Exception.invalidInput("advertisedIp 必须为非通配的合法 IPv4: " + adv, "/network/advertisedIp");
             }
             if (!isHostAllowed(adv)) {

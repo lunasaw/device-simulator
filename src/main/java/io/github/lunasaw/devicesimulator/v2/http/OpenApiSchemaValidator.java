@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.v2.http;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.github.lunasaw.devicesimulator.v2.Ipv4Literal;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -87,17 +88,23 @@ public final class OpenApiSchemaValidator {
                 }
             }
             if (!found) {
-                errors.add(new ValidationError(pointer, "值不在允许的枚举范围内: " + node.asText()));
+                errors.add(new ValidationError(pointer, "值不在允许的枚举范围内"));
                 return;
             }
         }
 
         if (node.isTextual()) {
             String text = node.asText();
-            if (schema.has("minLength") && text.length() < schema.get("minLength").asInt()) {
+            String format = schema.path("format").asText();
+            if ("ipv4".equals(format) && !Ipv4Literal.matches(text)) {
+                errors.add(new ValidationError(pointer, "地址必须为合法 IPv4"));
+                return;
+            }
+            int length = text.codePointCount(0, text.length());
+            if (schema.has("minLength") && length < schema.get("minLength").asInt()) {
                 errors.add(new ValidationError(pointer, "字符串长度不能小于 " + schema.get("minLength").asInt()));
             }
-            if (schema.has("maxLength") && text.length() > schema.get("maxLength").asInt()) {
+            if (schema.has("maxLength") && length > schema.get("maxLength").asInt()) {
                 errors.add(new ValidationError(pointer, "字符串长度不能超过 " + schema.get("maxLength").asInt()));
             }
             if (schema.has("pattern")) {
@@ -107,7 +114,7 @@ public final class OpenApiSchemaValidator {
                     errors.add(new ValidationError(pointer, "格式不符合正则约束"));
                 }
             }
-            if (schema.has("format") && "date-time".equals(schema.get("format").asText())) {
+            if ("date-time".equals(format)) {
                 if (!text.endsWith("Z")) {
                     errors.add(new ValidationError(pointer, "时间必须为 UTC RFC 3339 Z 格式"));
                 } else {
