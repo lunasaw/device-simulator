@@ -441,7 +441,8 @@ final class UpperRegistrationTable {
             } else {
                 // Alarm DeviceID is allowed to name a shared channel. Attribute it only to the registered From.
                 Lease other = byDevice.get(xml.deviceId());
-                if (other != null && other != previous && other.active()) {
+                if (other != null && other != previous) expire(other, now);
+                if (serverId.equals(xml.deviceId()) || (other != null && other != previous && other.active())) {
                     reject(method, Response.FORBIDDEN);
                     return;
                 }

@@ -3,6 +3,8 @@ package io.github.lunasaw.devicesimulator.v2.domain;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
+import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.RevisionGuard;
@@ -25,6 +27,9 @@ public final class PhysicalStateService {
                      String alarmId, String action, String type,
                      List<io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence> deliveries);
     }
+
+    private static final Set<String> ALARM_DELIVERY_STATES =
+            Set.of("PENDING", "SENT", "CONFIRMED", "UNCONFIRMED", "FAILED", "SKIPPED");
 
     private final DeviceService devices;
     private final StagedFileStore files;
@@ -303,7 +308,7 @@ public final class PhysicalStateService {
                 String action = body.path("action").asText();
                 String alarmType = body.path("type").asText("");
                 String labId = body.hasNonNull("labId") ? body.path("labId").asText(null) : null;
-                List<io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence> deliveryEvidence = new ArrayList<>();
+                List<DeviceProtocolGateway.AlarmDeliveryEvidence> deliveryEvidence = new ArrayList<>();
                 if ("TRIGGER".equals(action)) {
                     alarmId = "AL" + alarmSeq.incrementAndGet();
                     ObjectNode al = StrictJson.obj()
@@ -313,43 +318,67 @@ public final class PhysicalStateService {
                             .put("state", "ACTIVE")
                             .put("changedAt", StrictJson.formatUtc(clock.instant()));
                     ArrayNode delivs = al.putArray("deliveries");
-                    List<ObjectNode> bindingsList = new ArrayList<>(rec.bindingsByPeer.values());
+                    Map<String, ObjectNode> eligibleByPeer = eligibleAlarmBindingsLocked(rec, sceneId, deviceId, channelId);
                     var detailed = devices.deviceGateway().deliverAlarmDetailed(
-                            sceneId, deviceId, channelId, al.deepCopy(), bindingsList);
+                            sceneId, deviceId, channelId, al.deepCopy(), copySnapshots(eligibleByPeer.values()));
                     if (detailed != null) {
-                        deliveryEvidence.addAll(detailed);
+                        Set<String> seenPeers = new HashSet<>();
                         for (var ev : detailed) {
+                            if (ev == null) continue;
+                            String peerId = ev.peerId();
+                            ObjectNode expected = peerId == null ? null : eligibleByPeer.get(peerId);
+                            if (expected == null
+                                    || ev.bindingId() == null
+                                    || !ev.bindingId().equals(expected.path("bindingId").asText())
+                                    || !"GB28181".equals(ev.protocol())
+                                    || ev.state() == null
+                                    || !ALARM_DELIVERY_STATES.contains(ev.state())
+                                    || (ev.sentAt() != null && !isValidUtcTimestamp(ev.sentAt()))
+                                    || !seenPeers.add(peerId)) {
+                                continue;
+                            }
                             ObjectNode d = StrictJson.obj()
                                     .put("protocol", ev.protocol())
-                                    .put("state", ev.state())
-                                    .put("sentAt", ev.sentAt());
-                            d.set("target", StrictJson.obj().put("kind", "PEER").put("id", ev.peerId()).put("sceneId", sceneId));
+                                    .put("state", ev.state());
+                            if (ev.sentAt() != null) d.put("sentAt", ev.sentAt());
+                            d.set("target", StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId));
                             delivs.add(d);
+                            deliveryEvidence.add(ev);
                         }
                     } else {
                         List<ObjectNode> gwDeliveries = devices.deviceGateway().deliverAlarm(
-                                sceneId, deviceId, channelId, al.deepCopy(), bindingsList);
+                                sceneId, deviceId, channelId, al.deepCopy(), copySnapshots(eligibleByPeer.values()));
                         if (gwDeliveries != null) {
-                            for (ObjectNode d : gwDeliveries) {
-                                delivs.add(d.deepCopy());
-                                deliveryEvidence.add(new io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence(
-                                        d.path("target").path("id").asText(""), "", d.path("protocol").asText("GB28181"),
-                                        d.path("state").asText("SENT"), null, 0L, null, d.path("sentAt").asText(StrictJson.nowUtc())));
-                            }
-                        } else {
-                            for (ObjectNode b : bindingsList) {
-                                if ("REGISTERED".equals(b.path("state").asText())) {
-                                    String sentAt = StrictJson.formatUtc(clock.instant());
-                                    String pid = b.path("peerId").asText();
-                                    ObjectNode d = StrictJson.obj()
-                                            .put("protocol", "GB28181")
-                                            .put("state", "SENT")
-                                            .put("sentAt", sentAt);
-                                    d.set("target", StrictJson.obj().put("kind", "PEER").put("id", pid).put("sceneId", sceneId));
-                                    delivs.add(d);
-                                    deliveryEvidence.add(new io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway.AlarmDeliveryEvidence(
-                                            pid, b.path("bindingId").asText(""), "GB28181", "SENT", null, 0L, null, sentAt));
+                            Set<String> seenPeers = new HashSet<>();
+                            for (ObjectNode raw : gwDeliveries) {
+                                if (raw == null) continue;
+                                JsonNode tgt = raw.path("target");
+                                String peerId = tgt.path("id").asText("");
+                                ObjectNode expected = eligibleByPeer.get(peerId);
+                                String protocol = raw.path("protocol").asText("");
+                                String state = raw.path("state").asText("");
+                                JsonNode sentAtNode = raw.get("sentAt");
+                                String sentAt = sentAtNode == null ? null : (sentAtNode.isTextual() ? sentAtNode.asText() : "");
+                                if (!tgt.isObject()
+                                        || !"PEER".equals(tgt.path("kind").asText(""))
+                                        || !sceneId.equals(tgt.path("sceneId").asText(""))
+                                        || expected == null
+                                        || (tgt.has("bindingId") && !expected.path("bindingId").asText().equals(tgt.path("bindingId").asText("")))
+                                        || !"GB28181".equals(protocol)
+                                        || !ALARM_DELIVERY_STATES.contains(state)
+                                        || (sentAtNode != null && !isValidUtcTimestamp(sentAt))
+                                        || !seenPeers.add(peerId)) {
+                                    continue;
                                 }
+                                ObjectNode d = StrictJson.obj()
+                                        .put("protocol", protocol)
+                                        .put("state", state);
+                                if (sentAt != null) d.put("sentAt", sentAt);
+                                d.set("target", StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId));
+                                delivs.add(d);
+                                deliveryEvidence.add(new DeviceProtocolGateway.AlarmDeliveryEvidence(
+                                        peerId, expected.path("bindingId").asText(""), protocol,
+                                        state, null, 0L, null, sentAt));
                             }
                         }
                     }
@@ -562,6 +591,43 @@ public final class PhysicalStateService {
             }
         }
         return out;
+    }
+
+    private Map<String, ObjectNode> eligibleAlarmBindingsLocked(DeviceService.DeviceRecord rec,
+                                                                String sceneId, String deviceId, String channelId) {
+        Map<String, ObjectNode> eligible = new LinkedHashMap<>();
+        if (!"READY".equals(rec.gbState)) return eligible;
+        for (ObjectNode b : rec.bindingsByPeer.values()) {
+            String peerId = b.path("peerId").asText("");
+            String bindingId = b.path("bindingId").asText("");
+            if (peerId.isBlank() || bindingId.isBlank()) continue;
+            if (!"REGISTERED".equals(b.path("state").asText())) continue;
+            if (b.path("generation").asLong(-1L) != rec.generation) continue;
+            if (!devices.isChannelGrantedToPeer(sceneId, deviceId, peerId, channelId)) continue;
+            var grant = PeerProtocolGateway.ChannelGrant.resolve(
+                    devices.grantedChannelsForPeer(sceneId, deviceId, peerId),
+                    b.path("gbId").asText(""), channelId, null);
+            if (grant == null) continue;
+            eligible.put(peerId, b.deepCopy());
+        }
+        return eligible;
+    }
+
+    private static List<ObjectNode> copySnapshots(Collection<ObjectNode> snapshots) {
+        if (snapshots.isEmpty()) return List.of();
+        List<ObjectNode> copy = new ArrayList<>(snapshots.size());
+        for (ObjectNode n : snapshots) copy.add(n.deepCopy());
+        return copy;
+    }
+
+    private static boolean isValidUtcTimestamp(String value) {
+        if (value == null || value.isBlank() || !value.endsWith("Z")) return false;
+        try {
+            Instant.parse(value);
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private static double clamp(double v, double lo, double hi) {
