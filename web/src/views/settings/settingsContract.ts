@@ -2,7 +2,7 @@ import { DS2ApiError, type DS2Client } from '@/api/client';
 import type { DS2Backup, DS2Operation, DS2SettingsState } from '@/api/types';
 
 /**
- * System settings & backup wiring for docs/contracts/product-v1/openapi.json (DS2 2.0.0-rc.3):
+ * System settings & backup wiring for docs/contracts/product-v1/openapi.json (DS2):
  * - GET  /sim/v2/settings            -> {active, saved, revision, activeRevision, applyState}, config = SettingsConfig
  * - PUT  /sim/v2/settings            -> PREVIEW then EXECUTE + X-DS-Plan, If-Match, body {config, apply}
  * - POST /sim/v2/settings/pending    -> PREVIEW then EXECUTE + X-DS-Plan, If-Match, body {revision, action}

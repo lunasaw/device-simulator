@@ -1,3 +1,4 @@
+import { DS2_CONTRACT_VERSION } from './catalog';
 import type { DS2Transport, DS2TransportRequest, DS2TransportResponse } from './client';
 import type {
   DS2Backup,
@@ -148,7 +149,7 @@ export interface OfflineMockController {
   reset(): void;
 }
 
-export function createOfflineMockTransport(): OfflineMockController {
+export function createOfflineMockTransport(seed?: { instance: DS2Instance }): OfflineMockController {
   const requestLog: OfflineMockController['requestLog'] = [];
   let runSeq = 1;
   let opSeq = 100;
@@ -211,11 +212,11 @@ export function createOfflineMockTransport(): OfflineMockController {
   function initState() {
     requestLog.length = 0;
     const runId = `run-mock-${runSeq}`;
-    instance = {
+    instance = seed ? structuredClone(seed.instance) : {
       instanceId: 'inst-mock-001',
       runId,
       version: '2.0.0',
-      contractVersion: '2.0.0-rc.3',
+      contractVersion: DS2_CONTRACT_VERSION,
       startedAt: nowIso(),
       defaultSceneId: 'scene-default',
       supportedActions: ['createDevice', 'openLab', 'play', 'startPressure'],
