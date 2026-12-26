@@ -42,6 +42,14 @@ class LabCleanupRegressionTest {
         final List<String> cancelled = new CopyOnWriteArrayList<>();
         final AtomicInteger renewals = new AtomicInteger();
         volatile boolean wait, rejectCancel;
+        volatile ObjectNode current;
+        volatile java.util.function.Consumer<UpperEvent> observer;
+        public void onUpperEvent(java.util.function.Consumer<UpperEvent> callback) { observer = callback; }
+        public boolean authoritativeRegistrations() { return current != null; }
+        public List<ObjectNode> registrations(String id, long generation) {
+            ObjectNode r = current;
+            return r == null ? List.of() : List.of(r.deepCopy());
+        }
         volatile Instant until = Instant.now().plusSeconds(180);
         public void startPeer(String id, String role, ObjectNode cfg, long gen) {}
         public void stopPeer(String id, String role, long gen) {}
@@ -67,6 +75,8 @@ class LabCleanupRegressionTest {
         final Set<String> held = ConcurrentHashMap.newKeySet();
         final CountDownLatch starting = new CountDownLatch(1), reply = new CountDownLatch(1);
         volatile boolean pending, exportFailure, wait;
+        final List<String> controlled = new CopyOnWriteArrayList<>();
+        public void controlSession(String id, String action, ObjectNode cmd) { controlled.add(id + "-" + action); }
         public Observation observe(String id, String protocol, ObjectNode media, int ms, boolean observable) {
             held.add(id);
             starting.countDown();
@@ -318,5 +328,105 @@ class LabCleanupRegressionTest {
         revoke();
         labs.stopSceneSessions(S);
         assertTrue(media.held.isEmpty(), () -> "orphaned resources " + media.held + ", tracked " + labs.listAllSessions(null));
+    }
+
+    void reportUpper(String id, boolean active) {
+        String state = active ? "REGISTERED" : "EXPIRED";
+        String gbId = app.devices().deviceSnapshot(S, dev).at("/status/bindings/0/gbId").asText();
+        long generation = app.peers().generation(S, peer);
+        var row = obj().put("origin", "LOCAL_DEVICE").put("resolvedRole", "GB_DEVICE")
+                .put("upperPeerId", peer).put("deviceGbId", gbId).put("authenticated", true).put("channelCount", 1)
+                .put("runId", app.runtime().runId()).put("upperGeneration", generation).put("leaseId", id)
+                .put("expiresAt", StrictJson.formatUtc(Instant.now().plusSeconds(active ? 60 : -1))).put("transport", "UDP");
+        row.set("target", LabPairPolicy.target(S, "DEVICE", dev));
+        row.putObject("state").put("bindingId", binding).put("peerId", peer).put("generation", 1).put("gbId", gbId)
+                .put("state", state).put("heartbeat", active ? "FRESH" : "STALE").put("leaseId", id)
+                .put("upperGeneration", generation).putArray("sharedChannels").addObject().put("channelId", "C1").put("gbId", CODE);
+        var errors = new OpenApiSchemaValidator(app.catalog()).validate(app.catalog().schema("DS2Registration"), row);
+        assertTrue(errors.isEmpty(), errors::toString);
+        peerWire.current = row;
+        peerWire.observer.accept(new PeerProtocolGateway.UpperEvent(S, app.runtime().runId(), peer, generation,
+                gbId, id, binding, active ? "REGISTER" : "EXPIRED", active ? 200 : 0, active ? "SENT" : "LOCAL",
+                StrictJson.nowUtc(), "event-" + id, dev));
+        var projected = app.peers().registrations(S, peer);
+        assertEquals(1, projected.size());
+        assertEquals(id, projected.get(0).path("leaseId").asText());
+        assertEquals("LOCAL_DEVICE", projected.get(0).path("origin").asText());
+        assertEquals(state, projected.get(0).at("/state/state").asText());
+    }
+
+    @Test void authoritativeLocalExpiryMustRetireMediaSubscriptionsAndPreviews() throws Exception {
+        reportUpper("leaseA", true);
+        lab = open("C1");
+        String session = live();
+        subscribe(lab);
+        String reader = receiver(session, true);
+        reportUpper("leaseA", false);
+        assertThrows(V2Exception.class, () -> start(lab));
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(700);
+        while (media.held.contains(session) && System.nanoTime() < end) Thread.sleep(5);
+        assertAll(() -> assertEquals("RELEASED", labs.getSession(S, session).path("state").asText()),
+                () -> assertNotEquals("ACTIVE", state(lab)),
+                () -> assertFalse(media.held.contains(session)),
+                () -> assertTrue(preview.ended.contains(reader)),
+                () -> assertThrows(V2Exception.class, () -> route("preview", reader, null)));
+    }
+
+    @Test void newLocalLeaseDoesNotAuthorizeReplayOnThePreviousLease() throws Exception {
+        reportUpper("leaseA", true);
+        lab = open("C1");
+        var req = obj();
+        req.putObject("media").put("type", "REPLAY").putObject("window")
+                .put("start", "2026-12-24T00:00:00Z").put("end", "2026-12-24T00:00:05Z");
+        String old = ok(labs.play(ops, key(), "replay", S, lab, valid("play", req))).required("sessionId").asText();
+        reportUpper("leaseA", false);
+        reportUpper("leaseB", true);
+        try {
+            var result = terminal(labs.playbackControl(ops, key(), "pause", S, old,
+                    valid("playbackControl", obj().put("action", "PAUSE"))));
+            assertNotEquals("SUCCEEDED", result.path("state").asText());
+        } catch (V2Exception rejected) {
+            assertTrue(Set.of("PRECONDITION", "EXPIRED").contains(rejected.code));
+        } finally {
+            assertTrue(media.controlled.isEmpty(), () -> "old lease reached gateway " + media.controlled);
+        }
+    }
+
+    @Test void localPreviewMustRetireWhenItsConfiguredChannelDisappears() throws Exception {
+        var in = obj().put("viewId", V).put("labId", lab);
+        in.putObject("source").put("source", "LOCAL").put("deviceId", dev).put("channelId", "C1");
+        String reader = ok(route("openPreview", null, in)).required("previewId").asText();
+        var body = obj().put("apply", "NOW");
+        var patch = body.putObject("patch");
+        patch.putArray("channels").addObject().put("channelId", "C2").put("name", "replacement")
+                .put("gbId", "34020000001320000801").put("enabled", true).putObject("source").put("type", "BUILTIN");
+        patch.putArray("uppers").addObject().put("peerId", peer);
+        valid("configureDevice", body);
+        long rev = app.devices().deviceRevision(S, dev);
+        String plan = app.devices().previewConfigure(S, dev, rev, body, "modify").required("planId").asText();
+        ok(app.devices().executeConfigure(ops, key(), "modify", S, dev, rev, plan, body));
+        assertThrows(V2Exception.class, () -> app.devices().getChannel(S, dev, "C1"));
+        assertAll(() -> assertTrue(preview.ended.contains(reader)),
+                () -> assertTrue(labs.getLab(S, lab).path("previewIds").isEmpty()),
+                () -> assertThrows(V2Exception.class, () -> route("preview", reader, null)));
+    }
+
+    @Test void failedRevocationCleanupCanBeRetriedWithoutRenewingTheLease() throws Exception {
+        String id = subscribe(lab);
+        peerWire.rejectCancel = true;
+        revoke();
+        assertEquals("EXPIRED", state(lab));
+        assertThrows(V2Exception.class, () -> control(id, "RENEW"));
+        peerWire.rejectCancel = false;
+        assertDoesNotThrow(() -> ok(control(id, "CANCEL")));
+        assertEquals(List.of("initial"), peerWire.cancelled);
+    }
+
+    @Test void closeAndStopMustReleaseTheSameReaderOnlyOnce() throws Exception {
+        String session = live();
+        String id = receiver(session, true);
+        ok(stop(session));
+        ok(labs.closeLab(ops, key(), "close", S, lab, obj().put("viewId", V)));
+        assertEquals(List.of(id), preview.ended);
     }
 }
