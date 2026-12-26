@@ -2,26 +2,27 @@
 
 由 [capabilities.yaml](../capabilities/capabilities.yaml) 顶层 `peer_lab` 生成，修改源后请重新生成。本视图与原 204 条设备 Mock 归档、27 组设备矩阵相互独立，不代表协议联调或独立 QA 签收。
 
-当前共登记 **27** 项分阶段能力，关联 **456** 个去重 JUnit 测试方法（共 **779** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+当前共登记 **29** 项分阶段能力，关联 **472** 个去重 JUnit 测试方法（共 **795** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
 
 | 当前状态 | 条数 |
 | --- | --- |
-| 已实现，待独立 QA | 27 |
+| 已实现，待独立 QA | 29 |
 
 | 阶段 | 条数 |
 | --- | --- |
 | Phase 1 | 21 |
 | Phase 2A | 4 |
 | Phase 2B | 2 |
+| Phase 3 | 2 |
 
 | 路径 | 覆盖能力数 |
 | --- | --- |
-| C1 | 24 |
-| C2 | 18 |
-| C3 | 23 |
-| C4 | 22 |
-| C5 | 16 |
-| C6 | 23 |
+| C1 | 25 |
+| C2 | 19 |
+| C3 | 24 |
+| C4 | 24 |
+| C5 | 18 |
+| C6 | 24 |
 | C7a | 15 |
 | C7b | 14 |
 | C8 | 12 |
@@ -67,3 +68,10 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `PL-026` 可选 ZLM 媒体引擎 UDP/TCP 被动/TCP 主动协商与资源归属 | ZLM | C1、C3、C4、C6 | `play`、`stopSession`、`session`、`sessions`、`capabilities` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/ZlmMediaBridge.java` | 已实现，待独立 QA | [TC-PL-026](../acceptance/peer-lab-cases.md#tc-pl-026)（12 方法 / 12 次） |
 | `PL-027` 诚实五阶段媒体证据、DEMUX 附加观测与解码/呈现防冒充 | MEDIA | C1、C2、C3、C4、C5、C6 | `play`、`session`、`timeline`、`evidence` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackMediaSessionGateway.java` | 已实现，待独立 QA | [TC-PL-027](../acceptance/peer-lab-cases.md#tc-pl-027)（2 方法 / 2 次） |
+
+## Phase 3 · 2 项
+
+| 编号与能力 | 模块 | 路径 | rc.4 操作 | 主要实现位置 | 状态 | 验收用例 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `PL-028` 本地模拟下级多上级级联、per-upper 授权映射与撤权隔离 | LOWER | C4、C5 | `createPeer`、`configurePeer`、`applyPeer`、`peerPower`、`lowerRegistration`、`registrations`、`query`、`queryResult`、`remotePtz`、`subscribe`、`subscriptionControl`、`alarm`、`play`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-028](../acceptance/peer-lab-cases.md#tc-pl-028)（7 方法 / 7 次） |
+| `PL-029` RFC 3261 SIP-over-TCP 分帧、服务端/客户端隔离与媒体传输解耦 | TCP | C1、C2、C3、C4、C5、C6 | `configurePeer`、`peerPower`、`registration`、`registrations`、`query`、`play`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/SipTcpTransport.java` | 已实现，待独立 QA | [TC-PL-029](../acceptance/peer-lab-cases.md#tc-pl-029)（9 方法 / 9 次） |

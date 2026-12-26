@@ -11,10 +11,10 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 
 | 汇总项 | 数值 |
 | --- | --- |
-| 登记能力项 | 27 |
-| 去重 JUnit 方法数 | 456 |
-| JUnit 总调用次数 | 779 |
-| 当前状态分布 | 已实现，待独立 QA 27 |
+| 登记能力项 | 29 |
+| 去重 JUnit 方法数 | 472 |
+| JUnit 总调用次数 | 795 |
+| 当前状态分布 | 已实现，待独立 QA 29 |
 
 ## Phase 1
 
@@ -372,3 +372,31 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 - **反向拒绝**：禁止以固定计数、连接存在、仅 getMediaInfo tracks 统计或非 IDR 切片冒充 DECODE/PRESENT 成功；仅有轨道统计时 DECODE/PRESENT 保持 UNCONFIRMED 且省略 decodedFrames；完整窗口确为零包记 FIRST_PACKET=TIMEOUT 且后续 NOT_STARTED
 - **适用边界**：隔离观测器与合成媒体单元验证，不含真实硬件解码或浏览器播放器实测
 - **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#tracksOnlyKeepsDecodeAndPresentUnconfirmedAndObserversDriveHonestDecodeAndPresent` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#completeEmptyWindowTimesOutOnlyOnTheReceiver` ×1
+
+## Phase 3
+
+<a id="tc-pl-028"></a>
+
+### TC-PL-028 · 本地模拟下级多上级级联、per-upper 授权映射与撤权隔离
+
+- **模块 / 阶段 / 状态**：`LOWER` · Phase 3 · 已实现，待独立 QA
+- **适用路径**：C4、C5
+- **rc.4 操作**：`createPeer`、`configurePeer`、`applyPeer`、`peerPower`、`lowerRegistration`、`registrations`、`query`、`queryResult`、`remotePtz`、`subscribe`、`subscriptionControl`、`alarm`、`play`、`stopSession`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java`
+- **正向验收**：支持本地 GB_LOWER 绑定多个本地/外部 GB_UPPER，按稳定 bindingId 与 per-upper grants 独立维护对外共享编码、认证身份、注册、心跳、Catalog、DeviceInfo/Status、PTZ、录像列表、SUBSCRIBE/NOTIFY、源通道报警映射转发与并行媒体会话；缺省 grants 继承全部共享通道而显式空数组零授权；对外部上级 C5 保持诚实 lastAck 与 EXTERNAL_INBOUND 证据
+- **反向拒绝**：禁止重复 sharedSources/grants/同上级共享码冲突与悬空源通道引用；跨上级共享码与授权互不干扰；未授权、空授权、未注册、错源/错上级编码及旧代请求全部拒绝且不泄漏报警；撤销/注销/取消单个上级仅回收该上级对话、订阅与会话而不影响其他上级
+- **适用边界**：隔离回环 UDP 上级与外部上级替身验证，真实第三方国标平台联调未执行
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.LowerCascadeMultiUpperTest#c5ExternalUpperHonestLastAckInboundCatalogPtzInviteAckByeAndIsolatedRevocation` ×1；`io.github.lunasaw.devicesimulator.v2.lab.LowerCascadeMultiUpperTest#c5TargetRefExternalUpperRegistrationWithDigestAndUnregisterIsolation` ×1；`io.github.lunasaw.devicesimulator.v2.lab.LowerCascadeMultiUpperTest#configValidationRejectsDuplicatesDanglingSourcesAndSameBindingCodeCollisionsWhileIsolatingAcrossUppers` ×1；`io.github.lunasaw.devicesimulator.v2.lab.LowerCascadeMultiUpperTest#dualUpperAcceptanceScenarioCatalogPtzRecordingsParallelMediaSubscriptionsAndIsolatedRevocation` ×1；`io.github.lunasaw.devicesimulator.v2.lab.LowerCascadeMultiUpperTest#inboundWrongSourceWrongServerIdUnregisteredAndStaleGenerationRejected` ×1；`io.github.lunasaw.devicesimulator.v2.lab.LowerCascadeMultiUpperTest#omittedGrantsInheritsAllVsExplicitEmptyGrantsZeroChannelsAndStableBindingIdOnReorder` ×1；`io.github.lunasaw.devicesimulator.v2.lab.LowerCascadeMultiUpperTest#sourceAlarmForwardsPerUpperSharedCodeWithoutLeakingToUngrantedEmptyOrUnregisteredUppers` ×1
+
+<a id="tc-pl-029"></a>
+
+### TC-PL-029 · RFC 3261 SIP-over-TCP 分帧、服务端/客户端隔离与媒体传输解耦
+
+- **模块 / 阶段 / 状态**：`TCP` · Phase 3 · 已实现，待独立 QA
+- **适用路径**：C1、C2、C3、C4、C5、C6
+- **rc.4 操作**：`configurePeer`、`peerPower`、`registration`、`registrations`、`query`、`play`、`stopSession`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/SipTcpTransport.java`
+- **正向验收**：按 RFC 3261 Content-Length 严格按字节切分粘包/半包/UTF-8 包体与 CRLF 保活；本地 TCP 上级与设备完整闭环注册、目录、PTZ、点播与停播且同连接回包，支持与独立 UDP 媒体共存及同端口 UDP/TCP 并存；支持断线检测、显式重连分配新 connectionId 及外部 TCP 上级直连
+- **反向拒绝**：拒绝缺失/负数/重复/超长/畸形 Content-Length 并关闭异常连接；TCP 客户端出站强制校验 DeploymentPolicy；UDP 与 TCP 传输混配在控制面与协议层均拒绝且禁止静默降级；上级重启或客户端重连后旧代与旧连接回调严格丢弃
+- **适用边界**：进程内回环 TCP 套接字与隔离外部 TCP 上级替身验证，不含真实广域网 NAT/防火墙长连接实测
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerHandlesByteByByteSplitHeadersSplitBodiesAndUtf8ByteLength` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerHandlesCoalescedStickyFramesCrlfKeepalivesAndCompactContentLength` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerRejectsMissingNegativeDuplicateMalformedAndOversizedContentLength` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#fullSipTcpSignalingClosedLoopWithIndependentUdpMediaAndPortCoexistence` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#sipTcpClientReconnectIsolatesOldConnectionCallbacksAndSupportsExternalTcpUpper` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#tcpDisconnectDetectedAndExplicitReconnectRestoresSignalingWithNewConnectionId` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#tcpServerRepliesOnSameConnectionClosesMalformedPeerAndClientEnforcesDeploymentPolicy` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#udpAndTcpMismatchRejectedAtControlPlaneAndWireLevelWithoutSilentDowngrade` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#upperRestartGenerationIsolationDropsOldEventsAndPreventsStaleConnectionPollution` ×1
