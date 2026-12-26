@@ -158,7 +158,10 @@ final class UpperSipFixture implements AutoCloseable {
         void receive(Message msg, InetSocketAddress source) {
             // JAIN SIP encodeAsBytes writes its argument back into the top Via. Preserve the declared transport.
             String transport = ((ViaHeader) msg.getHeader(ViaHeader.NAME)).getTransport();
-            byte[] data = ((SIPMessage) msg).encodeAsBytes(transport);
+            receiveWire(((SIPMessage) msg).encodeAsBytes(transport), source);
+        }
+
+        void receiveWire(byte[] data, InetSocketAddress source) {
             incoming.add(new DatagramPacket(data, data.length, source));
         }
 

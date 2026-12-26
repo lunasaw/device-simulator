@@ -125,4 +125,100 @@ class UpperSipIntegrityTest {
         var parsed = LoopbackSipSupport.parseManscdpXml(xml.getBytes(java.nio.charset.Charset.forName("GB18030")));
         assertThat(parsed.fields().get("AlarmDescription")).isEqualTo("通道状态");
     }
+
+    @ParameterizedTest @ValueSource(strings = {"missing", "duplicate", "long", "short"})
+    void malformedDatagramLengthNeverCreatesALease(String mismatch) throws Exception {
+        f.startNone();
+        String initial = java.nio.file.Files.readString(java.nio.file.Path.of("docs/contracts/product-v1/wire/register-01-initial.sip"))
+                .stripTrailing().replace("\n", "\r\n") + "\r\n\r\n";
+        String malformed = switch (mismatch) {
+            case "missing" -> initial.replace("Content-Length: 0\r\n", "");
+            case "duplicate" -> initial.replace("Content-Length: 0", "Content-Length: 0\r\nContent-Length: 3");
+            case "long" -> initial + "EXTRA";
+            default -> initial.replace("Content-Length: 0", "Content-Length: 3");
+        };
+        f.udp.receiveWire(malformed.getBytes(java.nio.charset.StandardCharsets.US_ASCII), SOURCE);
+        // A well-formed request after the bad packet is a deterministic barrier on the receiver thread.
+        f.udp.receive(register(OTHER, SERVER, 2, 90, "sentinel@127.0.0.1"), SOURCE);
+        var next = (Response) f.udp.next(SOURCE);
+        if (LoopbackSipSupport.callId(next).equals(CALL)) {
+            assertThat(next.getStatusCode()).isBetween(400, 499);
+            next = (Response) f.udp.next(SOURCE);
+        }
+        assertThat(next.getStatusCode()).isEqualTo(200);
+        assertThat(f.gateway.registrations("U1", 3)).singleElement()
+                .satisfies(lease -> assertThat(lease.path("deviceGbId").asText()).isEqualTo(OTHER));
+    }
+
+    @Test void registrationCorrelationJoinsTheChallengeAndResponseWithoutPublishingCallId() throws Exception {
+        f.start(config(), launch(SECRET));
+        var challenge = f.udp.reply(register(1, 60));
+        var challenged = f.event();
+        assertThat(f.udp.reply(authorize(register(2, 60), challenge, DEVICE, SECRET)).getStatusCode()).isEqualTo(200);
+        var authorized = f.event();
+        assertThat(authorized.correlation()).isEqualTo(challenged.correlation()).doesNotContain(CALL);
+        assertThat(authorized.correlation()).matches("[A-Za-z0-9][A-Za-z0-9_.:-]{1,95}");
+    }
+
+    @Test void spoofedResponseIdentityCannotAcknowledgeAnOutboundCommand() throws Exception {
+        f.startNone();
+        f.registry.registerGbDevice(new LoopbackProtocolRegistry.GbDeviceEndpoint("D1", DEVICE, "127.0.0.1", 5062, 1));
+        assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
+        var command = StrictJson.obj().put("action", "RESTART");
+        var pending = CompletableFuture.supplyAsync(() -> f.gateway.sendRemoteDevice("S1", "U1", "D1", "GB28181", command));
+        Request request = (Request) f.udp.next(SOURCE);
+        Response wrongIdentity = SipRequestUtils.createResponse(200, request);
+        ((javax.sip.header.ToHeader) wrongIdentity.getHeader("To")).setAddress(
+                SipRequestUtils.createAddress(OTHER, "127.0.0.1:5062"));
+        f.udp.receive(wrongIdentity, SOURCE);
+        f.udp.receive(SipRequestUtils.createResponse(403, request), SOURCE);
+        assertThat(pending.get(3, TimeUnit.SECONDS)).isFalse();
+    }
+
+    @Test void stoppingRetainsOnlySanitizedTerminalRowsAndStartingAgainInvalidatesThem() throws Exception {
+        f.startNone();
+        assertThat(f.udp.reply(register(1, 60)).getStatusCode()).isEqualTo(200);
+        var leased = f.event();
+        f.gateway.stopPeer("U1", ROLE, 3);
+        assertThat(f.gateway.upperRegisteredCount("U1")).isZero();
+        assertThat(f.registry.upperController("U1")).isNull();
+        var stopped = f.gateway.registrations("U1", 3);
+        assertThat(stopped).singleElement().satisfies(row -> {
+            assertThat(row.at("/state/state").asText()).isEqualTo("EXPIRED");
+            assertThat(row.at("/state/heartbeat").asText()).isEqualTo("STALE");
+            assertThat(row.path("leaseId").asText()).isEqualTo(leased.leaseId());
+            assertThat(row.path("catalogComplete").asBoolean(true)).isFalse();
+        });
+        stopped.get(0).removeAll();
+        assertThat(f.gateway.registrations("U1", 3).get(0).has("target")).isTrue();
+        assertThat(f.event().method()).isEqualTo("EXPIRED");
+        f.useSocket(5066);
+        f.gateway.startPeer("U1", ROLE, config(), 4, launch(SECRET));
+        assertThat(f.gateway.registrations("U1", 3)).isEmpty();
+        assertThat(f.gateway.registrations("U1", 4)).isEmpty();
+    }
+
+    @Test void blockedCaseConsumerCannotStarveTheDigestHandshake() throws Exception {
+        f.start(config(), launch(SECRET));
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        f.gateway.onUpperEvent(event -> {
+            entered.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            f.events.add(event);
+        });
+        try {
+            var first = f.udp.reply(register(1, 60));
+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(f.udp.reply(authorize(register(2, 60), first, DEVICE, SECRET)).getStatusCode()).isEqualTo(200);
+        } finally {
+            release.countDown();
+        }
+        assertThat(f.event().sipStatus()).isEqualTo(401);
+        assertThat(f.event().sipStatus()).isEqualTo(200);
+    }
 }

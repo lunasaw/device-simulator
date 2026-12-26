@@ -39,7 +39,7 @@ import java.util.function.Consumer;
  * The receiver, expiry task and readers share the same lock. Observations are queued by the runtime and
  * dispatched outside this lock, so a caller waiting for a SIP reply cannot block that reply.
  */
-final class UpperRegistrationTable implements AutoCloseable {
+final class UpperRegistrationTable {
     record RegisteredClient(String deviceGbId, InetSocketAddress source, String leaseId) {
         String host() { return source.getAddress().getHostAddress(); }
         int port() { return source.getPort(); }
@@ -217,7 +217,7 @@ final class UpperRegistrationTable implements AutoCloseable {
     private void expire(Lease row, long now) {
         if (row.active() && row.expiresAt <= now) {
             terminate(row, "EXPIRED");
-            observe(row.route.deviceGbId(), row, "EXPIRED", 0, row.expiresAt);
+            observe(row.route.deviceGbId(), row, "EXPIRED", 0, row.expiresAt, row.route.leaseId());
         }
     }
 
@@ -230,10 +230,10 @@ final class UpperRegistrationTable implements AutoCloseable {
 
     private static String utc(long millis) { return Instant.ofEpochMilli(millis).toString(); }
 
-    private void observe(String device, Lease row, String method, int status, long now) {
+    private void observe(String device, Lease row, String method, int status, long now, String correlation) {
         observations.accept(new UpperEvent(launch.sceneId(), launch.runId(), peerId, generation,
                 isGbId(device) ? device : null, row == null ? null : row.route.leaseId(), row == null ? null : row.bindingId,
-                method, status, status == 0 ? "LOCAL" : "SENT", utc(now), "sip-" + UUID.randomUUID()));
+                method, status, status == 0 ? "LOCAL" : "SENT", utc(now), correlation));
     }
 
     private static boolean isGbId(String value) {
@@ -283,6 +283,7 @@ final class UpperRegistrationTable implements AutoCloseable {
         private final long now;
         private final String fingerprint;
         private final String device;
+        private final String correlation;
         private final Lease previous;
 
         Inbound(Request request, Transaction tx, String fingerprint, Reply sender, long now) {
@@ -292,6 +293,9 @@ final class UpperRegistrationTable implements AutoCloseable {
             this.now = now;
             this.fingerprint = fingerprint;
             device = LoopbackSipSupport.fromUser(request);
+            // Correlate the challenge and authenticated retry without projecting raw Call-ID or authorization.
+            correlation = "sip-" + StrictJson.sha256Hex(String.join("|", launch.runId(), launch.sceneId(), peerId,
+                    Long.toString(generation), device, tx.source().toString(), tx.key().callId()));
             previous = byDevice.get(device);
             if (previous != null) expire(previous, now);
         }
@@ -345,7 +349,7 @@ final class UpperRegistrationTable implements AutoCloseable {
                         "Digest realm=\"" + realm + "\", nonce=\"" + nonce + "\", algorithm=MD5, qop=\"auth\""));
                 send(challenge);
                 remember(challenges, nonce, new Challenge(tx, device, request.getRequestURI().toString(), lease, now + NONCE_MS));
-                observe(device, null, method, Response.UNAUTHORIZED, now);
+                observe(device, null, method, Response.UNAUTHORIZED, now, correlation);
                 return;
             }
             if (digest && !authenticated(auth, lease)) {
@@ -366,7 +370,7 @@ final class UpperRegistrationTable implements AutoCloseable {
             row.lastInteraction = now;
             if (expires == 0) terminate(row, "MANUAL_OFF");
             byDevice.put(device, row);
-            observe(device, row, method, Response.OK, now);
+            observe(device, row, method, Response.OK, now, correlation);
         }
 
         private boolean authenticated(AuthorizationHeader auth, String leaseId) {
@@ -449,12 +453,12 @@ final class UpperRegistrationTable implements AutoCloseable {
                 alarmCount++;
             }
             previous.lastInteraction = now;
-            observe(device, previous, method, Response.OK, now);
+            observe(device, previous, method, Response.OK, now, correlation);
         }
 
         private void reject(String method, int status) throws Exception {
             reply(status);
-            if (method != null) observe(device, null, method, status, now);
+            if (method != null) observe(device, null, method, status, now, correlation);
         }
 
         private Response response(int status) throws Exception {
@@ -476,13 +480,22 @@ final class UpperRegistrationTable implements AutoCloseable {
         }
     }
 
-    @Override public synchronized void close() {
-        if (closed) return;
+    /** Return a detached final view. No credentials, callbacks or executable routes survive in it. */
+    synchronized List<ObjectNode> stop() {
+        if (closed) return List.of();
         closed = true;
-        byDevice.values().stream().filter(Lease::active).forEach(row -> retired.accept(row.route));
+        long now = clock.millis();
+        for (Lease row : byDevice.values()) {
+            if (row.active()) {
+                row.expiresAt = Math.min(row.expiresAt, now);
+                expire(row, now);
+            }
+        }
+        var terminal = byDevice.values().stream().map(this::snapshot).toList();
         byDevice.clear();
         challenges.clear();
         replies.clear();
         alarms.clear();
+        return terminal;
     }
 }

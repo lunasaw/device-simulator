@@ -68,6 +68,28 @@ final class LoopbackSipSupport {
     record ParsedXml(String root, String cmdType, String sn, String deviceId,
                      Map<String, String> fields, List<Map<String, String>> items) {}
 
+    /** The SDK normalizes missing Content-Length to zero. Validate actual octets before parsing. */
+    static boolean completeSipDatagram(byte[] data, int len) {
+        int start = 0;
+        int declared = -1;
+        for (int i = 1; i < len; i++) {
+            if (data[i - 1] != '\r' || data[i] != '\n') continue;
+            if (i - 1 == start) return declared == len - i - 1;
+            String line = new String(data, start, i - 1 - start, StandardCharsets.ISO_8859_1);
+            int colon = line.indexOf(':');
+            if (colon > 0) {
+                String name = line.substring(0, colon).strip();
+                if ("Content-Length".equalsIgnoreCase(name) || "l".equalsIgnoreCase(name)) {
+                    String value = line.substring(colon + 1).strip();
+                    if (declared != -1 || !value.matches("[0-9]{1,5}")) return false;
+                    declared = Integer.parseInt(value);
+                }
+            }
+            start = i + 1;
+        }
+        return false;
+    }
+
     static SIPMessage parseSip(byte[] data, int len) throws Exception {
         byte[] slice = new byte[len];
         System.arraycopy(data, 0, slice, 0, len);

@@ -40,6 +40,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -57,7 +58,10 @@ import java.util.function.Consumer;
 public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     private static final int SIP_TIMEOUT_MS = 2000;
 
+    private record StoppedUpper(long generation, List<ObjectNode> rows) {}
+
     private final LoopbackProtocolRegistry registry;
+    private final Map<String, StoppedUpper> stoppedUppers = new ConcurrentHashMap<>();
     private final Map<String, LocalGbUpperRuntime> upperRuntimes = new ConcurrentHashMap<>();
     private final Map<String, LocalGbLowerRuntime> lowerRuntimes = new ConcurrentHashMap<>();
     private final Map<String, LocalOnvifClientRuntime> onvifClients = new ConcurrentHashMap<>();
@@ -89,9 +93,12 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     }
 
     @Override
-    public List<ObjectNode> registrations(String peerId, long generation) {
+    public synchronized List<ObjectNode> registrations(String peerId, long generation) {
         LocalGbUpperRuntime up = upperRuntimes.get(peerId);
-        return up == null || up.generation != generation ? List.of() : up.registrations.registrations();
+        if (up != null) return up.generation == generation ? up.registrations.registrations() : List.of();
+        StoppedUpper stopped = stoppedUppers.get(peerId);
+        return stopped != null && stopped.generation() == generation
+                ? stopped.rows().stream().map(ObjectNode::deepCopy).toList() : List.of();
     }
 
     @Override
@@ -115,7 +122,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     public synchronized void startPeer(String peerId, String role, ObjectNode activeConfig, long generation, Launch launch) {
         if (closed.get()) throw new IllegalStateException("PeerProtocolGateway is closed");
         var existing = registry.peer(peerId);
-        if (existing != null && (existing.generation() >= generation || !existing.role().equals(role))) {
+        var stopped = stoppedUppers.get(peerId);
+        if (stopped != null && stopped.generation() >= generation
+                || existing != null && (existing.generation() >= generation || !existing.role().equals(role))) {
             throw V2Exception.expired("测试端启动代次或角色不匹配");
         }
         if (existing != null && !"GB_UPPER".equals(role)) stopPeer(peerId, role, existing.generation());
@@ -135,6 +144,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 int requestedPort = net.has("sipPort") ? net.path("sipPort").asInt() : 0;
                 LocalGbUpperRuntime up = new LocalGbUpperRuntime(peerId, serverId, bindIp, advertisedIp, requestedPort,
                         activeConfig, launch, generation);
+                stoppedUppers.remove(peerId);
                 LocalGbUpperRuntime previous = upperRuntimes.put(peerId, up);
                 if (previous != null) previous.close();
                 registry.registerPeer(up.endpoint(), up);
@@ -180,7 +190,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         var endpoint = registry.peer(peerId);
         if (endpoint == null || endpoint.generation() != generation || !role.equals(endpoint.role())) return;
         LocalGbUpperRuntime up = upperRuntimes.remove(peerId);
-        if (up != null) up.close();
+        if (up != null) stoppedUppers.put(peerId, new StoppedUpper(generation, up.stop()));
         LocalGbLowerRuntime lo = lowerRuntimes.remove(peerId);
         if (lo != null) lo.close();
         onvifClients.remove(peerId);
@@ -331,6 +341,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             stopPeer(u.peerId, "GB_UPPER", u.generation);
         }
         upperRuntimes.clear();
+        stoppedUppers.clear();
         for (LocalGbLowerRuntime l : List.copyOf(lowerRuntimes.values())) {
             stopPeer(l.peerId, "GB_LOWER", l.generation);
         }
@@ -344,7 +355,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     private final class LocalGbUpperRuntime implements LoopbackProtocolRegistry.GbUpperController, AutoCloseable {
         record DialogInfo(String dialogId, String callId, String channelGbId, RegisteredClient client,
                           String fromTag, String toTag, long cseq) {}
-        record Transaction(RegisteredClient client, CompletableFuture<Response> result) {}
+        record Transaction(RegisteredClient client, String recipient, CompletableFuture<Response> result) {}
         record Query(RegisteredClient client, String command, String target, CompletableFuture<LoopbackSipSupport.ParsedXml> result) {}
 
         final String peerId;
@@ -438,7 +449,16 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         private void publishEvents() {
-            if (!publishing.compareAndSet(false, true)) return;
+            if (events.isEmpty() || !publishing.compareAndSet(false, true)) return;
+            try {
+                // A service callback may need a lock held by the caller waiting for the next SIP response.
+                scheduler.execute(this::dispatchEvents);
+            } catch (RejectedExecutionException shuttingDown) {
+                publishing.set(false);
+            }
+        }
+
+        private void dispatchEvents() {
             try {
                 UpperEvent event;
                 while ((event = events.poll()) != null) {
@@ -450,6 +470,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 }
             } finally {
                 publishing.set(false);
+                publishEvents();
             }
         }
 
@@ -462,11 +483,14 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     socket.receive(pkt);
                     InetSocketAddress src = new InetSocketAddress(pkt.getAddress(), pkt.getPort());
                     try {
+                        if (!LoopbackSipSupport.completeSipDatagram(pkt.getData(), pkt.getLength())) continue;
                         SIPMessage msg = LoopbackSipSupport.parseSip(pkt.getData(), pkt.getLength());
                         if (msg instanceof Response resp && resp.getStatusCode() >= 200) {
                             Transaction tx = pendingTx.get(LoopbackSipSupport.TxKey.of(resp));
                             ViaHeader via = (ViaHeader) resp.getHeader(ViaHeader.NAME);
                             if (tx != null && via != null && "UDP".equalsIgnoreCase(via.getTransport())
+                                    && serverId.equals(LoopbackSipSupport.fromUser(resp))
+                                    && tx.recipient().equals(LoopbackSipSupport.toUser(resp))
                                     && tx.client().source().equals(src) && registrations.current(tx.client())) {
                                 tx.result().complete(resp);
                             }
@@ -867,7 +891,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
         private Response sendAndAwait(Request req, RegisteredClient client, int timeoutMs) throws Exception {
             LoopbackSipSupport.TxKey key = LoopbackSipSupport.TxKey.of(req);
-            Transaction tx = new Transaction(client, new CompletableFuture<>());
+            Transaction tx = new Transaction(client, LoopbackSipSupport.toUser(req), new CompletableFuture<>());
             pendingTx.put(key, tx);
             try {
                 sendOnly(req, client);
@@ -897,13 +921,17 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         }
 
         @Override
-        public void close() {
-            if (!rtClosed.compareAndSet(false, true)) return;
+        public void close() { stop(); }
+
+        private List<ObjectNode> stop() {
+            if (!rtClosed.compareAndSet(false, true)) return List.of();
             if (expiry != null) expiry.cancel(false);
-            registrations.close();
+            List<ObjectNode> terminal = registrations.stop();
             activeDialogs.clear();
             if (!socket.isClosed()) socket.close();
             registry.onSocketClosed();
+            publishEvents();
+            return terminal;
         }
     }
 
