@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
- * Loopback-only RTSP/1.0 server backing V2 ONVIF devices and NVR ONVIF_RTSP probes.
+ * Deployment-scoped RTSP/1.0 server backing V2 ONVIF devices and NVR ONVIF_RTSP probes.
  * Supports OPTIONS, DESCRIBE, SETUP (RTP/AVP/TCP interleaved and UDP), PLAY, PAUSE, TEARDOWN,
  * and emits real RFC 6184 H.264-over-RTP frames unless the channel has an active STREAM_LOSS fault.
  */
@@ -52,11 +52,20 @@ public final class LoopbackRtspServer implements AutoCloseable {
     private final Thread acceptThread;
     private final String baseUrl;
 
+    private final String advertisedIp;
+
     public LoopbackRtspServer(LoopbackProtocolRegistry registry) throws IOException {
+        this(registry, "127.0.0.1", "127.0.0.1", 0);
+    }
+
+    LoopbackRtspServer(LoopbackProtocolRegistry registry, String bindIp, String advertisedIp, int requestedPort) throws IOException {
         this.registry = registry;
-        this.listener = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+        registry.policy().validateBindAddress(bindIp, "/network/bindIp");
+        if (!registry.policy().isHostAllowed(advertisedIp)) throw new IOException("RTSP address denied");
+        this.advertisedIp = advertisedIp;
+        this.listener = new ServerSocket(requestedPort, 16, InetAddress.getByName(bindIp));
         registry.onSocketOpened();
-        this.baseUrl = "rtsp://127.0.0.1:" + listener.getLocalPort();
+        this.baseUrl = "rtsp://" + advertisedIp + ":" + listener.getLocalPort();
         this.scheduler = new ScheduledThreadPoolExecutor(2, r -> {
             Thread t = new Thread(r, "v2-rtsp-sender");
             t.setDaemon(true);
@@ -68,12 +77,18 @@ public final class LoopbackRtspServer implements AutoCloseable {
         this.acceptThread.start();
     }
 
+    String advertisedIp() { return advertisedIp; }
+
     public int port() { return listener.getLocalPort(); }
 
+    URI uri(String deviceId, String channelId, String role) {
+        return URI.create(baseUrl + "/" + deviceId + "/" + channelId + "/" + role);
+    }
+
     public URI publish(String deviceId, String channelId, String role) {
-        String path = "/" + deviceId + "/" + channelId + "/" + role;
-        routes.put(path, new Route(deviceId, channelId, role));
-        return URI.create(baseUrl + path);
+        URI uri = uri(deviceId, channelId, role);
+        routes.put(uri.getRawPath(), new Route(deviceId, channelId, role));
+        return uri;
     }
 
     public void unpublishDevice(String deviceId) {
@@ -87,7 +102,7 @@ public final class LoopbackRtspServer implements AutoCloseable {
         try {
             while (!closed.get() && !listener.isClosed()) {
                 Socket client = listener.accept();
-                if (closed.get() || clients.size() >= 64) {
+                if (closed.get() || clients.size() >= 64 || !registry.policy().isHostAllowed(client.getInetAddress().getHostAddress())) {
                     client.close();
                     continue;
                 }
@@ -198,12 +213,12 @@ public final class LoopbackRtspServer implements AutoCloseable {
                     this.route = matched;
                     this.routePath = path;
                     String sdp = "v=0\r\n"
-                            + "o=- 1 1 IN IP4 127.0.0.1\r\n"
+                            + "o=- 1 1 IN IP4 " + advertisedIp + "\r\n"
                             + "s=DeviceSimulator-V2\r\n"
                             + "t=0 0\r\n"
                             + "a=control:*\r\n"
                             + "m=video 0 RTP/AVP " + SyntheticMediaCodec.H264_PAYLOAD_TYPE + "\r\n"
-                            + "c=IN IP4 127.0.0.1\r\n"
+                            + "c=IN IP4 " + advertisedIp + "\r\n"
                             + "a=rtpmap:" + SyntheticMediaCodec.H264_PAYLOAD_TYPE + " H264/90000\r\n"
                             + "a=fmtp:" + SyntheticMediaCodec.H264_PAYLOAD_TYPE + " packetization-mode=1\r\n"
                             + "a=control:trackID=0\r\n"
@@ -225,9 +240,13 @@ public final class LoopbackRtspServer implements AutoCloseable {
                         return true;
                     } else if (udpM.matches()) {
                         int clientPort = Integer.parseInt(udpM.group(1));
-                        this.udpSocket = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0));
+                        if (clientPort < 1 || clientPort > 65535 || udpSocket != null || interleavedChannel >= 0) {
+                            sendResponse(461, cseq, "", "");
+                            return true;
+                        }
+                        this.udpSocket = new DatagramSocket(new InetSocketAddress(socket.getLocalAddress(), 0));
                         registry.onSocketOpened();
-                        this.udpSocket.connect(new InetSocketAddress("127.0.0.1", clientPort));
+                        this.udpSocket.connect(new InetSocketAddress(socket.getInetAddress(), clientPort));
                         int sp = this.udpSocket.getLocalPort();
                         sendResponse(200, cseq,
                                 "Transport: " + transport + ";server_port=" + sp + "-" + (sp + 1)

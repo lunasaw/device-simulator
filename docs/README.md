@@ -4,7 +4,7 @@
 
 **首期契约评审**　[控制面 2.0.0-rc.3](contracts/product-v1/README.md) · [审核与修订](contracts/product-v1/audit.md) · [三端操作](contracts/product-v1/operations.md) · [协议与媒体](contracts/product-v1/protocols.md) · [逐项验收](contracts/product-v1/traceability.md)。新路径 `/sim/v2` 为待评审定义，现行接口与历史验收范围保持不变。
 
-**演进方案（决策已拍板）**　[模拟端角色、内外联配对与协议实验室重构设计方案](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md)（基线 `cc58ef6`，已锁定 D1–D5 决策与可选 ZLM 双模媒体引擎，待执行基线精选与 Phase 0 契约 PR）。
+**演进方案（审核修订稿）**　[角色与协议实验室设计](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md)以 `b29160d` 为基线，区分 [5 个协议角色](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md#roles)、[8 类配对与 9 条路径](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md#pairs)和[两轮 Mock 通过的 204 项设备能力](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md#inventory)。D1–D5 保留，已纳入 [10 项审核意见](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md#review)。另见[服务层复测结果](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md#probe)和[后续验收安排](superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md#acceptance)。
 
 当前进度见 [Apifox DS-029.3 契约与两轮 Mock 报告](acceptance/contracts/ds-029.3/README.md)、[204 条设备能力全量 Mock 验收](acceptance/full-204.md)和[发布版 SDK 配置](roadmap/extended-build.md)。下方原始设计、默认构建和历史验收结果保留作对照。
 

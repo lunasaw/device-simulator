@@ -173,7 +173,7 @@ public final class V2Application implements AutoCloseable {
         settings.setSettingsValidator(cfg -> {
             List<ObjectNode> issues = new ArrayList<>();
             String ip = cfg.path("network").path("bindIp").asText("").strip();
-            if (!ip.isBlank()) {
+            if (!ip.isBlank() || cfg.path("network").has("advertisedIp")) {
                 try {
                     policy.validateBindAddress(ip, "/config/network/bindIp");
                     policy.resolveAdvertisedIp(ip, cfg.path("network"));

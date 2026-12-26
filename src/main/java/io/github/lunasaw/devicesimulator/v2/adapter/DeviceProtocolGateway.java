@@ -3,10 +3,23 @@ package io.github.lunasaw.devicesimulator.v2.adapter;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
+import java.net.BindException;
 import java.util.List;
 
 /** Replaceable protocol gateway SPI isolating real GB28181/ONVIF sockets during in-process contract tests. */
 public interface DeviceProtocolGateway {
+    /** Identifies the single failed network field, so a retry never moves unrelated listeners. */
+    final class ListenerPortInUse extends IllegalStateException {
+        public final String field;
+        public final int port;
+
+        public ListenerPortInUse(String field, int port, BindException cause) {
+            super(field + " " + port + " unavailable: " + cause.getMessage(), cause);
+            this.field = field;
+            this.port = port;
+        }
+    }
+
     record RegistrationResult(String state, String heartbeat, ObjectNode issue) {}
 
     /** Rich registration outcome carrying real wire observation without leaking credentials/nonces. */
