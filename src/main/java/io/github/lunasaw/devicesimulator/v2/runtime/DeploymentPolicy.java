@@ -1,14 +1,17 @@
 package io.github.lunasaw.devicesimulator.v2.runtime;
 
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.Ipv4Literal;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Deployment-level credential aliases (never returning raw secrets), approved endpoints, and network allowlist. */
 public final class DeploymentPolicy {
     private final Map<String, ObjectNode> credentials = new LinkedHashMap<>();
+    private final Map<String, String> credentialFiles = new HashMap<>();
     private final Map<String, ObjectNode> endpoints = new ConcurrentHashMap<>();
     private final boolean allowPrivate;
     private final String updatedAt = StrictJson.nowUtc();
@@ -23,8 +27,8 @@ public final class DeploymentPolicy {
     public DeploymentPolicy(Properties props) {
         this.allowPrivate = Boolean.parseBoolean(props.getProperty("v2.allowPrivate", "false"));
         // Always include built-in local lab credential aliases
-        addCredential("gb-local-default", "本地测试上级默认凭据", "GB28181", "LOCAL", true);
-        addCredential("onvif-local-default", "本地 ONVIF 默认凭据", "ONVIF", "LOCAL", true);
+        addCredential("gb-local-default", "本地测试上级默认凭据", "GB28181", "LOCAL", true, null);
+        addCredential("onvif-local-default", "本地 ONVIF 默认凭据", "ONVIF", "LOCAL", true, null);
 
         // Parse gb.<alias>.* deployment entries
         Set<String> gbAliases = extractAliases(props, "gb.");
@@ -33,16 +37,15 @@ public final class DeploymentPolicy {
             String host = props.getProperty(p + "host", "127.0.0.1");
             String port = props.getProperty(p + "port", "5060");
             String pwFile = props.getProperty(p + "passwordFile");
-            boolean ready = pwFile == null || Files.isRegularFile(Path.of(pwFile));
             String credRef = "gb-" + alias;
-            addCredential(credRef, "国标目标凭据 (" + alias + ")", "GB28181", "EXTERNAL", ready);
+            addCredential(credRef, "国标目标凭据 (" + alias + ")", "GB28181", "EXTERNAL", true, pwFile);
 
             ObjectNode ep = StrictJson.obj()
                     .put("targetRef", alias)
                     .put("alias", props.getProperty(p + "alias", alias))
                     .put("role", props.getProperty(p + "role", "GB_UPPER"))
                     .put("address", host + ":" + port)
-                    .put("credentialReady", ready);
+                    .put("credentialReady", true);
             ep.putArray("credentialRefs").add(credRef);
             String diagUrl = props.getProperty(p + "diagnosticViewUrl");
             if (diagUrl != null && !diagUrl.isBlank()) {
@@ -61,16 +64,15 @@ public final class DeploymentPolicy {
             String host = props.getProperty(p + "host", props.getProperty(p + "bind", "127.0.0.1"));
             String port = props.getProperty(p + "httpPort", "8080");
             String pwFile = props.getProperty(p + "passwordFile");
-            boolean ready = pwFile == null || Files.isRegularFile(Path.of(pwFile));
             String credRef = "onvif-" + alias;
-            addCredential(credRef, "ONVIF 目标凭据 (" + alias + ")", "ONVIF", "EXTERNAL", ready);
+            addCredential(credRef, "ONVIF 目标凭据 (" + alias + ")", "ONVIF", "EXTERNAL", true, pwFile);
 
             ObjectNode ep = StrictJson.obj()
                     .put("targetRef", alias)
                     .put("alias", props.getProperty(p + "alias", alias))
                     .put("role", "ONVIF_DEVICE")
                     .put("address", "http://" + host + ":" + port + "/onvif/device_service")
-                    .put("credentialReady", ready);
+                    .put("credentialReady", true);
             ep.putArray("credentialRefs").add(credRef);
             endpoints.put(alias, ep);
         }
@@ -79,11 +81,10 @@ public final class DeploymentPolicy {
         for (String ref : extractAliases(props, "v2.credential.")) {
             String p = "v2.credential." + ref + ".";
             String pwFile = props.getProperty(p + "passwordFile");
-            boolean ready = Boolean.parseBoolean(props.getProperty(p + "ready",
-                    Boolean.toString(pwFile == null || Files.isRegularFile(Path.of(pwFile)))));
+            boolean ready = Boolean.parseBoolean(props.getProperty(p + "ready", "true"));
             addCredential(ref, props.getProperty(p + "alias", ref),
                     props.getProperty(p + "protocol", "ANY"),
-                    props.getProperty(p + "scope", "EXTERNAL"), ready);
+                    props.getProperty(p + "scope", "EXTERNAL"), ready, pwFile);
         }
         for (String ref : extractAliases(props, "v2.endpoint.")) {
             String p = "v2.endpoint." + ref + ".";
@@ -102,7 +103,8 @@ public final class DeploymentPolicy {
         }
     }
 
-    private void addCredential(String ref, String alias, String protocol, String scope, boolean ready) {
+    private void addCredential(String ref, String alias, String protocol, String scope, boolean ready, String passwordFile) {
+        credentialFiles.put(ref, passwordFile);
         credentials.put(ref, StrictJson.obj()
                 .put("credentialRef", ref)
                 .put("alias", alias)
@@ -125,32 +127,82 @@ public final class DeploymentPolicy {
     }
 
     public List<ObjectNode> listCredentials() {
-        return credentials.values().stream().map(ObjectNode::deepCopy).toList();
+        return credentials.keySet().stream().map(this::credential).toList();
     }
 
     public ObjectNode credential(String credentialRef) {
         ObjectNode c = credentials.get(credentialRef);
-        return c == null ? null : c.deepCopy();
+        return c == null ? null : c.deepCopy().put("ready", hasReadyCredential(credentialRef));
     }
 
     public boolean hasReadyCredential(String credentialRef) {
         ObjectNode c = credentials.get(credentialRef);
-        return c != null && c.path("ready").asBoolean(false);
+        if (c == null || !c.path("ready").asBoolean(false)) return false;
+        if ("gb-local-default".equals(credentialRef) || "onvif-local-default".equals(credentialRef)) return true;
+        return readCredentialFile(credentialRef) != null;
     }
 
-    private final Map<String, ObjectNode> discoveredEndpoints = new LinkedHashMap<>();
+    // Never cache file contents or assume readiness persists between preview and execution.
+    private String readCredentialFile(String ref) {
+        String file = credentialFiles.get(ref);
+        if (file == null || file.isBlank()) return null;
+        try {
+            Path path = Path.of(file);
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
+            try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes = input.readNBytes(4097);
+                if (bytes.length > 4096) return null;
+                String value = new String(bytes, StandardCharsets.UTF_8).stripTrailing();
+                return value.isBlank() ? null : value;
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private final Map<String, ObjectNode> discoveredEndpoints = new ConcurrentHashMap<>();
 
     public List<ObjectNode> listEndpoints() {
         Map<String, ObjectNode> merged = new LinkedHashMap<>(endpoints);
         discoveredEndpoints.forEach(merged::putIfAbsent);
         return merged.values().stream()
                 .sorted(Comparator.comparing(n -> n.path("targetRef").asText()))
-                .map(ObjectNode::deepCopy).toList();
+                .map(this::endpointView).toList();
     }
 
     public ObjectNode endpoint(String targetRef) {
         ObjectNode ep = endpoints.get(targetRef);
-        return ep == null ? null : ep.deepCopy();
+        return ep == null ? null : endpointView(ep);
+    }
+
+    private ObjectNode endpointView(ObjectNode ep) {
+        ObjectNode view = ep.deepCopy();
+        if (view.has("diagnosticViewUrl") && !publicHttpUrl(view.path("diagnosticViewUrl").asText())) {
+            view.remove("diagnosticViewUrl");
+            view.put("embedSupport", "UNSUPPORTED");
+        }
+        String address = view.path("address").asText("");
+        if (!address.matches("[A-Za-z0-9.-]+:[0-9]{1,5}") && !publicHttpUrl(address)) {
+            view.put("address", "REDACTED");
+        }
+        if (!view.path("credentialRefs").isEmpty()) {
+            boolean usable = false;
+            for (var ref : view.path("credentialRefs")) usable |= hasReadyCredential(ref.asText());
+            view.put("credentialReady", view.path("credentialReady").asBoolean(true) && usable);
+        }
+        return view;
+    }
+
+    private static boolean publicHttpUrl(String address) {
+        try {
+            URI url = URI.create(address);
+            return ("http".equals(url.getScheme()) || "https".equals(url.getScheme()))
+                    && url.getHost() != null && url.getRawUserInfo() == null
+                    && url.getRawQuery() == null && url.getRawFragment() == null
+                    && url.getRawPath().matches("[/A-Za-z0-9._~-]*");
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     public void registerDiscoveredEndpoint(ObjectNode endpoint) {
