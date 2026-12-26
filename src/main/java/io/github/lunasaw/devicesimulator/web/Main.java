@@ -61,6 +61,10 @@ public final class Main {
         Files.createDirectories(dir);
         var config=new java.util.Properties();
         config.setProperty("v2.adapters","loopback");
+        var allowPrivate=System.getenv("DS_V2_ALLOW_PRIVATE");
+        if (allowPrivate!=null && !allowPrivate.isBlank()) {
+            config.setProperty("v2.allowPrivate",allowPrivate.strip());
+        }
         String pageToken=java.util.UUID.randomUUID().toString();
         var app=io.github.lunasaw.devicesimulator.v2.V2Application.withLoopbackAdapters(dir,
                 java.util.UUID.randomUUID().toString(),java.util.UUID.randomUUID().toString(),pageToken,true,config);

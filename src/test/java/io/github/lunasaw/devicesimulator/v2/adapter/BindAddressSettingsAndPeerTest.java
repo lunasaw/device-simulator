@@ -71,40 +71,57 @@ class BindAddressSettingsAndPeerTest {
     }
 
     @Test
-    void enforcesLoopbackDefaultAndRejectsUnauthorizedOrWildcardTargets(@TempDir Path dir) throws Exception {
+    void enablesPrivateByDefaultAndAllowsExplicitOptOut(@TempDir Path dir) throws Exception {
         DeploymentPolicy defaultPolicy = new DeploymentPolicy(new Properties());
         assertThat(defaultPolicy.isBindAddressAllowed("127.0.0.1")).isTrue();
-        assertThat(defaultPolicy.isBindAddressAllowed("0.0.0.0")).isFalse();
-        assertThat(defaultPolicy.isBindAddressAllowed("192.168.1.102")).isFalse();
+        assertThat(defaultPolicy.isBindAddressAllowed("0.0.0.0")).isTrue();
         assertThat(defaultPolicy.isHostAllowed("0.0.0.0")).isFalse();
-        assertThatThrownBy(() -> defaultPolicy.validateBindAddress("192.168.1.102", "/config/network/bindIp"))
+        assertThat(defaultPolicy.isHostAllowed("192.168.1.102")).isTrue();
+        assertThat(defaultPolicy.isHostAllowed("192.0.2.10")).isFalse();
+        assertThat(defaultPolicy.resolveAdvertisedIp("0.0.0.0", StrictJson.obj().put("mode", "SHARED_IP")))
+                .isEqualTo("127.0.0.1");
+        assertThatThrownBy(() -> defaultPolicy.validateBindAddress("192.0.2.10", "/config/network/bindIp"))
                 .isInstanceOf(V2Exception.class)
                 .extracting("httpStatus", "code").containsExactly(403, "TARGET_DENIED");
-        assertThatThrownBy(() -> defaultPolicy.validateBindAddress("0.0.0.0", "/config/network/bindIp"))
+        assertThatThrownBy(() -> defaultPolicy.validateOnvifAddress("192.0.2.10", 8080, "HTTP", "/onvif/device_service"))
+                .isInstanceOf(V2Exception.class)
+                .extracting("httpStatus", "code").containsExactly(403, "TARGET_DENIED");
+        defaultPolicy.validateOnvifAddress("192.168.1.102", 8080, "HTTP", "/onvif/device_service");
+
+        try (V2Application app = V2Application.withLoopbackAdapters(dir.resolve("def"), "run-def", "tok", "pg", false, new Properties())) {
+            ObjectNode initial = call(app, "settings", "GET", "/sim/v2/settings", Map.of(), null, "r0", null, "EXECUTE", null);
+            assertThat(initial.path("active").path("network").path("bindIp").asText()).isEqualTo("127.0.0.1");
+            ObjectNode wildcardCfg = (ObjectNode) initial.path("saved").deepCopy();
+            ((ObjectNode) wildcardCfg.path("network")).put("bindIp", "0.0.0.0");
+            ObjectNode plan = call(app, "configureSettings", "PUT", "/sim/v2/settings", Map.of(),
+                    StrictJson.obj().put("apply", "NOW").set("config", wildcardCfg), "r1", 1L, "PREVIEW", null);
+            assertThat(plan.path("executable").asBoolean()).isTrue();
+        }
+
+        Properties denyPriv = new Properties();
+        denyPriv.setProperty("v2.allowPrivate", "false");
+        DeploymentPolicy denyPolicy = new DeploymentPolicy(denyPriv);
+        assertThat(denyPolicy.isBindAddressAllowed("127.0.0.1")).isTrue();
+        assertThat(denyPolicy.isBindAddressAllowed("0.0.0.0")).isFalse();
+        assertThat(denyPolicy.isBindAddressAllowed("192.168.1.102")).isFalse();
+        assertThat(denyPolicy.isHostAllowed("0.0.0.0")).isFalse();
+        assertThat(denyPolicy.isHostAllowed("192.168.1.102")).isFalse();
+        assertThatThrownBy(() -> denyPolicy.validateBindAddress("192.168.1.102", "/config/network/bindIp"))
+                .isInstanceOf(V2Exception.class)
+                .extracting("httpStatus", "code").containsExactly(403, "TARGET_DENIED");
+        assertThatThrownBy(() -> denyPolicy.validateBindAddress("0.0.0.0", "/config/network/bindIp"))
                 .isInstanceOf(V2Exception.class)
                 .extracting("httpStatus", "code").containsExactly(403, "TARGET_DENIED");
 
-        try (V2Application app = V2Application.withLoopbackAdapters(dir, "run-def", "tok", "pg", false, new Properties())) {
-            ObjectNode initial = call(app, "settings", "GET", "/sim/v2/settings", Map.of(), null, "r0", null, "EXECUTE", null);
-            assertThat(initial.path("active").path("network").path("bindIp").asText()).isEqualTo("127.0.0.1");
+        try (V2Application app = V2Application.withLoopbackAdapters(dir.resolve("deny"), "run-deny", "tok", "pg", false, denyPriv)) {
+            ObjectNode initial = call(app, "settings", "GET", "/sim/v2/settings", Map.of(), null, "d0", null, "EXECUTE", null);
             ObjectNode badCfg = (ObjectNode) initial.path("saved").deepCopy();
-            ((ObjectNode) badCfg.path("network")).put("bindIp", "192.168.1.102");
+            ((ObjectNode) badCfg.path("network")).put("bindIp", "0.0.0.0");
             ObjectNode plan = call(app, "configureSettings", "PUT", "/sim/v2/settings", Map.of(),
-                    StrictJson.obj().put("apply", "NOW").set("config", badCfg), "r1", 1L, "PREVIEW", null);
+                    StrictJson.obj().put("apply", "NOW").set("config", badCfg), "d1", 1L, "PREVIEW", null);
             assertThat(plan.path("executable").asBoolean()).isFalse();
             assertThat(plan.path("issues").get(0).path("code").asText()).isEqualTo("TARGET_DENIED");
         }
-
-        Properties allowPriv = new Properties();
-        allowPriv.setProperty("v2.allowPrivate", "true");
-        DeploymentPolicy privPolicy = new DeploymentPolicy(allowPriv);
-        assertThat(privPolicy.isBindAddressAllowed("0.0.0.0")).isTrue();
-        assertThat(privPolicy.isHostAllowed("0.0.0.0")).isFalse();
-        assertThat(privPolicy.resolveAdvertisedIp("0.0.0.0", StrictJson.obj().put("mode", "SHARED_IP")))
-                .isEqualTo("127.0.0.1");
-        assertThatThrownBy(() -> privPolicy.validateBindAddress("192.0.2.10", "/config/network/bindIp"))
-                .isInstanceOf(V2Exception.class)
-                .extracting("httpStatus", "code").containsExactly(403, "TARGET_DENIED");
     }
 
     @Test

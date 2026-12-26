@@ -20,7 +20,7 @@ public final class DeploymentPolicy {
     private final String updatedAt = StrictJson.nowUtc();
 
     public DeploymentPolicy(Properties props) {
-        this.allowPrivate = Boolean.parseBoolean(props.getProperty("v2.allowPrivate", "false"));
+        this.allowPrivate = Boolean.parseBoolean(props.getProperty("v2.allowPrivate", "true"));
         // Always include built-in local lab credential aliases
         addCredential("gb-local-default", "本地测试上级默认凭据", "GB28181", "LOCAL", true);
         addCredential("onvif-local-default", "本地 ONVIF 默认凭据", "ONVIF", "LOCAL", true);
@@ -196,7 +196,7 @@ public final class DeploymentPolicy {
         }
     }
 
-    /** Wildcard 0.0.0.0 is opt-in listener-only (requires v2.allowPrivate=true); never allowed as an outbound target. */
+    /** Wildcard 0.0.0.0 is listener-only (requires v2.allowPrivate=true, enabled by default); never allowed as an outbound target. */
     public boolean isBindAddressAllowed(String ip) {
         if (ip == null || ip.isBlank() || !ip.matches(IPV4_REGEX)) return false;
         if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return true;
