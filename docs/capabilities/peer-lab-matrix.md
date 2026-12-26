@@ -2,29 +2,29 @@
 
 由 [capabilities.yaml](../capabilities/capabilities.yaml) 顶层 `peer_lab` 生成，修改源后请重新生成。本视图与原 204 条设备 Mock 归档、27 组设备矩阵相互独立，不代表协议联调或独立 QA 签收。
 
-当前共登记 **18** 项分阶段能力，关联 **356** 个去重 JUnit 测试方法（共 **654** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+当前共登记 **21** 项分阶段能力，关联 **424** 个去重 JUnit 测试方法（共 **747** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
 
 | 当前状态 | 条数 |
 | --- | --- |
-| 已实现，待独立 QA | 18 |
+| 已实现，待独立 QA | 21 |
 
 | 阶段 | 条数 |
 | --- | --- |
-| Phase 1 | 18 |
+| Phase 1 | 21 |
 
 | 路径 | 覆盖能力数 |
 | --- | --- |
-| C1 | 18 |
-| C2 | 13 |
-| C3 | 16 |
-| C4 | 18 |
-| C5 | 12 |
-| C6 | 16 |
-| C7a | 12 |
-| C7b | 12 |
-| C8 | 10 |
+| C1 | 20 |
+| C2 | 14 |
+| C3 | 17 |
+| C4 | 19 |
+| C5 | 13 |
+| C6 | 17 |
+| C7a | 14 |
+| C7b | 13 |
+| C8 | 11 |
 
-## Phase 1 · 18 项
+## Phase 1 · 21 项
 
 | 编号与能力 | 模块 | 路径 | rc.4 操作 | 主要实现位置 | 状态 | 验收用例 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,3 +46,6 @@
 | `PL-016` rc.4 契约消费校验与外部 ONVIF 直连 address.ip 统一 | ONVIF | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `createPeer`、`configurePeer`、`applyPeer`、`peer`、`openLab`、`capabilities`、`play`、`sessions` | `src/main/java/io/github/lunasaw/devicesimulator/v2/http/OpenApiSchemaValidator.java` | 已实现，待独立 QA | [TC-PL-016](../acceptance/peer-lab-cases.md#tc-pl-016)（26 方法 / 38 次） |
 | `PL-017` Web1 测试端角色管理、上级配置抽屉与详情页签 | WEB1 | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `createPeer`、`configurePeer`、`applyPeer`、`deletePeer`、`peer`、`peers`、`peerPower`、`registrations`、`timeline`、`configureDevice`、`configureSettings` | `web/src/views/peers/PeersView.vue` | 已实现，待独立 QA | [TC-PL-017](../acceptance/peer-lab-cases.md#tc-pl-017)（5 方法 / 12 次） |
 | `PL-018` Web1 实验室显式配对入口与注册/控制权限边界 | WEB1 | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `openLab`、`quickPair`、`labView`、`capabilities`、`relations`、`registration`、`previewLease`、`noteManualStep` | `web/src/views/lab/ProtocolLabView.vue` | 已实现，待独立 QA | [TC-PL-018](../acceptance/peer-lab-cases.md#tc-pl-018)（4 方法 / 9 次） |
+| `PL-019` 预览租约归属、撤权清理、并发无死锁与恢复围栏 | PAIR | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `openPreview`、`preview`、`previewContent`、`previewLease`、`closeLab`、`stopSession`、`subscribe`、`subscriptionControl`、`restore` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/PreviewService.java` | 已实现，待独立 QA | [TC-PL-019](../acceptance/peer-lab-cases.md#tc-pl-019)（33 方法 / 35 次） |
+| `PL-020` C1 本地国标报警授权映射、真实线缆证据与只读保护 | UPPER | C1 | `alarm`、`alarms`、`registrations`、`timeline` | `src/main/java/io/github/lunasaw/devicesimulator/v2/domain/PhysicalStateService.java` | 已实现，待独立 QA | [TC-PL-020](../acceptance/peer-lab-cases.md#tc-pl-020)（14 方法 / 27 次） |
+| `PL-021` C7a 本地 ONVIF Profile 绑定、通道对应与代次隔离 | ONVIF | C7a | `query`、`queryResult`、`capabilities`、`remotePtz`、`play` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LocalOnvifProfiles.java` | 已实现，待独立 QA | [TC-PL-021](../acceptance/peer-lab-cases.md#tc-pl-021)（21 方法 / 31 次） |
