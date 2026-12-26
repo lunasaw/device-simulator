@@ -24,6 +24,31 @@ public interface PeerProtocolGateway {
         }
     }
 
+    /**
+     * Ephemeral startup material, never a persisted or projected peer configuration.
+     * A missing secret is permitted only for an explicitly authorized NONE policy.
+     */
+    record Launch(String sceneId, String runId, @com.fasterxml.jackson.annotation.JsonIgnore String secret,
+                  java.util.Set<String> allowedGbIds) {
+        public Launch {
+            allowedGbIds = java.util.Set.copyOf(allowedGbIds);
+        }
+        @Override public String toString() { return "Launch[credentials redacted]"; }
+    }
+
+    /** A sanitized protocol observation, including challenges that have no lease. */
+    record UpperEvent(String sceneId, String runId, String upperPeerId, long upperGeneration,
+                      String deviceGbId, String leaseId, String bindingId, String method,
+                      int sipStatus, String observation, String occurredAt, String correlation) {}
+
+    default void startPeer(String peerId, String role, ObjectNode activeConfig, long generation, Launch launch) {
+        startPeer(peerId, role, activeConfig, generation);
+    }
+
+    /** Current and terminal DS2Registration rows for the requested upper generation only. */
+    default List<ObjectNode> registrations(String peerId, long generation) { return List.of(); }
+    default void onUpperEvent(java.util.function.Consumer<UpperEvent> observer) {}
+
     void startPeer(String peerId, String role, ObjectNode activeConfig, long generation);
     void stopPeer(String peerId, String role, long generation);
     DeviceProtocolGateway.RegistrationResult registerLowerBinding(String peerId, String bindingId, ObjectNode upper, long generation);
