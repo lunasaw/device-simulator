@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.v2.runtime;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
@@ -17,16 +18,18 @@ public final class ResourceRegistry {
         final String transport;
         final String purpose;
         final boolean shared;
+        final boolean automatic;
         final String listenerId;
         final Map<String, ObjectNode> owners = new LinkedHashMap<>();
         String state = "RESERVED";
 
-        Entry(String ip, int port, String transport, String purpose, boolean shared, String listenerId) {
+        Entry(String ip, int port, String transport, String purpose, boolean shared, String listenerId, boolean automatic) {
             this.ip = ip;
             this.port = port;
             this.transport = transport;
             this.purpose = purpose;
             this.shared = shared;
+            this.automatic = automatic;
             this.listenerId = listenerId;
         }
     }
@@ -41,18 +44,44 @@ public final class ResourceRegistry {
 
     public final class Change implements AutoCloseable {
         private final String ownerId;
-        private final Map<Key, Entry> previous = new LinkedHashMap<>();
+        private Map<Key, Entry> held;
+        private boolean restored;
 
         private Change(String ownerId) {
             this.ownerId = ownerId;
+            this.held = snapshot();
+        }
+
+        private Map<Key, Entry> snapshot() {
+            Map<Key, Entry> snapshot = new LinkedHashMap<>();
             entries.forEach((key, entry) -> {
                 if (entry.owners.containsKey(ownerId)) {
-                    Entry held = new Entry(entry.ip, entry.port, entry.transport, entry.purpose, entry.shared, entry.listenerId);
-                    held.state = entry.state;
-                    held.owners.put(ownerId, entry.owners.get(ownerId));
-                    previous.put(key, held);
+                    Entry copy = new Entry(entry.ip, entry.port, entry.transport, entry.purpose,
+                            entry.shared, entry.listenerId, entry.automatic);
+                    copy.state = entry.state;
+                    copy.owners.put(ownerId, entry.owners.get(ownerId));
+                    snapshot.put(key, copy);
                 }
             });
+            return snapshot;
+        }
+
+        /** Publish the old ports before restarting the previous listeners. Keep the failed
+         * candidate protected until the gateway has finished undoing the swap. */
+        public void restore() {
+            synchronized (ResourceRegistry.this) {
+                if (pending.get(ownerId) != this || restored) return;
+                Map<Key, Entry> candidate = snapshot();
+                restoreHeld();
+                held = candidate;
+                restored = true;
+            }
+        }
+
+        private void restoreHeld() {
+            releaseOwner(ownerId);
+            held.forEach((key, entry) ->
+                    entries.computeIfAbsent(key, ignored -> entry).owners.put(ownerId, entry.owners.get(ownerId)));
         }
 
         public void commit() {
@@ -64,19 +93,25 @@ public final class ResourceRegistry {
         @Override public void close() {
             synchronized (ResourceRegistry.this) {
                 if (!pending.remove(ownerId, this)) return;
-                releaseOwner(ownerId);
-                previous.forEach((key, entry) -> {
-                    entries.computeIfAbsent(key, ignored -> entry).owners.put(ownerId, entry.owners.get(ownerId));
-                });
+                if (!restored) restoreHeld();
             }
         }
     }
 
     /** Stage only ledger operations. Callers commit after the listener and persistence succeed. */
-    public synchronized Change replace(String ownerId, Runnable reserveNew) {
+    public Change replace(String ownerId, Runnable reserveNew) {
+        return stage(ownerId, reserveNew, true);
+    }
+
+    /** Start additional protocols without reassigning those already running. */
+    public Change extend(String ownerId, Runnable reserveNew) {
+        return stage(ownerId, reserveNew, false);
+    }
+
+    private synchronized Change stage(String ownerId, Runnable reserveNew, boolean replace) {
         if (pending.containsKey(ownerId)) throw new IllegalStateException("端口更新进行中");
         Change change = new Change(ownerId);
-        releaseOwner(ownerId);
+        if (replace) releaseOwner(ownerId);
         try {
             reserveNew.run();
             pending.put(ownerId, change);
@@ -99,7 +134,7 @@ public final class ResourceRegistry {
 
     private Entry reservedForRollback(String ip, int port, String transport) {
         for (Change change : pending.values()) {
-            for (var prior : change.previous.entrySet()) {
+            for (var prior : change.held.entrySet()) {
                 Key key = prior.getKey();
                 if (key.port == port && key.transport.equals(transport)
                         && (key.ip.equals(ip) || key.ip.equals("0.0.0.0") || ip.equals("0.0.0.0"))) {
@@ -115,12 +150,37 @@ public final class ResourceRegistry {
         this.policy = policy;
     }
 
+    /** Capture the allocation policy before taking the registry lock. Settings updates
+     * check peer conflicts in the opposite direction (settings -> registry). */
+    public record AutoPort(int first, int last, Integer previous) {
+        public AutoPort(JsonNode settings, Integer previous) {
+            this(settings.path("portFirst").asInt(5000), settings.path("portLast").asInt(19000), previous);
+        }
+    }
+
+    public int reserve(String ip, Integer requestedPort, String transport, String purpose,
+                       boolean shared, String listenerId, ObjectNode owner) {
+        AutoPort auto = requestedPort == null ? new AutoPort(settings.activeSettings(), null) : null;
+        return reserve(ip, requestedPort, transport, purpose, shared, listenerId, owner, auto);
+    }
+
     public synchronized int reserve(String ip, Integer requestedPort, String transport, String purpose,
-                                    boolean shared, String listenerId, ObjectNode owner) {
+                                    boolean shared, String listenerId, ObjectNode owner, AutoPort auto) {
         String bindIp = (ip == null || ip.isBlank()) ? "127.0.0.1" : ip;
         policy.validateBindAddress(bindIp, "/network/bindIp");
         String ownerId = owner.path("id").asText();
-        int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport);
+        // Only the ONVIF HTTP group multiplexes automatic listeners. Its discovery
+        // and RTSP ports are independent, as are the gateway's per-device SIP sockets.
+        if (requestedPort == null && shared && "ONVIF_SOAP".equals(purpose)) {
+            for (Entry e : entries.values()) {
+                if (e.shared && e.automatic && e.ip.equals(bindIp) && e.transport.equals(transport)
+                        && e.purpose.equals(purpose) && Objects.equals(e.listenerId, listenerId)) {
+                    requestedPort = e.port;
+                    break;
+                }
+            }
+        }
+        int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport, auto);
 
         Entry held = reservedForRollback(bindIp, port, transport);
         if (held != null) throw conflictError(held);
@@ -140,16 +200,22 @@ public final class ResourceRegistry {
             }
             throw conflictError(existing);
         }
-        Entry created = new Entry(bindIp, port, transport, purpose, shared, listenerId);
+        Entry created = new Entry(bindIp, port, transport, purpose, shared, listenerId, requestedPort == null);
         created.owners.put(ownerId, owner.deepCopy());
         entries.put(key, created);
         return port;
     }
 
     /** soapPort is the public DS2 name. Accept the old name only for stored internal configurations. */
-    public static Integer soapPort(com.fasterxml.jackson.databind.JsonNode network) {
+    public static Integer soapPort(JsonNode network) {
         if (network.has("soapPort")) return network.path("soapPort").asInt();
         return network.has("onvifPort") ? network.path("onvifPort").asInt() : null;
+    }
+
+    public boolean sameEndpoints(JsonNode previous, JsonNode next) {
+        String bind = previous.path("bindIp").asText("127.0.0.1").strip();
+        return bind.equals(next.path("bindIp").asText("127.0.0.1").strip())
+                && policy.resolveAdvertisedIp(bind, previous).equals(policy.resolveAdvertisedIp(bind, next));
     }
 
     public synchronized void validateNetworkConfig(ObjectNode network, String modeField) {
@@ -194,9 +260,14 @@ public final class ResourceRegistry {
     }
 
     public synchronized void releaseOwner(String ownerId) {
+        releaseOwner(ownerId, null);
+    }
+
+    public synchronized void releaseOwner(String ownerId, String purpose) {
         Iterator<Map.Entry<Key, Entry>> it = entries.entrySet().iterator();
         while (it.hasNext()) {
             Entry e = it.next().getValue();
+            if (purpose != null && !purpose.equals(e.purpose)) continue;
             e.owners.remove(ownerId);
             if (e.owners.isEmpty()) it.remove();
         }
@@ -235,16 +306,22 @@ public final class ResourceRegistry {
         return null;
     }
 
-    private int allocateAutoPort(String ip, String transport) {
-        ObjectNode active = settings.activeSettings();
-        int first = active.path("portFirst").asInt(5000);
-        int last = active.path("portLast").asInt(19000);
+    private boolean available(String ip, int port, String transport) {
+        return !entries.containsKey(new Key(ip, port, transport))
+                && overlappingAddress(ip, port, transport, null) == null
+                && reservedForRollback(ip, port, transport) == null;
+    }
+
+    private int allocateAutoPort(String ip, String transport, AutoPort auto) {
+        int first = auto.first(), last = auto.last();
+        Integer previous = auto.previous();
+        if (previous != null && previous >= first && previous <= last && available(ip, previous, transport)) {
+            return previous;
+        }
         int span = Math.max(1, last - first + 1);
         for (int i = 0; i < span; i++) {
             int candidate = first + Math.floorMod(nextAutoPort - first + i, span);
-            if (!entries.containsKey(new Key(ip, candidate, transport))
-                    && overlappingAddress(ip, candidate, transport, null) == null
-                    && reservedForRollback(ip, candidate, transport) == null) {
+            if (available(ip, candidate, transport)) {
                 nextAutoPort = candidate + 1;
                 return candidate;
             }
@@ -268,7 +345,9 @@ public final class ResourceRegistry {
                 .put("purpose", e.purpose)
                 .put("state", e.state);
         ArrayNode owners = n.putArray("owners");
-        e.owners.values().forEach(o -> owners.add(o.deepCopy()));
+        // Staging a replacement can temporarily remove and re-add a shared owner.
+        e.owners.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                .forEach(owner -> owners.add(owner.getValue().deepCopy()));
         return n;
     }
 }

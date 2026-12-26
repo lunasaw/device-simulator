@@ -37,6 +37,10 @@ public final class DeviceService {
         long startedAtMillis;
         String gbState = "STOPPED";
         String onvifState = "STOPPED";
+        // Runtime-only. A stopped listener gives up ownership but keeps its automatic preference.
+        EnumMap<Listener, Integer> listenerPorts = new EnumMap<>(Listener.class);
+        final EnumMap<Listener, Integer> lastAutoPorts = new EnumMap<>(Listener.class);
+
         final Map<String, ObjectNode> bindingsByPeer = new LinkedHashMap<>();
         final Map<String, String> bindingIdByPeer = new LinkedHashMap<>();
         final Map<String, ObjectNode> channels = new LinkedHashMap<>();
@@ -57,6 +61,13 @@ public final class DeviceService {
             this.activeRevision = 1L;
             this.applyState = "ACTIVE";
             initRuntimeChannelsFromActive();
+        }
+
+        void rememberPorts(EnumMap<Listener, Integer> assigned) {
+            listenerPorts = assigned;
+            assigned.forEach((listener, port) -> {
+                if (listener.requested(active.path("network")) == null) lastAutoPorts.put(listener, port);
+            });
         }
 
         void initRuntimeChannelsFromActive() {
@@ -601,7 +612,7 @@ public final class DeviceService {
         if (checkChannels) {
             validateAndCheckChannelGbIdsLocked(rec, merged, "/patch/channels");
         }
-        if ("ON".equals(rec.power) && "NOW".equals(body.path("apply").asText())) {
+        if (hasPowerOrListeners(rec) && "NOW".equals(body.path("apply").asText())) {
             checkActiveConflictsLocked(rec, merged, "/identity");
         }
         ArrayNode changes = RevisionGuard.diff(rec.saved, merged);
@@ -629,7 +640,7 @@ public final class DeviceService {
                 if (checkChannels) {
                     validateAndCheckChannelGbIdsLocked(rec, merged, "/patch/channels");
                 }
-                if ("ON".equals(rec.power) && "NOW".equals(body.path("apply").asText("LATER"))) {
+                if (hasPowerOrListeners(rec) && "NOW".equals(body.path("apply").asText("LATER"))) {
                     checkActiveConflictsLocked(rec, merged, "/identity");
                 }
             }
@@ -660,7 +671,7 @@ public final class DeviceService {
         if (channelsChanged) {
             validateAndCheckChannelGbIdsLocked(rec, next, "/patch/channels");
         }
-        if ("ON".equals(rec.power) && !"LATER".equals(applyMode)) {
+        if (hasPowerOrListeners(rec) && !"LATER".equals(applyMode)) {
             checkActiveConflictsLocked(rec, next, "/identity");
         }
         ObjectNode previousActive = rec.active.deepCopy();
@@ -686,7 +697,7 @@ public final class DeviceService {
             if (checkCh) {
                 validateAndCheckChannelGbIdsLocked(rec, rec.saved, "/channels");
             }
-            if ("ON".equals(rec.power)) {
+            if (hasPowerOrListeners(rec)) {
                 checkActiveConflictsLocked(rec, rec.saved, "/identity");
             }
         }
@@ -713,7 +724,7 @@ public final class DeviceService {
                     if (checkCh) {
                         validateAndCheckChannelGbIdsLocked(rec, rec.saved, "/channels");
                     }
-                    if ("ON".equals(rec.power)) {
+                    if (hasPowerOrListeners(rec)) {
                         checkActiveConflictsLocked(rec, rec.saved, "/identity");
                     }
                 }
@@ -748,9 +759,17 @@ public final class DeviceService {
         String previousOnvifState = rec.onvifState;
         List<String> claimedNow = List.of();
         boolean gatewayTouched = false;
-        try (ResourceRegistry.Change change = "ON".equals(rec.power) && listenersChanged(rec, rec.saved)
-                ? ports.replace(rec.deviceId, () -> reserveNetwork(rec, rec.saved)) : null) {
-            if ("ON".equals(rec.power)) {
+        boolean running = hasPowerOrListeners(rec);
+        EnumSet<Listener> wanted = listenersAfterApply(rec, rec.saved);
+        EnumMap<Listener, Integer> nextPorts = new EnumMap<>(rec.listenerPorts);
+        ResourceRegistry.Change change = null;
+        ObjectNode unchangedGb = null;
+        try {
+            if (running && listenersChanged(rec, rec.saved)) {
+                nextPorts.clear();
+                change = ports.replace(rec.deviceId, networkReservation(rec, rec.saved, wanted, nextPorts));
+            }
+            if (running) {
                 claimedNow = ensureIdentitiesClaimedLocked(rec, rec.saved, "/identity");
             } else if (channelsChanged) {
                 claimedNow = claimChannelGbIdsLocked(rec, rec.saved, "/channels");
@@ -758,37 +777,45 @@ public final class DeviceService {
             rec.active = rec.saved.deepCopy();
             rec.initRuntimeChannelsFromActive();
             syncBindingsWithUppersLocked(rec);
-            if ("ON".equals(rec.power)) {
+            if (running) {
+                if ("READY".equals(previousGbState) && wanted.contains(Listener.SIP)
+                        && Objects.equals(rec.listenerPorts.get(Listener.SIP), nextPorts.get(Listener.SIP))
+                        && sameSipNetwork(previousActive.path("network"), rec.active.path("network"))) {
+                    unchangedGb = previousActive;
+                }
                 gatewayTouched = true;
-                boolean wantGb = containsText(rec.active.path("protocols"), "GB28181");
-                boolean wantOnvif = containsText(rec.active.path("protocols"), "ONVIF");
-                if (wantGb) {
-                    gateway.startProtocol(rec.deviceId, "GB28181", rec.active.deepCopy(), rec.generation);
+                if (wanted.contains(Listener.SIP)) {
+                    startProtocol(rec, "GB28181", nextPorts);
                     rec.gbState = "READY";
                 } else if ("READY".equals(rec.gbState)) {
                     stopGbLocked(rec);
                 }
-                if (wantOnvif) {
-                    gateway.startProtocol(rec.deviceId, "ONVIF", rec.active.deepCopy(), rec.generation);
+                if (wanted.contains(Listener.ONVIF_SOAP)) {
+                    startProtocol(rec, "ONVIF", nextPorts);
                     rec.onvifState = "READY";
                 } else if ("READY".equals(rec.onvifState)) {
                     gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
                     rec.onvifState = "STOPPED";
                 }
-                registerAutoBindingsLocked(rec);
+                registerAutoBindingsLocked(rec, unchangedGb);
             }
-            if (channelsChanged || "ON".equals(rec.power)) {
+            if (channelsChanged || running) {
                 syncChannelOwnershipAfterCommitLocked(rec);
             }
             rec.activeRevision = rec.revision;
             rec.applyState = "ACTIVE";
             persistDeviceLocked(rec);
-            if (change != null) change.commit();
+            if (change != null) {
+                change.commit();
+                rec.rememberPorts(nextPorts);
+            }
             ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
             res.set("target", target.deepCopy());
             return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", rec.deviceId));
         } catch (RuntimeException ex) {
+            if (change != null) change.restore();
             rollbackClaimedIdentitiesLocked(rec, claimedNow, previousUnclaimed, rec.saved.path("identity"));
+            ObjectNode failedConfig = rec.saved;
             // Rollback active & saved with bumped revision (Review Focus #3)
             rec.active = previousActive.deepCopy();
             rec.saved = previousActive.deepCopy();
@@ -800,10 +827,10 @@ public final class DeviceService {
             previousBindings.forEach((k, v) -> rec.bindingsByPeer.put(k, v.deepCopy()));
             rec.bindingIdByPeer.clear();
             rec.bindingIdByPeer.putAll(previousBindingIds);
-            if (gatewayTouched && "ON".equals(rec.power)) {
+            if (gatewayTouched) {
                 try {
                     if ("READY".equals(previousGbState) && containsText(previousActive.path("protocols"), "GB28181")) {
-                        gateway.startProtocol(rec.deviceId, "GB28181", previousActive.deepCopy(), rec.generation);
+                        startProtocol(rec, "GB28181", rec.listenerPorts);
                         rec.gbState = "READY";
                     } else if ("READY".equals(rec.gbState)) {
                         stopGbLocked(rec);
@@ -811,7 +838,7 @@ public final class DeviceService {
                 } catch (RuntimeException ignored) {}
                 try {
                     if ("READY".equals(previousOnvifState) && containsText(previousActive.path("protocols"), "ONVIF")) {
-                        gateway.startProtocol(rec.deviceId, "ONVIF", previousActive.deepCopy(), rec.generation);
+                        startProtocol(rec, "ONVIF", rec.listenerPorts);
                         rec.onvifState = "READY";
                     } else if ("READY".equals(rec.onvifState)) {
                         gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
@@ -819,7 +846,7 @@ public final class DeviceService {
                     }
                 } catch (RuntimeException ignored) {}
                 try {
-                    registerAutoBindingsLocked(rec);
+                    registerAutoBindingsLocked(rec, unchangedGb == null ? null : failedConfig);
                 } catch (RuntimeException ignored) {}
             }
             persistDeviceLocked(rec);
@@ -829,6 +856,8 @@ public final class DeviceService {
             res.set("target", target.deepCopy());
             res.set("issue", issue.deepCopy());
             return OperationEngine.Outcome.of("FAILED", "ROLLED_BACK", List.of(res), List.of(), issue, null, Map.of("deviceId", rec.deviceId));
+        } finally {
+            if (change != null) change.close();
         }
     }
 
@@ -926,50 +955,24 @@ public final class DeviceService {
                 if (!containsText(rec.active.path("protocols"), protocol)) {
                     throw V2Exception.unprocessable("UNSUPPORTED", "设备未启用协议 " + protocol, "请先在设备配置中启用该协议");
                 }
-                if ("START".equals(action)) {
+                if (!"STOP".equals(action)) {
                     checkActiveConflictsLocked(rec, rec.active, "/identity");
                 }
             }
         }, handle -> {
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
-                boolean start = "START".equals(action);
-                if ("GB28181".equals(protocol)) {
-                    if (start) {
-                        Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
-                        List<String> claimedNow = ensureIdentitiesClaimedLocked(rec, rec.active, "/identity");
-                        try {
-                            gateway.startProtocol(deviceId, "GB28181", rec.active.deepCopy(), rec.generation);
-                            rec.gbState = "READY";
-                            registerAutoBindingsLocked(rec);
-                            if (!claimedNow.isEmpty() || prevUnclaimed.size() != rec.unclaimedIdentities.size()) {
-                                persistDeviceLocked(rec);
-                            }
-                        } catch (RuntimeException ex) {
-                            rollbackClaimedIdentitiesLocked(rec, claimedNow, prevUnclaimed);
-                            throw ex;
-                        }
-                    } else {
-                        stopGbLocked(rec);
-                    }
-                } else {
-                    if (start) {
-                        Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
-                        List<String> claimedNow = ensureIdentitiesClaimedLocked(rec, rec.active, "/identity");
-                        try {
-                            gateway.startProtocol(deviceId, "ONVIF", rec.active.deepCopy(), rec.generation);
-                            rec.onvifState = "READY";
-                            if (!claimedNow.isEmpty() || prevUnclaimed.size() != rec.unclaimedIdentities.size()) {
-                                persistDeviceLocked(rec);
-                            }
-                        } catch (RuntimeException ex) {
-                            rollbackClaimedIdentitiesLocked(rec, claimedNow, prevUnclaimed);
-                            throw ex;
-                        }
-                    } else {
-                        gateway.stopProtocol(deviceId, "ONVIF", rec.generation);
-                        rec.onvifState = "STOPPED";
-                    }
+                if (!containsText(rec.active.path("protocols"), protocol)) {
+                    throw V2Exception.unprocessable("UNSUPPORTED", "设备未启用协议 " + protocol, "请先在设备配置中启用该协议");
+                }
+                boolean gb = "GB28181".equals(protocol);
+                boolean ready = "READY".equals(gb ? rec.gbState : rec.onvifState);
+                if (ready && !"START".equals(action)) {
+                    stopProtocolLocked(rec, gb);
+                    ready = false;
+                }
+                if (!ready && !"STOP".equals(action)) {
+                    startListenersLocked(rec, listeners(gb, !gb), false);
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
@@ -1644,82 +1647,166 @@ public final class DeviceService {
                 || !rec.active.path("protocols").equals(config.path("protocols"));
     }
 
-    private void reserveNetwork(DeviceRecord rec, ObjectNode config) {
-        ObjectNode owner = StrictJson.obj().put("kind", "DEVICE").put("id", rec.deviceId).put("sceneId", rec.sceneId);
-        ObjectNode net = (ObjectNode) config.path("network");
-        String mode = net.path("mode").asText("SHARED_IP");
-        boolean shared = "SHARED_LISTENER".equals(mode);
-        String listenerId = shared ? net.path("listenerId").asText() : null;
-        String bindIp = net.path("bindIp").asText("127.0.0.1");
+    private enum Listener {
+        SIP("sipPort", "UDP"), ONVIF_SOAP("soapPort", "TCP"),
+        ONVIF_DISCOVERY("discoveryPort", "UDP"), RTSP("rtspPort", "TCP");
 
-        if (containsText(config.path("protocols"), "GB28181")) {
-            Integer sipPort = net.has("sipPort") ? net.path("sipPort").asInt() : null;
-            ports.reserve(bindIp, sipPort, "UDP", "SIP", shared, listenerId, owner);
+        final String field;
+        final String transport;
+
+        Listener(String field, String transport) {
+            this.field = field;
+            this.transport = transport;
         }
-        if (containsText(config.path("protocols"), "ONVIF")) {
-            Integer httpPort = ResourceRegistry.soapPort(net);
-            ports.reserve(bindIp, httpPort, "TCP", "ONVIF_SOAP", shared, listenerId, owner);
-            if (net.has("discoveryPort")) {
-                ports.reserve(bindIp, net.path("discoveryPort").asInt(), "UDP", "ONVIF_DISCOVERY", false, null, owner);
+
+        Integer requested(JsonNode network) {
+            if (this == ONVIF_SOAP) return ResourceRegistry.soapPort(network);
+            return network.has(field) ? network.path(field).asInt() : null;
+        }
+    }
+
+    private static EnumSet<Listener> listeners(boolean gb, boolean onvif) {
+        EnumSet<Listener> result = EnumSet.noneOf(Listener.class);
+        if (gb) result.add(Listener.SIP);
+        if (onvif) result.addAll(EnumSet.of(Listener.ONVIF_SOAP, Listener.ONVIF_DISCOVERY, Listener.RTSP));
+        return result;
+    }
+
+    private static boolean hasPowerOrListeners(DeviceRecord rec) {
+        return "ON".equals(rec.power) || "READY".equals(rec.gbState) || "READY".equals(rec.onvifState);
+    }
+
+    // A configuration edit enables new protocols but must not undo a manual protocol stop.
+    private static EnumSet<Listener> listenersAfterApply(DeviceRecord rec, ObjectNode config) {
+        JsonNode previous = rec.active.path("protocols");
+        JsonNode next = config.path("protocols");
+        boolean powered = "ON".equals(rec.power);
+        return listeners(containsText(next, "GB28181") && ("READY".equals(rec.gbState)
+                        || powered && !containsText(previous, "GB28181")),
+                containsText(next, "ONVIF") && ("READY".equals(rec.onvifState)
+                        || powered && !containsText(previous, "ONVIF")));
+    }
+
+    private boolean sameSipNetwork(JsonNode previous, JsonNode next) {
+        return ports.sameEndpoints(previous, next)
+                && previous.path("transport").asText("UDP").equals(next.path("transport").asText("UDP"))
+                && previous.path("realm").equals(next.path("realm"));
+    }
+
+    private Runnable networkReservation(DeviceRecord rec, ObjectNode config, EnumSet<Listener> wanted,
+                                        EnumMap<Listener, Integer> result) {
+        ObjectNode defaults = settings.activeSettings();
+        ObjectNode owner = StrictJson.obj().put("kind", "DEVICE").put("id", rec.deviceId).put("sceneId", rec.sceneId);
+        JsonNode net = config.path("network");
+        String bindIp = net.path("bindIp").asText("127.0.0.1").strip();
+        return () -> {
+            // Fixed ports take precedence over automatic siblings on the same transport.
+            for (boolean fixed : new boolean[] {true, false}) {
+                for (Listener listener : wanted) {
+                    Integer requested = listener.requested(net);
+                    if (fixed != (requested != null)) continue;
+                    boolean shared = "SHARED_LISTENER".equals(net.path("mode").asText())
+                            && (listener == Listener.SIP || listener == Listener.ONVIF_SOAP);
+                    int port = ports.reserve(bindIp, requested, listener.transport, listener.name(), shared,
+                            shared ? net.path("listenerId").asText() : null, owner,
+                            new ResourceRegistry.AutoPort(defaults, rec.lastAutoPorts.get(listener)));
+                    result.put(listener, port);
+                }
             }
-            if (net.has("rtspPort")) {
-                ports.reserve(bindIp, net.path("rtspPort").asInt(), "TCP", "RTSP", false, null, owner);
+        };
+    }
+
+    private void startProtocol(DeviceRecord rec, String protocol, Map<Listener, Integer> assigned) {
+        ObjectNode config = rec.active.deepCopy();
+        ObjectNode network = (ObjectNode) config.path("network");
+        assigned.forEach((listener, port) -> network.put(listener.field, port));
+        gateway.startProtocol(rec.deviceId, protocol, config, rec.generation);
+    }
+
+    private void stopProtocolLocked(DeviceRecord rec, boolean gb) {
+        if (gb) {
+            stopGbLocked(rec);
+        } else {
+            gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation);
+            rec.onvifState = "STOPPED";
+        }
+        synchronized (ports) {
+            for (Listener listener : listeners(gb, !gb)) {
+                ports.releaseOwner(rec.deviceId, listener.name());
+                rec.listenerPorts.remove(listener);
             }
         }
     }
 
     private void startDeviceLocked(DeviceRecord rec) {
         if ("ON".equals(rec.power)) return;
+        JsonNode enabled = rec.active.path("protocols");
+        startListenersLocked(rec, listeners(containsText(enabled, "GB28181") && !"READY".equals(rec.gbState),
+                containsText(enabled, "ONVIF") && !"READY".equals(rec.onvifState)), true);
+    }
+
+    private void startListenersLocked(DeviceRecord rec, EnumSet<Listener> wanted, boolean powerOn) {
         Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
         List<String> claimedNow = ensureIdentitiesClaimedLocked(rec, rec.active, "/identity");
         long prevGen = rec.generation;
         String prevGbState = rec.gbState;
         String prevOnvifState = rec.onvifState;
+        String prevPower = rec.power;
+        EnumMap<Listener, Integer> assigned = new EnumMap<>(rec.listenerPorts);
+        ResourceRegistry.Change change = null;
         try {
-            rec.generation++;
-            rec.startedAtMillis = System.currentTimeMillis();
-            reserveNetwork(rec, rec.active);
-            if (containsText(rec.active.path("protocols"), "GB28181")) {
-                gateway.startProtocol(rec.deviceId, "GB28181", rec.active.deepCopy(), rec.generation);
+            change = ports.extend(rec.deviceId, networkReservation(rec, rec.active, wanted, assigned));
+            if (!hasPowerOrListeners(rec)) rec.generation++;
+            if (wanted.contains(Listener.SIP)) {
+                startProtocol(rec, "GB28181", assigned);
                 rec.gbState = "READY";
             }
-            if (containsText(rec.active.path("protocols"), "ONVIF")) {
-                gateway.startProtocol(rec.deviceId, "ONVIF", rec.active.deepCopy(), rec.generation);
+            if (wanted.contains(Listener.ONVIF_SOAP)) {
+                startProtocol(rec, "ONVIF", assigned);
                 rec.onvifState = "READY";
             }
-            rec.power = "ON";
-            syncBindingsWithUppersLocked(rec);
-            registerAutoBindingsLocked(rec);
-            for (JsonNode ch : rec.active.path("channels")) {
-                String cid = ch.path("channelId").asText();
-                ObjectNode st = rec.channels.get(cid);
-                if (st != null) {
-                    st.put("online", ch.path("enabled").asBoolean(true));
-                    refreshHybridChannelState(rec, st);
+            if (powerOn) {
+                rec.startedAtMillis = System.currentTimeMillis();
+                rec.power = "ON";
+            }
+            if (wanted.contains(Listener.SIP)) {
+                syncBindingsWithUppersLocked(rec);
+                registerAutoBindingsLocked(rec);
+            }
+            if (powerOn) {
+                for (JsonNode ch : rec.active.path("channels")) {
+                    ObjectNode st = rec.channels.get(ch.path("channelId").asText());
+                    if (st != null) {
+                        st.put("online", ch.path("enabled").asBoolean(true));
+                        refreshHybridChannelState(rec, st);
+                    }
                 }
             }
             if (!claimedNow.isEmpty() || prevUnclaimed.size() != rec.unclaimedIdentities.size()) {
                 persistDeviceLocked(rec);
             }
+            change.commit();
+            rec.rememberPorts(assigned);
         } catch (RuntimeException ex) {
-            if ("READY".equals(rec.gbState)) {
+            if (wanted.contains(Listener.SIP) && "READY".equals(rec.gbState)) {
                 try { gateway.stopProtocol(rec.deviceId, "GB28181", rec.generation); } catch (RuntimeException ignored) {}
             }
-            if ("READY".equals(rec.onvifState)) {
+            if (wanted.contains(Listener.ONVIF_SOAP) && "READY".equals(rec.onvifState)) {
                 try { gateway.stopProtocol(rec.deviceId, "ONVIF", rec.generation); } catch (RuntimeException ignored) {}
             }
-            ports.releaseOwner(rec.deviceId);
             rec.generation = prevGen;
             rec.gbState = prevGbState;
             rec.onvifState = prevOnvifState;
-            rec.power = "OFF";
+            rec.power = prevPower;
             rollbackClaimedIdentitiesLocked(rec, claimedNow, prevUnclaimed);
             throw ex;
+        } finally {
+            if (change != null) change.close();
         }
     }
 
     private void stopDeviceLocked(DeviceRecord rec) {
-        if ("OFF".equals(rec.power)) return;
+        if (!hasPowerOrListeners(rec)) return;
         if ("READY".equals(rec.gbState)) {
             stopGbLocked(rec);
         }
@@ -1728,6 +1815,7 @@ public final class DeviceService {
             rec.onvifState = "STOPPED";
         }
         rec.power = "OFF";
+        rec.listenerPorts.clear();
         for (ObjectNode st : rec.channels.values()) st.put("online", false);
         ports.releaseOwner(rec.deviceId);
     }
@@ -1782,14 +1870,25 @@ public final class DeviceService {
     }
 
     private void registerAutoBindingsLocked(DeviceRecord rec) {
+        registerAutoBindingsLocked(rec, null);
+    }
+
+    private void registerAutoBindingsLocked(DeviceRecord rec, ObjectNode previousConfig) {
         if (!"READY".equals(rec.gbState)) return;
         for (JsonNode up : rec.active.path("uppers")) {
             String peerId = up.path("peerId").asText();
             ObjectNode b = rec.bindingsByPeer.get(peerId);
             if (b == null || "MANUAL_OFF".equals(b.path("state").asText())) continue;
+            if (previousConfig != null && up.equals(findUpperByPeer(previousConfig, peerId))) continue;
             b.put("generation", rec.generation);
-            var reg = gateway.registerBinding(rec.deviceId, b.path("bindingId").asText(), (ObjectNode) up, rec.generation);
+            String bindingId = b.path("bindingId").asText();
+            boolean paused = "PAUSED".equals(b.path("heartbeat").asText());
+            var reg = gateway.registerBinding(rec.deviceId, bindingId, (ObjectNode) up, rec.generation);
             b.put("state", reg.state()).put("heartbeat", reg.heartbeat());
+            if (paused && "REGISTERED".equals(reg.state())) {
+                gateway.setBindingHeartbeatPaused(rec.deviceId, bindingId, true, rec.generation);
+                b.put("heartbeat", "PAUSED");
+            }
             if (reg.issue() != null) {
                 b.set("issue", reg.issue().deepCopy());
             } else {
@@ -1991,8 +2090,9 @@ public final class DeviceService {
     }
 
     private void checkActiveConflictsLocked(DeviceRecord rec, ObjectNode config, String fieldPath) {
-        if ("ON".equals(rec.power) && listenersChanged(rec, config)) {
-            ports.previewReplacement(rec.deviceId, () -> reserveNetwork(rec, config));
+        if (hasPowerOrListeners(rec) && listenersChanged(rec, config)) {
+            ports.previewReplacement(rec.deviceId, networkReservation(rec, config,
+                    listenersAfterApply(rec, config), new EnumMap<>(Listener.class)));
         }
         List<String> chCodes = collectChannelGbIds(config);
         synchronized (ids) {
