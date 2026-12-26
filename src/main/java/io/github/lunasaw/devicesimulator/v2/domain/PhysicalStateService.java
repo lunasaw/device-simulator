@@ -367,7 +367,10 @@ public final class PhysicalStateService {
                 }
                 AlarmObserver obs = this.alarmObserver;
                 if (obs != null) {
-                    obs.onAlarm(sceneId, labId, handle.operationId(), deviceId, channelId, alarmId, action, alarmType, deliveryEvidence);
+                    String type = alarmType;
+                    var observed = List.copyOf(deliveryEvidence);
+                    ops.afterWork(() -> obs.onAlarm(sceneId, labId, handle.operationId(), deviceId, channelId,
+                            alarmId, action, type, observed));
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", StrictJson.obj().put("kind", "ALARM").put("id", alarmId)

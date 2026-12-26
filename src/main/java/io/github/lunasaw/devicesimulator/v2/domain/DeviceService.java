@@ -1157,8 +1157,11 @@ public final class DeviceService {
                 }
                 RegistrationObserver obs = this.registrationObserver;
                 if (obs != null) {
-                    obs.onRegistration(sceneId, labId, handle.operationId(), deviceId, peerId, bindingId,
-                            action, observation, evMsg, phase, elapsedMs, fields, rawRedacted, stageState, issue);
+                    String observed = observation, observedPhase = phase, trace = rawRedacted, result = stageState;
+                    ObjectNode observedIssue = issue == null ? null : issue.deepCopy();
+                    var evidence = List.copyOf(fields);
+                    ops.afterWork(() -> obs.onRegistration(sceneId, labId, handle.operationId(), deviceId, peerId,
+                            bindingId, action, observed, evMsg, observedPhase, elapsedMs, evidence, trace, result, observedIssue));
                 }
                 String opState = issue != null ? "FAILED" : "SUCCEEDED";
                 ObjectNode res = StrictJson.obj().put("state", opState).put("effect", "APPLIED");
@@ -1984,16 +1987,22 @@ public final class DeviceService {
             String peerId = up.path("peerId").asText();
             keepPeers.add(peerId);
             String bindingId = rec.bindingIdByPeer.computeIfAbsent(peerId, k -> "B" + bindSeq.incrementAndGet());
+            String identity = up.has("gbId") ? up.path("gbId").asText() : rec.active.path("identity").path("gbId").asText();
             ObjectNode b = rec.bindingsByPeer.get(peerId);
             if (b == null) {
                 b = StrictJson.obj()
                         .put("bindingId", bindingId)
                         .put("peerId", peerId)
                         .put("generation", rec.generation)
-                        .put("gbId", up.has("gbId") ? up.path("gbId").asText() : rec.active.path("identity").path("gbId").asText("34020000001320000001"))
+                        .put("gbId", identity)
                         .put("state", "IDLE")
                         .put("heartbeat", "NONE");
                 rec.bindingsByPeer.put(peerId, b);
+            } else if (!identity.equals(b.path("gbId").asText())) {
+                // Keep the binding handle. The prior identity's registration and evidence cannot follow it.
+                b.put("gbId", identity).put("heartbeat", "NONE");
+                if (!"MANUAL_OFF".equals(b.path("state").asText())) b.put("state", "IDLE");
+                b.remove(List.of("issue", "lastAckAt", "upperGeneration", "leaseId"));
             }
             ArrayNode shared = b.putArray("sharedChannels");
             if (up.has("grants")) {

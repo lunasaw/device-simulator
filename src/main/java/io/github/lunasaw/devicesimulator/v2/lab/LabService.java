@@ -82,6 +82,8 @@ public final class LabService {
     }
 
     private final Map<String, LabRecord> labs = new ConcurrentHashMap<>();
+    // Only serializes creation of missing controllers. Protocol callbacks never take this lock.
+    private final Object quickSelection = new Object();
     private final Map<String, ObjectNode> queryResults = new ConcurrentHashMap<>();
     private final ProtocolOwnership ownership = new ProtocolOwnership();
     private final Map<String, ObjectNode> sessions = new ConcurrentHashMap<>();
@@ -223,10 +225,28 @@ public final class LabService {
         return toLabView(requireLab(sceneId, labId));
     }
 
-    public synchronized String openLabDirectly(String sceneId, String viewId, ObjectNode pair) {
+    public String openLabDirectly(String sceneId, String viewId, ObjectNode pair) {
+        return openView(sceneId, viewId, pair, false);
+    }
+
+    private String openView(String sceneId, String viewId, ObjectNode pair, boolean reuse) {
+        // Resolving a pair can read the peer and device registries. Never hold the view lock there.
         LabPairPolicy.Pair resolved = policy.resolve(sceneId, pair);
-        String id = "L" + labSeq.incrementAndGet();
         String diagUrl = findExternalDiagUrl(sceneId, pair);
+        return publishView(sceneId, viewId, pair, resolved, diagUrl, reuse);
+    }
+
+    private synchronized String publishView(String sceneId, String viewId, ObjectNode pair,
+                                            LabPairPolicy.Pair resolved, String diagUrl, boolean reuse) {
+        if (reuse) {
+            String lease = resolved.registration() == null ? null : resolved.registration().path("leaseId").asText();
+            for (LabRecord existing : labs.values()) {
+                if (sceneId.equals(existing.sceneId) && viewId.equals(existing.viewId)
+                        && existing.closedAt == null && Objects.equals(existing.leaseId, lease)
+                        && pair.equals(existing.pair)) return existing.labId;
+            }
+        }
+        String id = "L" + labSeq.incrementAndGet();
         String extView = resolved.external() ? (diagUrl != null ? "AVAILABLE" : "UNAVAILABLE") : "NOT_APPLICABLE";
         LabRecord lab = new LabRecord(id, sceneId, viewId, pair.deepCopy(), extView, diagUrl);
         if (resolved.registration() != null) {
@@ -247,25 +267,12 @@ public final class LabService {
             scenes.requireExists(sceneId);
             policy.resolve(sceneId, (ObjectNode) body.path("pair"));
         }, handle -> {
-            synchronized (this) {
-                String viewId = body.path("viewId").asText();
-                ObjectNode pair = (ObjectNode) body.path("pair").deepCopy();
-                var selected = policy.resolve(sceneId, pair);
-                String lease = selected.registration() == null ? null : selected.registration().path("leaseId").asText();
-                String pairKey = StrictJson.canonical(pair);
-                for (LabRecord existing : labs.values()) {
-                    if (sceneId.equals(existing.sceneId) && viewId.equals(existing.viewId)
-                            && existing.closedAt == null && Objects.equals(existing.leaseId, lease) && pairKey.equals(StrictJson.canonical(existing.pair))) {
-                        ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                        res.set("target", StrictJson.obj().put("kind", "LAB").put("id", existing.labId).put("sceneId", sceneId));
-                        return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("labId", existing.labId, "viewId", viewId));
-                    }
-                }
-                String labId = openLabDirectly(sceneId, viewId, pair);
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                res.set("target", StrictJson.obj().put("kind", "LAB").put("id", labId).put("sceneId", sceneId));
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("labId", labId, "viewId", viewId));
-            }
+            String viewId = body.path("viewId").asText();
+            ObjectNode pair = (ObjectNode) body.path("pair").deepCopy();
+            String labId = openView(sceneId, viewId, pair, true);
+            ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
+            res.set("target", LabPairPolicy.target(sceneId, "LAB", labId));
+            return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("labId", labId, "viewId", viewId));
         });
     }
 
@@ -275,7 +282,7 @@ public final class LabService {
             scenes.requireExists(sceneId);
             policy.quick(sceneId, body);
         }, handle -> {
-            synchronized (this) {
+            synchronized (quickSelection) {
                 LabPairPolicy.Quick selected = policy.quick(sceneId, body);
                 String peerId = selected.controllerId();
                 String role = body.path("role").asText();
