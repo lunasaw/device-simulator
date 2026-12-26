@@ -21,10 +21,17 @@ export async function readAll<T>(action: DS2OperationId, options: DS2InvokeOptio
   return items;
 }
 
-export async function readPeer(sceneId: string, peerId: string) {
+export async function readPeer(sceneId: string, peerId: string, listed?: DS2Peer['status']) {
+  if (listed?.sceneId && listed.sceneId !== sceneId) throw new Error('测试端状态不属于当前场景');
   const row = await ds2Api.peer<DS2Peer>({ pathParams: { sceneId, peerId } });
   if (!row?.saved || !row.active || (row.status?.peerId || row.peerId) !== peerId ||
     (row.status?.sceneId || row.sceneId) !== sceneId || !row.revision) throw new Error('无法核对当前测试端的场景、身份或版本，请刷新');
+  // Name and running state may change between reads, but role and source cannot.
+  for (const key of ['role', 'source']) {
+    if (listed?.[key] && [row.active, row.saved, row.status].some(part => part?.[key] !== listed[key])) {
+      throw new Error('测试端角色或来源已变化，请刷新后重新选择');
+    }
+  }
   return row;
 }
 

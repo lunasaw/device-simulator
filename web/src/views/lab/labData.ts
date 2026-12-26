@@ -1,6 +1,7 @@
 import { ds2Api } from '@/api/ds2';
 import type { DS2Device, DS2ListResponse, DS2Peer, DS2Relation } from '@/api/types';
 import { deviceIdOf, peerIdOf } from './labContract';
+import { readPeer } from '../peers/peerOperations';
 
 async function allPages<T>(load: (cursor?: string) => Promise<DS2ListResponse<T>>) {
   const items: T[] = [];
@@ -26,7 +27,7 @@ export function loadRelations(sceneId: string) {
 // complete detail. Bound concurrency when resolving multiple active configs.
 async function details<T extends DS2Device | DS2Peer>(
   rows: (T | T['status'])[], idOf: (item: T) => string, key: 'deviceId' | 'peerId',
-  load: (id: string) => Promise<T>,
+  load: (id: string, row: T | T['status']) => Promise<T>,
 ) {
   const result: T[] = [];
   for (let start = 0; start < rows.length; start += 8) {
@@ -34,7 +35,7 @@ async function details<T extends DS2Device | DS2Peer>(
       if (row.active && row.status) return row as T;
       const id = row[key];
       if (typeof id !== 'string' || !id) throw new Error('对象标识缺失，请重新选择');
-      const detail = await load(id);
+      const detail = await load(id, row);
       if (idOf(detail) !== id || detail.status.sceneId !== row.sceneId) throw new Error('对象已变更，请重新选择');
       return detail;
     }));
@@ -47,7 +48,7 @@ export async function loadLabPeers(sceneId: string) {
   const rows = await allPages(cursor => ds2Api.peers<DS2ListResponse<DS2Peer | DS2Peer['status']>>({
     pathParams: { sceneId }, query: { cursor, limit: 200 },
   }));
-  return details<DS2Peer>(rows, peerIdOf, 'peerId', peerId => ds2Api.peer<DS2Peer>({ pathParams: { sceneId, peerId } }));
+  return details<DS2Peer>(rows, peerIdOf, 'peerId', (peerId, row) => readPeer(sceneId, peerId, row));
 }
 
 export async function loadLabDevices(sceneId: string) {

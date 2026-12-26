@@ -517,6 +517,28 @@ describe('readback after authorization changes', () => {
     expect((await read('alarms', { deviceId, channelId })).items[0].state).toBe('CLEARED');
   });
 
+  it('only simulates timeout for a selected channel under manual stream loss for the entire observation window', async () => {
+    const labId = await open({ ...gb, channelId });
+    const fault = { labId, target: { scope: 'CHANNEL', channelId },
+      rule: { type: 'STREAM_LOSS', schedule: { trigger: 'MANUAL' }, durationSeconds: 1 } };
+    await planned('injectFault', fault, { deviceId });
+    const media = { type: 'LIVE' };
+    await expect(write('play', { media, observationMs: 0 }, { labId })).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    const long = await write('play', { media, observationMs: 2000 }, { labId });
+    const session = await read('session', { sessionId: long.sessionId! });
+    expect(session.receiverObservation).toBe('UNAVAILABLE');
+    expect(session.receiver).toBeUndefined();
+    expect(session.stages).toContainEqual({ phase: 'FIRST_PACKET', state: 'UNCONFIRMED' });
+    const time = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      const after = await write('play', { media, observationMs: 100 }, { labId });
+      expect(after.state).toBe('UNCONFIRMED');
+      expect((await read('labView', { labId })).activeFaultIds).toEqual([]);
+    } finally {
+      time.mockRestore();
+    }
+  });
+
   it('keeps local channel and receiver preview ownership independent of external control', async () => {
     const labId = await open({ ...gb, channelId });
     const source = { source: 'LOCAL', deviceId, channelId };

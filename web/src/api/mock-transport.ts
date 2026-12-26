@@ -469,7 +469,7 @@ export function createOfflineMockTransport(seed?: { instance: DS2Instance }): Of
     pressurePlans = {};
     peerLab = createPeerLab({ runId: instance.runId, scenes, devices: devicesByScene, peers: peersByScene,
       labs: labsByScene, sessions: sessionsByScene, events: eventsByScene, operations,
-      nextSequence: () => ++evSeq, makeOp, makePlan });
+      observationMs: () => Number(settings.active.observationMs), nextSequence: () => ++evSeq, makeOp, makePlan });
     scenes.forEach(row => peerLab.initScene(row.sceneId));
   }
 

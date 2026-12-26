@@ -20,6 +20,7 @@ interface OfflineState {
   sessions: Record<string, DS2Session[]>;
   events: Record<string, Json[]>;
   operations: Record<string, DS2Operation>;
+  observationMs: () => number;
   nextSequence: () => number;
   makeOp: (action: string, extra: Partial<DS2Operation>) => DS2Operation;
   makePlan: (action: string, extra: Partial<DS2Plan>) => DS2Plan;
@@ -313,6 +314,12 @@ export function createPeerLab(state: OfflineState) {
     try {
       if (req.headers['X-DS-Run'] && req.headers['X-DS-Run'] !== runId) throw new Refusal(403, 'INSTANCE_MISMATCH', '运行实例已变化');
       const currentScene = found(state.scenes.find(row => row.sceneId === sceneId));
+      for (const [id, fault] of faults) {
+        if (fault.sceneId !== sceneId || fault.expiresAt > Date.now()) continue;
+        faults.delete(id);
+        const owner = s.labs.find(l => l.labId === fault.labId);
+        if (owner) owner.activeFaultIds = owner.activeFaultIds.filter(faultId => faultId !== id);
+      }
       if (req.operation.isAsync) {
         check(isId(key), '/Idempotency-Key');
         check(body && typeof body === 'object' && !Array.isArray(body), '/');
@@ -720,19 +727,29 @@ export function createPeerLab(state: OfflineState) {
           fields(body.media, ['type', 'stream', 'profileToken'], '/media');
           supported(body.media.type === 'LIVE');
           check(['MAIN', 'SUB'].includes(body.media.stream ?? 'MAIN'), '/media/stream');
-          const loss = [...faults.values()].some(f => f.sceneId === sceneId && f.deviceId === managed.id && f.channelId === entry!.target.id);
+          const windowMs = body.observationMs ?? state.observationMs();
+          check(Number.isInteger(windowMs) && windowMs > 0 && windowMs <= 3600000, '/observationMs');
+          // Simulate a complete local observation window only under a matching, active channel fault.
+          // No sender, decoder or presentation data is available in this transport.
+          const deadline = Date.now() + windowMs;
+          const loss = [...faults.values()].some(f => f.sceneId === sceneId && f.deviceId === managed.id &&
+            f.channelId === entry!.target.id && f.expiresAt >= deadline);
+          const issue = loss ? { code: 'TIMEOUT', message: '离线 Mock 模拟断流', phase: 'FIRST_PACKET',
+            retryable: true, next: '恢复断流故障' } : undefined;
           const id = nextId();
           const stages = ['SIGNAL', 'SEND', 'FIRST_PACKET', 'DECODE', 'PRESENT'].map(phase =>
-            ({ phase, state: loss && phase === 'FIRST_PACKET' ? 'TIMEOUT' :
-              loss && ['DECODE', 'PRESENT'].includes(phase) ? 'NOT_STARTED' : 'UNCONFIRMED' })) as unknown as DS2Session['stages'];
+            loss && phase === 'FIRST_PACKET'
+              ? { phase, state: 'TIMEOUT', observer: controller, windowMs, elapsedMs: windowMs, issue }
+              : { phase, state: loss && ['DECODE', 'PRESENT'].includes(phase) ? 'NOT_STARTED' : 'UNCONFIRMED' }
+          ) as unknown as DS2Session['stages'];
           const op = control(entry!.target, { sessionId: id, state: loss ? 'FAILED' : 'UNCONFIRMED',
-            ...(loss && { issue: { code: 'TIMEOUT', message: '离线 Mock 模拟断流', phase: 'FIRST_PACKET', retryable: true, next: '恢复断流故障' } }), stages, mediaEngine: 'BUILTIN' });
+            effect: loss ? 'PARTIAL' : 'UNKNOWN', issue, stages, mediaEngine: 'BUILTIN' });
           sessions.push({ runId, sceneId, labId, sessionId: id, generation: Number(d.status.generation),
             operationId: op.operationId, target: entry!.target, peerId: controller.id, initiatedBy: 'LOCAL_CONTROLLER',
             type: 'LIVE', protocol: lab.pair.protocol, transport: body.transport ?? (gb ? 'UDP' : 'RTSP_TCP'),
             mediaEngine: 'BUILTIN', state: loss ? 'FAILED' : 'NEGOTIATING', stream: body.media.stream ?? 'MAIN',
             bindingId: binding?.bindingId, leaseId: binding?.leaseId, profileToken: entry!.profileToken,
-            receiverObservation: 'UNAVAILABLE', startedAt: now(), stages });
+            receiverObservation: loss ? 'OBSERVED' : 'UNAVAILABLE', issue, startedAt: now(), stages });
           lab.sessionIds.push(id);
           return receipt(op, false);
         }
@@ -748,7 +765,9 @@ export function createPeerLab(state: OfflineState) {
             if (lab) lab.activeFaultIds = lab.activeFaultIds.filter(id => id !== params.faultId);
             return finish({ kind: 'FAULT', id: params.faultId, deviceId, sceneId }, { faultId: params.faultId });
           }
-          supported(body.rule?.type === 'STREAM_LOSS' && body.target?.scope === 'CHANNEL');
+          supported(body.rule?.type === 'STREAM_LOSS' && body.target?.scope === 'CHANNEL' && body.rule.schedule?.trigger === 'MANUAL');
+          const duration = body.rule.durationSeconds;
+          check(duration === undefined || (Number.isInteger(duration) && duration > 0), '/rule/durationSeconds');
           const channelId = body.target.channelId;
           ready(d.status.channels?.some(c => c.channelId === channelId), '通道不存在');
           if (lab) allowed(lab.pair.channelId === channelId);
@@ -756,7 +775,8 @@ export function createPeerLab(state: OfflineState) {
           const preview = plan(target, [d.revision, d.status.generation, lab?.sessionIds]);
           if (preview) return preview;
           const faultId = nextId();
-          faults.set(faultId, { deviceId, sceneId, channelId, labId: body.labId });
+          const expiresAt = duration === undefined ? Infinity : Date.now() + duration * 1000;
+          faults.set(faultId, { deviceId, sceneId, channelId, labId: body.labId, expiresAt });
           lab?.activeFaultIds.push(faultId);
           return finish(target, { faultId, labId: body.labId });
         }

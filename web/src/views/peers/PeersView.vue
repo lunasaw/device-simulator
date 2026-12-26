@@ -152,14 +152,14 @@ function addressText(address: unknown) {
 }
 
 async function peerRows(sid: string) {
-  const rows = await readAll<DS2Peer>('peers', { pathParams: { sceneId: sid } });
+  const rows = await readAll<DS2Peer | DS2Peer['status']>('peers', { pathParams: { sceneId: sid } });
   const completed: DS2Peer[] = [];
   // rc.4 lists PeerState. Older fixtures already include saved / active / status.
   for (let i = 0; i < rows.length; i += 8) {
     const batch = await Promise.all(rows.slice(i, i + 8).map(async row => {
-      if (row.status && row.saved && row.active) return row;
-      if (!row.peerId || row.sceneId !== sid) throw new Error('测试端状态不属于当前场景');
-      try { return await readPeer(sid, row.peerId); }
+      if (row.status && row.saved && row.active) return row as DS2Peer;
+      if (typeof row.peerId !== 'string' || !row.peerId || row.sceneId !== sid) throw new Error('测试端状态不属于当前场景');
+      try { return await readPeer(sid, row.peerId, row); }
       catch { return { status: row, readFailed: true } as unknown as DS2Peer; }
     }));
     completed.push(...batch);
@@ -230,7 +230,7 @@ async function openEditor(p: DS2Peer, action: EditorAction | 'DETAILS') {
   if (!sid || !pid || busyPeerId.value || editor.value) return;
   busyPeerId.value = pid;
   try {
-    const peer = await readPeer(sid, pid);
+    const peer = await readPeer(sid, pid, p.status);
     if (sid !== sceneId.value) return;
     if (action === 'DETAILS') detail.value = peer;
     else {
@@ -473,7 +473,7 @@ function onGraphPointerUp() {
             <div class="flex flex-wrap items-center gap-1.5">
               <!-- External peers MUST NOT have local start/stop controls (AC-35) -->
               <a-button
-                v-if="peerSourceOf(p) === 'LOCAL'"
+                v-if="!p.readFailed && peerSourceOf(p) === 'LOCAL'"
                 size="small"
                 :loading="busyPeerId === peerIdOf(p)"
                 :disabled="['STARTING', 'STOPPING'].includes(peerStateOf(p))"
@@ -484,7 +484,7 @@ function onGraphPointerUp() {
                 {{ isPeerRunning(p) ? '停止' : '启动' }}
               </a-button>
               <a-button
-                v-if="peerSourceOf(p) === 'LOCAL' && peerRoleOf(p) === 'ONVIF_CLIENT'"
+                v-if="!p.readFailed && peerSourceOf(p) === 'LOCAL' && peerRoleOf(p) === 'ONVIF_CLIENT'"
                 size="small"
                 :loading="busyPeerId === peerIdOf(p)"
                 @click="triggerOnvifDiscovery(p)"
@@ -499,6 +499,7 @@ function onGraphPointerUp() {
               type="primary"
               ghost
               :data-testid="'peer-lab-' + peerIdOf(p)"
+              :disabled="!!p.readFailed"
               @click="enterLab(p)"
             >
               <FlaskConical class="w-3.5 h-3.5 inline mr-1" />

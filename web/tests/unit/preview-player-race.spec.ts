@@ -71,6 +71,66 @@ describe('PreviewPlayer async race & cleanup regressions', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([{ channelId: 'C2' }, { deviceId: 'D2' }, { labId: 'L2' }])(
+    'drops the previous local preview and lease on a target change %o',
+    async (change) => {
+      const pending = createDeferred<DS2TransportResponse>();
+      const releases: string[] = [];
+      let signal: AbortSignal | undefined;
+      ds2Client.setTransport(async req => {
+        switch (req.operation.operationId) {
+          case 'openPreview':
+            return { status: 200, headers: {}, json: { state: 'SUCCEEDED', previewId: 'P1' } };
+          case 'previewContent':
+            signal = req.signal;
+            return pending.promise;
+          case 'previewLease':
+            releases.push(req.url);
+            return { status: 200, headers: {}, json: { state: 'SUCCEEDED' } };
+          default: throw new Error(req.url);
+        }
+      });
+      const player = mount(PreviewPlayer, {
+        props: { sceneId: 'S1', labId: 'L1', deviceId: 'D1', channelId: 'C1' },
+        global: { plugins: [Antd] },
+      });
+      await player.get('button').trigger('click');
+      await settle();
+      expect(signal?.aborted).toBe(false);
+      await player.setProps(change);
+      pending.resolve({ status: 200, headers: {}, blob: mp4Blob('old') });
+      await settle();
+      expect(signal?.aborted).toBe(true);
+      expect(releases).toEqual(['/sim/v2/scenes/S1/previews/P1/lease']);
+      expect(createdUrls).toEqual([]);
+      expect(player.find('video').exists()).toBe(false);
+      player.unmount();
+    },
+  );
+
+  it('releases a late open under the original scene and view without fetching its content', async () => {
+    const pending = createDeferred<DS2TransportResponse>();
+    const calls: unknown[] = [];
+    ds2Client.setTransport(async req => {
+      if (req.operation.operationId === 'openPreview') return pending.promise;
+      calls.push([req.url, JSON.parse(req.bodyText || '{}')]);
+      return { status: 200, headers: {}, json: { state: 'SUCCEEDED' } };
+    });
+    const player = mount(PreviewPlayer, {
+      props: { sceneId: 'S1', labId: 'L1', deviceId: 'D1', channelId: 'C1' },
+      global: { plugins: [Antd] },
+    });
+    await player.get('button').trigger('click');
+    await settle();
+    useInstanceStore().viewId = 'new-view';
+    await player.setProps({ sceneId: 'S2', labId: 'L2' });
+    pending.resolve({ status: 200, headers: {}, json: { state: 'SUCCEEDED', previewId: 'P1' } });
+    await settle();
+    expect(calls).toEqual([['/sim/v2/scenes/S1/previews/P1/lease', { action: 'RELEASE', viewId: 'view-race-1' }]]);
+    expect(player.find('video').exists()).toBe(false);
+    player.unmount();
+  });
+
   it('aborts delayed previewContent on stop (abortActive), releases lease once, and ignores late blob', async () => {
     const contentDeferred = createDeferred<DS2TransportResponse>();
     let capturedContentSignal: AbortSignal | undefined;

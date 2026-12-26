@@ -175,10 +175,19 @@ watch(activePair, async (pair, _, onCleanup) => {
   if (!target) return;
   const abort = new AbortController();
   onCleanup(() => abort.abort());
-  const result = await ds2Api.capabilities<DS2ListResponse<LabCapability>>({
-    query: { ...target, limit: 200 }, signal: abort.signal,
-  }).catch(() => null);
-  if (!abort.signal.aborted) capabilities.value = result?.items || [];
+  const read = (query: Record<string, string | number | undefined>) =>
+    ds2Api.capabilities<DS2ListResponse<LabCapability>>({ query, signal: abort.signal })
+      .then(result => result.items || []).catch(() => []);
+  // Registration is initiated by the local GB device, even when the upper is external.
+  const [controller, registration] = await Promise.all([
+    read({ ...target, limit: 200 }),
+    'deviceId' in target && target.protocol === 'GB28181'
+      ? read({ ...target, action: 'registration', role: 'GB_DEVICE', source: 'LOCAL' }) : [],
+  ]);
+  if (!abort.signal.aborted) capabilities.value = [
+    ...controller.filter(row => row.action !== 'registration'),
+    ...registration.filter(row => row.action === 'registration'),
+  ];
 }, { immediate: true });
 
 const recordingWindow = computed(() => recordingWindowOf(activeDevice.value));
@@ -604,14 +613,14 @@ async function injectStreamLossFault(durationSeconds: number) {
     '注入故障',
   );
   if (!op.faultId) throw new Error('故障操作未返回故障标识');
-  return { ...pathParams, faultId: op.faultId };
+  return { ...pathParams, labId: body.labId, faultId: op.faultId };
 }
 
-async function recoverFault(target: { sceneId: string; deviceId: string; faultId: string }) {
+async function recoverFault({ labId, ...pathParams }: { sceneId: string; deviceId: string; labId: string; faultId: string }) {
   requireSucceeded(
     await ds2Client.executeAndWait('recoverFault', {
-      pathParams: target,
-      body: { action: 'RECOVER' },
+      pathParams,
+      body: { action: 'RECOVER', labId },
     }),
     '恢复故障',
   );
@@ -802,7 +811,7 @@ async function recoverStreamLoss() {
   await run('recover', async () => {
     const deviceId = activeDeviceId.value;
     for (const faultId of tab.faultIds) {
-      await recoverFault({ sceneId: tab.lab.sceneId, deviceId, faultId }).catch((e) => {
+      await recoverFault({ sceneId: tab.lab.sceneId, deviceId, labId: tab.lab.labId, faultId }).catch((e) => {
         // Already expired faults are fine to drop.
         if (!(e instanceof DS2ApiError) || e.status !== 404) throw e;
       });

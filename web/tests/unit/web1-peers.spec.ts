@@ -7,6 +7,7 @@ import { ds2Client } from '@/api/ds2';
 import type { DS2TransportRequest } from '@/api/client';
 import { useSceneStore } from '@/stores/scene';
 import PeersView from '@/views/peers/PeersView.vue';
+import { loadLabPeers } from '@/views/lab/labData';
 
 const base = { name: '上级甲', role: 'GB_UPPER', source: 'LOCAL' };
 const config = { ...base, passwordConfigured: true, credentialReady: true, credentialRef: 'ok',
@@ -271,6 +272,18 @@ describe('按来源和协议提交', () => {
 });
 
 describe('状态分页、入口和能力边界', () => {
+  it.each([
+    { ...status, source: 'EXTERNAL', state: 'EXTERNAL' },
+    { ...status, role: 'GB_LOWER' },
+  ])('扁平列表与详情的来源或角色冲突时，不开放本地操作或实验室配对 $source $role', async listed => {
+    const { wrapper } = await render(action => action === 'peers' ? page(listed) : undefined);
+    expect(wrapper.text()).toContain('配置回读失败');
+    expect(wrapper.findAll('button').some(button => button.text().includes('停止'))).toBe(false);
+    expect(wrapper.get('[data-testid="peer-lab-P"]').attributes('disabled')).toBeDefined();
+    await expect(loadLabPeers('S')).rejects.toThrow(/角色|来源/);
+    expect(calls.some(req => req.operation.isWrite)).toBe(false);
+  });
+
   it('分页读状态并按稳定 ID 取完整配置，按唯一绑定打开双 PEER，不借用设备或通道', async () => {
     const lower = { ...status, peerId: 'L', name: '下级一', role: 'GB_LOWER' };
     const cfg = { name: lower.name, source: 'LOCAL', role: lower.role, uppers: [{ peerId: 'P' }] };
