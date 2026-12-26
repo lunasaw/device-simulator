@@ -31,8 +31,21 @@ public final class LoopbackProtocolRegistry {
             String gbId,
             String bindIp,
             int sipPort,
-            long generation
-    ) {}
+            long generation,
+            Map<String, String> bindingIdentities
+    ) {
+        public GbDeviceEndpoint {
+            bindingIdentities = Map.copyOf(bindingIdentities);
+        }
+
+        public GbDeviceEndpoint(String deviceId, String gbId, String bindIp, int sipPort, long generation) {
+            this(deviceId, gbId, bindIp, sipPort, generation, Map.of());
+        }
+
+        public String gbIdFor(String upperPeerId) {
+            return bindingIdentities.getOrDefault(upperPeerId, gbId);
+        }
+    }
 
     public record OnvifDeviceEndpoint(
             String deviceId,
@@ -222,10 +235,19 @@ public final class LoopbackProtocolRegistry {
     public GbDeviceEndpoint gbDevice(String deviceId) { return gbDevices.get(deviceId); }
 
     public GbDeviceEndpoint findGbDeviceByGbId(String gbId) {
+        return findGbDeviceByGbId(gbId, null);
+    }
+
+    public GbDeviceEndpoint findGbDeviceByGbId(String gbId, String upperPeerId) {
+        if (gbId == null) return null;
+        GbDeviceEndpoint found = null;
         for (GbDeviceEndpoint ep : gbDevices.values()) {
-            if (gbId.equals(ep.gbId())) return ep;
+            if (upperPeerId != null && !ep.bindingIdentities().isEmpty() && !ep.bindingIdentities().containsKey(upperPeerId)) continue;
+            if (!gbId.equals(upperPeerId == null ? ep.gbId() : ep.gbIdFor(upperPeerId))) continue;
+            if (found != null) return null;
+            found = ep;
         }
-        return null;
+        return found;
     }
 
     public void registerOnvifDevice(OnvifDeviceEndpoint ep) { onvifDevices.put(ep.deviceId(), ep); }

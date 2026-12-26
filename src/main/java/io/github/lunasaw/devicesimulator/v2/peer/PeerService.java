@@ -626,7 +626,7 @@ public final class PeerService {
 
     private List<ObjectNode> registrationRows(PeerRecord rec, List<ObjectNode> snapshot) {
         return RegistrationIndex.rows(rec, snapshot, byScene.getOrDefault(rec.sceneId, Map.of()).values(),
-                runtime.runId(), gateway);
+                runtime.runId(), gateway, policy::endpoint);
     }
 
     public synchronized boolean accepts(PeerProtocolGateway.UpperEvent event) {

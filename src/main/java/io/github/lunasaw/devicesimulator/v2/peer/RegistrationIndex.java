@@ -18,7 +18,7 @@ final class RegistrationIndex {
     private RegistrationIndex() {}
 
     static List<ObjectNode> rows(PeerRecord upper, List<ObjectNode> devices, Collection<PeerRecord> peers,
-                                 String runId, PeerProtocolGateway gateway) {
+                                 String runId, PeerProtocolGateway gateway, java.util.function.Function<String, ObjectNode> endpoint) {
         String role = upper.active.path("role").asText();
         if (!"LOCAL".equals(upper.active.path("source").asText())) return List.of();
         if ("GB_LOWER".equals(role)) {
@@ -56,8 +56,38 @@ final class RegistrationIndex {
             result.add(local(upper, target(upper.sceneId, "PEER", peer.peerId), binding,
                     "LOCAL_LOWER", "GB_LOWER", leases, gateway));
         }
-        result.addAll(leases.values());
+        for (var wire : leases.values()) {
+            if ("DYNAMIC_EXTERNAL".equals(wire.path("origin").asText())) {
+                var profile = uniqueExternal(wire, peers, endpoint);
+                if (profile != null) {
+                    wire.put("origin", "EXTERNAL_PEER").put("resolvedRole", profile.active.path("role").asText());
+                    wire.set("target", target(profile.sceneId, "PEER", profile.peerId));
+                }
+            }
+            result.add(wire);
+        }
         return result;
+    }
+
+    /** Match exact configured wire identity and the observed source. Never classify by an ID prefix. */
+    private static PeerRecord uniqueExternal(ObjectNode wire, Collection<PeerRecord> peers,
+                                             java.util.function.Function<String, ObjectNode> endpoint) {
+        String source = wire.at("/remoteAddress/ip").asText() + ":" + wire.at("/remoteAddress/port").asInt(-1);
+        PeerRecord found = null;
+        for (var peer : peers) {
+            var cfg = peer.active;
+            String role = cfg.path("role").asText();
+            if (!"EXTERNAL".equals(cfg.path("source").asText())
+                    || !("GB_DEVICE".equals(role) || "GB_LOWER".equals(role))
+                    || !cfg.hasNonNull("gbId") || !cfg.path("gbId").equals(wire.path("deviceGbId"))
+                    || !cfg.path("transport").asText("UDP").equals(wire.path("transport").asText("UDP"))
+                    || !cfg.hasNonNull("targetRef")) continue;
+            var alias = endpoint.apply(cfg.path("targetRef").asText());
+            if (alias == null || !role.equals(alias.path("role").asText()) || !source.equals(alias.path("address").asText())) continue;
+            if (found != null) return null;
+            found = peer;
+        }
+        return found;
     }
 
     private static ObjectNode target(String scene, String kind, String id) {

@@ -588,6 +588,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             final int remotePort;
             final String serverId;
             final String password;
+            final String registeredId;
             final String regCallId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
             volatile boolean registered;
             volatile boolean manualOff;
@@ -597,6 +598,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             BindingSession(String bindingId, String peerId, String remoteHost, int remotePort, String serverId, String password) {
                 this.bindingId = bindingId;
                 this.peerId = peerId;
+                this.registeredId = identityFor(peerId);
                 this.remoteHost = remoteHost;
                 this.remotePort = remotePort;
                 this.serverId = serverId;
@@ -707,8 +709,19 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             this.rxThread.start();
         }
 
+        private String identityFor(String upperId) {
+            for (JsonNode binding : activeConfig.path("uppers")) {
+                if (upperId.equals(binding.path("peerId").asText())) return binding.path("gbId").asText(gbId);
+            }
+            return gbId;
+        }
+
         LoopbackProtocolRegistry.GbDeviceEndpoint endpoint() {
-            return new LoopbackProtocolRegistry.GbDeviceEndpoint(deviceId, gbId, advertisedIp, localPort, generation);
+            Map<String, String> mapped = new java.util.LinkedHashMap<>();
+            for (JsonNode binding : activeConfig.path("uppers")) {
+                mapped.put(binding.path("peerId").asText(), binding.path("gbId").asText(gbId));
+            }
+            return new LoopbackProtocolRegistry.GbDeviceEndpoint(deviceId, gbId, bindIp, localPort, generation, mapped);
         }
 
         void updateConfig(ObjectNode nextConfig, long gen) {
@@ -774,7 +787,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             bs.registered = false;
             var upperCtrl = registry.upperController(bs.peerId);
-            Boolean upperObserved = upperCtrl == null ? null : upperCtrl.isDeviceRegistered(gbId);
+            Boolean upperObserved = upperCtrl == null ? null : upperCtrl.isDeviceRegistered(bs.registeredId);
             return new RegistrationEvidence("MANUAL_OFF", "NONE", null, "LOCAL", null, 0, upperObserved, null);
         }
 
@@ -794,7 +807,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             String xml = buildAlarmNotifyXml(String.valueOf(snCounter.incrementAndGet()), chGb, alarm, Instant.now());
             StringBuilder transcript = new StringBuilder(1024);
             try {
-                FromDevice from = FromDevice.getInstance(gbId, advertisedIp, localPort, "UDP");
+                FromDevice from = FromDevice.getInstance(bs.registeredId, advertisedIp, localPort, "UDP");
                 ToDevice to = ToDevice.getInstance(bs.serverId, bs.remoteHost, bs.remotePort, "UDP");
                 Request req = SipRequestBuilderFactory.createMessageRequest(from, to, xml,
                         UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp);
@@ -828,7 +841,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             if (localPeer != null && localPeer.sipPort() > 0) {
                 String pwd = registry.resolveGbPassword(credRef, peerId);
                 BindingSession existing = bindings.get(bindingId);
-                if (existing != null && existing.remotePort == localPeer.sipPort()
+                if (existing != null && existing.registeredId.equals(identityFor(peerId)) && existing.remotePort == localPeer.sipPort()
                         && existing.remoteHost.equals(localPeer.bindIp())
                         && existing.serverId.equals(localPeer.serverId())
                         && Objects.equals(existing.password, pwd)) {
@@ -883,7 +896,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (reply != null && (reply.getStatusCode() == Response.UNAUTHORIZED
                         || reply.getStatusCode() == Response.PROXY_AUTHENTICATION_REQUIRED)) {
                     Request authReq = buildRegisterRequest(bs, expires);
-                    Header authHdr = LoopbackSipSupport.buildDigestAuthorization(authReq, reply, gbId, bs.password);
+                    Header authHdr = LoopbackSipSupport.buildDigestAuthorization(authReq, reply, bs.registeredId, bs.password);
                     if (authHdr != null) {
                         authReq.addHeader(authHdr);
                         appendTranscript(transcript, ">>> " + bs.remoteHost + ":" + bs.remotePort + " (Digest)",
@@ -896,7 +909,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     }
                 }
                 var upperCtrl = registry.upperController(bs.peerId);
-                Boolean upperObserved = upperCtrl == null ? null : upperCtrl.isDeviceRegistered(gbId);
+                Boolean upperObserved = upperCtrl == null ? null : upperCtrl.isDeviceRegistered(bs.registeredId);
                 if (reply == null) {
                     appendTranscript(transcript, "<<< " + bs.remoteHost + ":" + bs.remotePort, "(TIMEOUT: no SIP response)");
                     if (expires > 0) bs.registered = false;
@@ -945,10 +958,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         }
 
         private Request buildRegisterRequest(BindingSession bs, int expires) throws Exception {
-            FromDevice from = FromDevice.getInstance(gbId, advertisedIp, localPort, "UDP");
+            FromDevice from = FromDevice.getInstance(bs.registeredId, advertisedIp, localPort, "UDP");
             ToDevice to = ToDevice.getInstance(bs.serverId, bs.remoteHost, bs.remotePort, "UDP");
             Request req = SipRequestBuilderFactory.createRegisterRequest(from, to, expires, bs.regCallId);
-            var aor = SipRequestUtils.createAddress(gbId, bs.remoteHost + ":" + bs.remotePort);
+            var aor = SipRequestUtils.createAddress(bs.registeredId, bs.remoteHost + ":" + bs.remotePort);
             ((ToHeader) req.getHeader(ToHeader.NAME)).setAddress(aor);
             ContactHeader contact = (ContactHeader) req.getHeader(ContactHeader.NAME);
             if (contact != null) contact.setExpires(expires);
@@ -962,7 +975,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (rtClosed.get() || bs.manualOff || !bs.registered || bs.heartbeatPaused) return;
                 if (registry.isNetworkDown(deviceId)) return;
                 String xml = LoopbackSipSupport.manscdp("Notify", "Keepalive",
-                        String.valueOf(snCounter.incrementAndGet()), gbId,
+                        String.valueOf(snCounter.incrementAndGet()), bs.registeredId,
                         LoopbackSipSupport.xmlTag("Status", "OK"));
                 sendMessageAndAwait(bs, xml);
             }, 500, KEEPALIVE_PERIOD_MS, TimeUnit.MILLISECONDS);
@@ -970,7 +983,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
         private Response sendMessageAndAwait(BindingSession bs, String xml) {
             try {
-                FromDevice from = FromDevice.getInstance(gbId, advertisedIp, localPort, "UDP");
+                FromDevice from = FromDevice.getInstance(bs.registeredId, advertisedIp, localPort, "UDP");
                 ToDevice to = ToDevice.getInstance(bs.serverId, bs.remoteHost, bs.remotePort, "UDP");
                 Request req = SipRequestBuilderFactory.createMessageRequest(from, to, xml,
                         UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp);

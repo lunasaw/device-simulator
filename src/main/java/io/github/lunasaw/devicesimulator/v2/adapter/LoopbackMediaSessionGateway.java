@@ -86,7 +86,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         var upper = ctx.peerId() == null ? null : registry.upperController(ctx.peerId());
         var device = ctx.deviceId() == null ? null : registry.gbDevice(ctx.deviceId());
         if (upper == null || device == null || registry.isNetworkDown(ctx.deviceId())
-                || !upper.isDeviceRegistered(device.gbId())) {
+                || !upper.isDeviceRegistered(device.gbIdFor(ctx.peerId()))) {
             return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
         }
         String channel = resolveChannelGbId(ctx);
@@ -105,7 +105,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                 socket.setSoTimeout(150);
                 socket.setReceiveBufferSize(256 * 1024);
             }
-            invite = upper.inviteLive(device.gbId(), channel, signalOnly ? 0 : socket.getLocalPort(), ssrc,
+            invite = upper.inviteLive(device.gbIdFor(ctx.peerId()), channel, signalOnly ? 0 : socket.getLocalPort(), ssrc,
                     ctx.transport(), type + (sub ? ":SUB" : ":MAIN"), Math.min(2000, ctx.observationMs()), steps::add);
             long signalMs = elapsedMs(startNs);
             if (invite == null || invite.sipStatus() != 200 || invite.dialogId() == null || invite.dialogId().isBlank()) {

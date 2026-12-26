@@ -283,7 +283,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             var device = deviceId == null ? null : registry.gbDevice(deviceId);
             var bridge = registry.stateBridge();
             if (device == null || bridge == null) return false;
-            RegisteredClient client = up.registeredAt(device.gbId(), device.bindIp(), device.sipPort());
+            RegisteredClient client = up.registeredAt(device.gbIdFor(peerId), device.bindIp(), device.sipPort());
             if (client == null) return false;
             String shared = null;
             for (ObjectNode channel : bridge.grantedChannels(deviceId, peerId)) {
@@ -311,7 +311,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             if (up == null || !up.inScene(sceneId) || !"RESTART".equals(body.path("action").asText())) return false;
             var device = deviceId == null ? null : registry.gbDevice(deviceId);
             if (device == null) return false;
-            RegisteredClient client = up.registeredAt(device.gbId(), device.bindIp(), device.sipPort());
+            RegisteredClient client = up.registeredAt(device.gbIdFor(peerId), device.bindIp(), device.sipPort());
             return client != null && up.sendReboot(client);
         }
         return false;
@@ -452,7 +452,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             if (deviceId == null) return null;
             var device = registry.gbDevice(deviceId);
             if (device != null) {
-                return registeredAt(device.gbId(), device.bindIp(), device.sipPort());
+                return registeredAt(device.gbIdFor(peerId), device.bindIp(), device.sipPort());
             }
             var lower = registry.peer(deviceId);
             return lower != null && "GB_LOWER".equals(lower.role())
@@ -743,7 +743,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             long startNs = System.nanoTime();
             // The local media controller is addressed by a GB code only. It cannot target external leases.
-            var device = deviceGbId == null ? null : registry.findGbDeviceByGbId(deviceGbId);
+            var device = deviceGbId == null ? null : registry.findGbDeviceByGbId(deviceGbId, peerId);
             RegisteredClient rc = device == null ? null : registeredAt(deviceGbId, device.bindIp(), device.sipPort());
             if (rc == null) {
                 return new InviteHandle(null, null, null, 0, 0, ssrc, 404, "目标国标设备未在本地上级注册或不可达");
