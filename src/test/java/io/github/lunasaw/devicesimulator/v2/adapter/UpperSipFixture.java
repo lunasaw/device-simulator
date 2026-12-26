@@ -23,6 +23,7 @@ import java.net.SocketException;
 import java.net.StandardProtocolFamily;
 import java.nio.channels.DatagramChannel;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -49,12 +50,14 @@ final class UpperSipFixture implements AutoCloseable {
     final BlockingQueue<PeerProtocolGateway.UpperEvent> events = new LinkedBlockingQueue<>();
     final Udp udp;
 
-    UpperSipFixture() throws Exception {
+    UpperSipFixture() throws Exception { this(Clock.systemUTC()); }
+
+    UpperSipFixture(Clock clock) throws Exception {
         Properties props = new Properties();
         props.setProperty("v2.allowNoAuth", "true");
         props.setProperty("v2.allowPrivate", "true");
         registry = new LoopbackProtocolRegistry(new DeploymentPolicy(props), props, null);
-        gateway = new LoopbackPeerProtocolGateway(registry);
+        gateway = new LoopbackPeerProtocolGateway(registry, clock);
         gateway.onUpperEvent(events::add);
         udp = useSocket(5060);
     }
