@@ -1,0 +1,344 @@
+package io.github.lunasaw.devicesimulator.v2.lab;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
+import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.devicesimulator.v2.peer.PeerService;
+import io.github.lunasaw.devicesimulator.v2.runtime.InstanceRuntime;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/** Read-only resolution. Viewing a pair grants no authority to issue a protocol request. */
+final class LabPairPolicy {
+    private final DeviceService devices;
+    private final PeerService peers;
+    private final InstanceRuntime runtime;
+
+    LabPairPolicy(DeviceService devices, PeerService peers, InstanceRuntime runtime) {
+        this.devices = devices;
+        this.peers = peers;
+        this.runtime = runtime;
+    }
+
+    record Endpoint(ObjectNode target, ObjectNode document, String role, String source) {
+        boolean device() { return "DEVICE".equals(target.path("kind").asText()); }
+        boolean local() { return "LOCAL".equals(source); }
+        String id() { return target.path("id").asText(); }
+        JsonNode active() { return document.path("active"); }
+        JsonNode status() { return document.path("status"); }
+        long generation() { return status().path("generation").asLong(1); }
+        void requireReady(boolean gb) {
+            if (!local()) return;
+            if (device()) {
+                if (!"ON".equals(status().path("power").asText()) || !"UP".equals(status().path("network").asText())
+                        || !"READY".equals(status().path(gb ? "gb" : "onvif").asText())) {
+                    throw prerequisite("本地设备或所选协议服务尚未就绪");
+                }
+            } else if (!"READY".equals(status().path("state").asText())) {
+                throw prerequisite("本地测试端尚未启动");
+            }
+        }
+    }
+
+    record Pair(String scene, ObjectNode spec, Endpoint controller, Endpoint managed, ObjectNode registration) {
+        boolean gb() { return "GB28181".equals(protocol()); }
+        String protocol() { return spec.path("protocol").asText(); }
+        String channel() { return spec.path("channelId").asText(null); }
+        boolean external() { return !controller.local() || !managed.local(); }
+    }
+
+    record Route(Pair pair, String channel, String sharedCode, String profileToken, JsonNode binding) {
+        ObjectNode channelTarget() {
+            return StrictJson.obj().put("kind", "CHANNEL").put("sceneId", pair.scene()).put("id", channel)
+                    .put(pair.managed().device() ? "deviceId" : "peerId", pair.managed().id());
+        }
+    }
+
+    static V2Exception mismatch(String reason) {
+        return V2Exception.unprocessable("ROLE_MISMATCH", reason, "请选择协议匹配的被管端和控制端");
+    }
+
+    static V2Exception prerequisite(String reason) {
+        return V2Exception.unprocessable("PRECONDITION", reason, "检查运行状态、注册关系和通道选择");
+    }
+
+    static V2Exception unsupported(String reason) {
+        return V2Exception.unprocessable("UNSUPPORTED", reason, "请按目标可用能力选择操作和传输");
+    }
+
+    static ObjectNode target(String scene, String kind, String id) {
+        return StrictJson.obj().put("kind", kind).put("id", id).put("sceneId", scene);
+    }
+
+    static ObjectNode pair(String protocol, ObjectNode managed, ObjectNode controller, String channel) {
+        ObjectNode result = StrictJson.obj().put("protocol", protocol);
+        result.set("GB28181".equals(protocol) ? "initiator" : "responder", managed.deepCopy());
+        result.set("GB28181".equals(protocol) ? "responder" : "initiator", controller.deepCopy());
+        if (channel != null) result.put("channelId", channel);
+        return result;
+    }
+
+    static ObjectNode controllerTarget(ObjectNode pair) {
+        return (ObjectNode) pair.get("GB28181".equals(pair.path("protocol").asText()) ? "responder" : "initiator");
+    }
+
+    static ObjectNode managedTarget(ObjectNode pair) {
+        return (ObjectNode) pair.get("GB28181".equals(pair.path("protocol").asText()) ? "initiator" : "responder");
+    }
+
+    private static void checkParent(String scene, JsonNode target, String protocol) {
+        if (target == null || !target.isObject() || target.path("id").asText("").isBlank()) {
+            throw mismatch("缺少明确的配对目标");
+        }
+        if (!scene.equals(target.path("sceneId").asText())) throw V2Exception.targetDenied("配对目标不属于当前场景");
+        if (target.has("protocol") && !protocol.equals(target.path("protocol").asText())) throw mismatch("目标协议不匹配");
+    }
+
+    private static void checkGeneration(Endpoint endpoint) {
+        if (endpoint.target().has("generation") && endpoint.target().path("generation").asLong() != endpoint.generation()) {
+            throw V2Exception.expired("端点代次已变更，请从最新状态重新配对");
+        }
+    }
+
+    private Endpoint endpoint(String scene, ObjectNode target, String protocol) {
+        checkParent(scene, target, protocol);
+        String id = target.path("id").asText();
+        if ("DEVICE".equals(target.path("kind").asText())) {
+            ObjectNode device = devices.getDevice(scene, id);
+            for (JsonNode enabled : device.at("/active/protocols")) {
+                if (protocol.equals(enabled.asText())) {
+                    return new Endpoint(target, device, "GB28181".equals(protocol) ? "GB_DEVICE" : "ONVIF_DEVICE", "LOCAL");
+                }
+            }
+            throw mismatch("该设备未启用所选协议");
+        }
+        if (!"PEER".equals(target.path("kind").asText())) throw mismatch("请选择设备或测试端");
+        ObjectNode peer = peers.getPeer(scene, id);
+        return new Endpoint(target, peer, peer.at("/active/role").asText(), peer.at("/active/source").asText());
+    }
+
+    private static String controllerRole(String protocol) {
+        return switch (protocol) {
+            case "GB28181" -> "GB_UPPER";
+            case "ONVIF" -> "ONVIF_CLIENT";
+            default -> throw mismatch("未知配对协议");
+        };
+    }
+
+    private static void validateManaged(Endpoint managed, String protocol, String requestedRole) {
+        boolean supported = "GB28181".equals(protocol)
+                ? Set.of("GB_DEVICE", "GB_LOWER").contains(managed.role())
+                : "ONVIF_DEVICE".equals(managed.role());
+        if (!supported || (requestedRole != null && !requestedRole.equals(managed.role()))
+                || (!managed.device() && managed.local() && !"GB_LOWER".equals(managed.role()))) {
+            throw mismatch("设备或下级角色与协议方向不符");
+        }
+    }
+
+    Pair resolve(String scene, ObjectNode spec) {
+        String protocol = spec.path("protocol").asText();
+        String role = controllerRole(protocol);
+        ObjectNode controlTarget = controllerTarget(spec);
+        ObjectNode subject = managedTarget(spec);
+        checkParent(scene, controlTarget, protocol);
+        checkParent(scene, subject, protocol);
+        if (!"PEER".equals(controlTarget.path("kind").asText())) throw mismatch("控制端必须是上级或客户端");
+        Endpoint controller = endpoint(scene, controlTarget, protocol);
+        if (!role.equals(controller.role())) throw mismatch("控制端角色与协议方向不符");
+        checkGeneration(controller);
+        Endpoint managed = endpoint(scene, subject, protocol);
+        checkGeneration(managed);
+        validateManaged(managed, protocol, spec.path("managedRole").asText(null));
+        if (!controller.local() && !managed.local()) throw mismatch("模拟器不能代替两个外部端点建立会话");
+        ObjectNode registration = null;
+        if ("GB28181".equals(protocol) && !managed.local()) {
+            registration = registration(scene, controller, managed, spec.path("leaseId").asText(null));
+        } else if (spec.has("leaseId")) {
+            throw mismatch("该配对不使用外部注册租约");
+        }
+        if ("GB28181".equals(protocol) && spec.has("profileToken")) throw mismatch("国标配对不支持 ONVIF Profile");
+        return new Pair(scene, spec, controller, managed, registration);
+    }
+
+    record Quick(ObjectNode managed, String controllerId, String channel) {}
+
+    Quick quick(String scene, ObjectNode body) {
+        String protocol = body.path("protocol").asText();
+        String role = controllerRole(protocol);
+        if (!role.equals(body.path("role").asText())) throw mismatch("快速配对需要匹配的本地上级或客户端");
+        JsonNode target = body.path("target");
+        checkParent(scene, target, protocol);
+        String channel = target.path("channelId").asText(null);
+        ObjectNode subject = (ObjectNode) target.deepCopy();
+        if ("CHANNEL".equals(target.path("kind").asText())) {
+            if (target.has("deviceId") == target.has("peerId")) throw mismatch("通道缺少唯一所属对象");
+            if (channel != null && !channel.equals(target.path("id").asText())) throw mismatch("通道标识冲突");
+            channel = target.path("id").asText();
+            subject = target.has("deviceId") ? target(scene, "DEVICE", target.path("deviceId").asText())
+                    : target(scene, "PEER", target.path("peerId").asText());
+        }
+        subject.remove("channelId");
+        Endpoint managed = endpoint(scene, subject, protocol);
+        validateManaged(managed, protocol, null);
+        checkGeneration(managed);
+        if (channel != null && managed.device()) devices.getChannel(scene, managed.id(), channel);
+        var controllers = peers.listPeers(scene, "LOCAL", role, null, null);
+        if (controllers.size() > 1) throw prerequisite("存在多个可选控制端，请显式选择后打开实验室");
+        String id = controllers.isEmpty() ? null : controllers.get(0).at("/status/peerId").asText();
+        if (id != null) resolve(scene, pair(protocol, subject, target(scene, "PEER", id), channel));
+        return new Quick(subject, id, channel);
+    }
+
+    private ObjectNode registration(String scene, Endpoint controller, Endpoint managed, String lease) {
+        List<ObjectNode> rows = peers.peerGateway().registrations(controller.id(), controller.generation());
+        ObjectNode match = null;
+        for (ObjectNode row : rows) {
+            if (!controller.id().equals(row.path("upperPeerId").asText())
+                    || !runtime.runId().equals(row.path("runId").asText())
+                    || row.path("upperGeneration").asLong(-1) != controller.generation()
+                    || !scene.equals(row.at("/target/sceneId").asText())
+                    || !"PEER".equals(row.at("/target/kind").asText())
+                    || !managed.id().equals(row.at("/target/id").asText())
+                    || !row.hasNonNull("leaseId") || !row.at("/state/state").asText().equals("REGISTERED")
+                    || (lease != null && !lease.equals(row.path("leaseId").asText()))) continue;
+            if (row.has("resolvedRole") && !managed.role().equals(row.path("resolvedRole").asText())) {
+                throw mismatch("注册角色与已选引用不符");
+            }
+            if (managed.active().has("gbId") && !managed.active().path("gbId").equals(row.path("deviceGbId"))) {
+                throw V2Exception.targetDenied("注册与档案编号冲突");
+            }
+            if (match != null) throw prerequisite("多个注册关系匹配，需明确租约");
+            match = row.deepCopy();
+        }
+        if (match == null && lease != null) throw V2Exception.expired("注册租约无效或已变更");
+        return match;
+    }
+
+    Route authorize(Pair pair, String action, JsonNode body) {
+        if (!pair.controller().local()) throw mismatch("外部平台或客户端需自行发起操作，本地仅可观测");
+        if ("remoteDevice".equals(action) && !pair.managed().device()) throw mismatch("远控仅可面向本实例设备");
+        String query = "query".equals(action) ? body.path("type").asText() : "";
+        boolean channelRequired = Set.of("play", "remotePtz", "playbackControl").contains(action)
+                || Set.of("RECORDINGS", "PTZ_STATUS", "PRESETS", "STREAM_URI", "SNAPSHOT_URI").contains(query);
+        if (channelRequired && (pair.channel() == null || pair.channel().isBlank())) {
+            throw prerequisite("此操作需要明确选择通道");
+        }
+        if (pair.gb() && Set.of("SERVICES", "CAPABILITIES", "PROFILES", "STREAM_URI", "SNAPSHOT_URI", "EVENTS").contains(query)
+                || !pair.gb() && "CATALOG".equals(query)) throw unsupported("查询类型与协议不匹配");
+        pair.controller().requireReady(pair.gb());
+        pair.managed().requireReady(pair.gb());
+        Route route = pair.gb() ? gbRoute(pair) : onvifRoute(pair, body, channelRequired);
+        if (channelRequired && pair.managed().device()) {
+            ObjectNode channel = devices.getChannel(pair.scene(), pair.managed().id(), route.channel());
+            if (!channel.path("online").asBoolean()) throw prerequisite("目标通道当前离线");
+            if ("remotePtz".equals(action) && !channel.has("ptz")) throw unsupported("所选通道不支持云台");
+        }
+        if ("play".equals(action)) {
+            String transport = body.path("transport").asText(pair.gb() ? "UDP" : "RTSP_TCP");
+            if (!"BUILTIN".equals(body.path("mediaEngine").asText("BUILTIN")) || body.has("tcpMode")
+                    || !(pair.gb() ? "UDP" : "RTSP_TCP").equals(transport)) {
+                throw unsupported("当前引擎不支持所选传输，不会切换协议重试");
+            }
+        }
+        return route;
+    }
+
+    private Route gbRoute(Pair pair) {
+        if (!pair.managed().local()) {
+            if (pair.registration() == null) throw prerequisite("该上级没有目标的有效注册租约");
+            return catalogueRoute(pair);
+        }
+        String upper = pair.controller().id();
+        JsonNode binding = byId(pair.managed().status().path("bindings"), "peerId", upper);
+        JsonNode config = byId(pair.managed().active().path("uppers"), "peerId", upper);
+        if (binding == null || config == null || !"REGISTERED".equals(binding.path("state").asText())
+                || binding.path("generation").asLong(-1) != pair.managed().generation()
+                || (binding.has("upperGeneration") && binding.path("upperGeneration").asLong() != pair.controller().generation())) {
+            throw prerequisite("设备或下级未有效注册到所选上级");
+        }
+        if (pair.channel() == null) return new Route(pair, null, null, null, binding);
+        if (pair.managed().device()) {
+            List<ObjectNode> channels = devices.grantedChannelsForPeer(pair.scene(), pair.managed().id(), upper);
+            for (ObjectNode row : channels) {
+                if (pair.channel().equals(row.path("channelId").asText()) || pair.channel().equals(row.path("gbId").asText())) {
+                    return new Route(pair, row.path("channelId").asText(), row.path("gbId").asText(), null, binding);
+                }
+            }
+            if (byId(pair.managed().active().path("channels"), "channelId", pair.channel()) != null) {
+                throw V2Exception.notShared("当前上级无权访问所选设备通道");
+            }
+            throw prerequisite("设备通道缺少本次授权下的编码映射");
+        }
+        JsonNode grant = byId(config.path("grants"), "channelId", pair.channel());
+        if (grant == null) grant = byId(config.path("grants"), "gbId", pair.channel());
+        String channel = grant == null ? pair.channel() : grant.path("channelId").asText();
+        JsonNode source = byId(pair.managed().active().path("sharedSources"), "channelId", channel);
+        if (source == null) throw prerequisite("下级没有该本地通道映射");
+        if (config.has("grants") && grant == null) throw V2Exception.notShared("当前上级无权访问所选下级通道");
+        String code = grant == null ? null : grant.path("gbId").asText(null);
+        if (code == null) {
+            JsonNode mapped = byId(binding.path("sharedChannels"), "channelId", channel);
+            if (mapped != null) code = mapped.path("gbId").asText(null);
+        }
+        if (code == null) throw prerequisite("下级通道未分配共享编码");
+        return new Route(pair, channel, code, null, binding);
+    }
+
+    private Route catalogueRoute(Pair pair) {
+        JsonNode binding = pair.registration().path("state");
+        if (pair.channel() == null) return new Route(pair, null, null, null, binding);
+        Route match = null;
+        for (JsonNode entry : pair.registration().path("catalogChannels")) {
+            if (!owns(pair, entry.path("target"))) continue;
+            String id = entry.at("/target/id").asText();
+            String code = entry.path("sharedCode").asText();
+            if (!id.equals(pair.channel()) && !code.equals(pair.channel())) continue;
+            if (!code.matches("[0-9]{20}") || match != null) throw prerequisite("通道缺少唯一的共享编码");
+            match = new Route(pair, id, code, null, binding);
+        }
+        if (match == null) {
+            if (pair.registration().path("catalogComplete").asBoolean()) throw V2Exception.notShared("当前目录不含该通道");
+            throw prerequisite("请先查询目录并选择已返回的通道");
+        }
+        return match;
+    }
+
+    private Route onvifRoute(Pair pair, JsonNode body, boolean required) {
+        String requested = body.at("/media/profileToken").asText(body.path("profileToken").asText(null));
+        String selected = pair.spec().path("profileToken").asText(null);
+        if (requested != null && selected != null && !selected.equals(requested)) {
+            throw V2Exception.targetDenied("请求 Profile 与已选 Profile 不匹配");
+        }
+        String token = requested == null ? selected : requested;
+        if (!required && token == null) return new Route(pair, pair.channel(), null, null, null);
+        if (pair.channel() == null) throw prerequisite("请选择 Profile 对应的明确通道");
+        List<String> matches = new ArrayList<>();
+        for (ObjectNode row : peers.peerGateway().onvifProfiles(pair.scene(), pair.controller().id(), pair.managed().id())) {
+            if (!owns(pair, row.path("target")) || !pair.channel().equals(row.at("/target/id").asText())) continue;
+            String profile = row.path("profileToken").asText("");
+            if (!profile.isBlank() && (token == null || token.equals(profile))) matches.add(profile);
+        }
+        if (matches.size() != 1) throw prerequisite("请先为该设备选择已确认且唯一的 Profile");
+        return new Route(pair, pair.channel(), null, matches.get(0), null);
+    }
+
+    private static boolean owns(Pair pair, JsonNode target) {
+        return "CHANNEL".equals(target.path("kind").asText()) && pair.scene().equals(target.path("sceneId").asText())
+                && pair.managed().id().equals(target.path(pair.managed().device() ? "deviceId" : "peerId").asText());
+    }
+
+    private static JsonNode byId(JsonNode rows, String field, String id) {
+        JsonNode match = null;
+        for (JsonNode row : rows) {
+            if (id.equals(row.path(field).asText(null))) {
+                if (match != null) throw prerequisite("该目标有多个冲突的匹配项");
+                match = row;
+            }
+        }
+        return match;
+    }
+}

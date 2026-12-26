@@ -91,6 +91,17 @@ public interface PeerProtocolGateway {
                                      String protocol, ObjectNode body) {
         return false;
     }
+    /** Current, authorized Profile mappings. This lookup must never issue network I/O. */
+    default List<ObjectNode> onvifProfiles(String sceneId, String clientId, String managedId) {
+        return List.of();
+    }
+
+    default SubscriptionHandle subscribeGb(String sceneId, String upperPeerId, String managedId, String type,
+                                            int leaseSeconds) { return null; }
+    default SubscriptionHandle renewGb(String upperPeerId, String managedId, String subscriptionRef,
+                                        int leaseSeconds) { return null; }
+    default boolean unsubscribeGb(String upperPeerId, String managedId, String subscriptionRef) { return false; }
+
     default SubscriptionHandle subscribeOnvifEvents(String sceneId, String peerId, String deviceId, int leaseSeconds) {
         return null;
     }

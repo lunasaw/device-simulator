@@ -91,13 +91,13 @@ abstract class PeerLabFixture {
             props.setProperty(prefix + "address", entry.getValue().startsWith("ONVIF")
                     ? "http://127.0.0.1:18080/onvif/device_service" : "127.0.0.1:15060");
         }
-        MediaSessionGateway media = MediaSessionGateway.defaultLocalGateway();
         app = new V2Application(dir, "run-peer-lab", "test", "test-page", false, props,
                 DeviceProtocolGateway.defaultLocalGateway(), new SilentPeer(), PreviewStreamGateway.defaultSyntheticGateway(),
                 (session, protocol, input, window, observable) -> {
                     outbound.add("play");
                     receiverFlags.add(observable);
-                    return media.observe(session, protocol, input, window, observable);
+                    return observable ? MediaSessionGateway.Observation.decoded(25, 2048, 25, 2048, 12)
+                            : MediaSessionGateway.Observation.receiverUnobservable(25, 2048);
                 }, Clock.fixed(Instant.parse("2026-12-26T00:00:00Z"), ZoneOffset.UTC));
         labs = app.labs();
         validator = new OpenApiSchemaValidator(app.catalog());
@@ -135,7 +135,7 @@ abstract class PeerLabFixture {
         assertThat(app.peers().registrations(SCENE, ids.get(LOWER))).hasSize(2)
                 .allSatisfy(r -> assertThat(r.at("/state/state").asText()).isEqualTo("REGISTERED"));
         outbound.clear();
-        // rc.3 has no external lease or Profile snapshot SPI. Aliases are references, never proof of registration.
+        // Alias configuration never proves registration. The injected adapter supplies separate lease snapshots.
     }
 
     @AfterEach
@@ -257,6 +257,43 @@ abstract class PeerLabFixture {
         @Override
         public List<ObjectNode> discoverOnvif(String id, String ref, int timeout) {
             return local.discoverOnvif(id, ref, timeout);
+        }
+
+        @Override
+        public List<ObjectNode> registrations(String upper, long generation) {
+            if (!upper.equals(ids.get(UPPER)) || !ids.containsKey(EXT_LOWER)) return List.of();
+            return List.of(snapshot(Route.C3, upper, generation), snapshot(Route.C6, upper, generation));
+        }
+
+        private ObjectNode snapshot(Route route, String upper, long generation) {
+            boolean lower = route == Route.C6;
+            String gbId = lower ? "34020000002000000703" : "34020000001320000702";
+            String lease = "lease-" + route.name();
+            ObjectNode row = obj().put("upperPeerId", upper).put("runId", app.runtime().runId())
+                    .put("upperGeneration", generation).put("leaseId", lease).put("deviceGbId", gbId)
+                    .put("origin", "EXTERNAL_PEER").put("transport", "UDP").put("authenticated", true)
+                    .put("resolvedRole", lower ? "GB_LOWER" : "GB_DEVICE").put("channelCount", 1)
+                    .put("catalogComplete", true);
+            row.set("target", target(route.managed));
+            row.putObject("state").put("bindingId", "binding-" + route.name()).put("peerId", upper)
+                    .put("gbId", gbId).put("generation", generation).put("leaseId", lease)
+                    .put("state", "REGISTERED").put("heartbeat", "FRESH").putArray("sharedChannels")
+                    .addObject().put("channelId", route.channel).put("gbId", route.channel);
+            row.putArray("catalogChannels").addObject().put("name", route.name()).put("sharedCode", route.channel)
+                    .putObject("target").put("kind", "CHANNEL").put("sceneId", SCENE)
+                    .put("id", route.channel).put("peerId", ids.get(route.managed));
+            return schema("DS2Registration", row);
+        }
+
+        @Override
+        public List<ObjectNode> onvifProfiles(String scene, String client, String managed) {
+            if (!SCENE.equals(scene) || !client.equals(ids.get(CLIENT))) return List.of();
+            boolean localDevice = managed.equals(ids.get(IPC));
+            if (!localDevice && !managed.equals(ids.get(EXT_ONVIF))) return List.of();
+            ObjectNode row = obj().put("name", "Main").put("profileToken", localDevice ? "prof-C1" : "token-main");
+            row.putObject("target").put("kind", "CHANNEL").put("sceneId", scene)
+                    .put("id", localDevice ? "C1" : "video-main").put(localDevice ? "deviceId" : "peerId", managed);
+            return List.of(schema("DS2QueryEntry", row));
         }
 
         @Override
