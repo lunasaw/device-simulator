@@ -97,7 +97,13 @@ public final class ResourceRegistry {
                 }
                 // Each candidate can be attempted at most once in this change, including the previous preference.
                 rejected.add(key);
-                int next = allocateAutoPort(ip, transport, current.allocation, rejected);
+                // The old socket is still ours. It can satisfy this exact listener if it is
+                // in range. Keep its rollback reservation visible to every other caller.
+                Entry reusable = held.values().stream().filter(old -> old.ip.equals(key.ip)
+                        && old.transport.equals(transport) && old.purpose.equals(current.purpose)
+                        && old.shared == current.shared && Objects.equals(old.listenerId, current.listenerId))
+                        .findFirst().orElse(null);
+                int next = allocateAutoPort(ip, transport, current.allocation, rejected, reusable);
                 Entry replacement = new Entry(ip, next, transport, current.purpose, current.shared,
                         current.listenerId, current.allocation);
                 replacement.owners.put(ownerId, current.owners.get(ownerId));
@@ -203,7 +209,7 @@ public final class ResourceRegistry {
                 }
             }
         }
-        int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport, auto, Set.of());
+        int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport, auto, Set.of(), null);
 
         Entry held = reservedForRollback(bindIp, port, transport);
         if (held != null) throw conflictError(held);
@@ -329,23 +335,24 @@ public final class ResourceRegistry {
         return null;
     }
 
-    private boolean available(String ip, int port, String transport, Set<Key> rejected) {
+    private boolean available(String ip, int port, String transport, Set<Key> rejected, Entry reusable) {
         Key key = new Key(ip, port, transport);
+        Entry held = reservedForRollback(ip, port, transport);
         return !rejected.contains(key) && !entries.containsKey(key)
                 && overlappingAddress(ip, port, transport, null) == null
-                && reservedForRollback(ip, port, transport) == null;
+                && (held == null || held == reusable);
     }
 
-    private int allocateAutoPort(String ip, String transport, AutoPort auto, Set<Key> rejected) {
+    private int allocateAutoPort(String ip, String transport, AutoPort auto, Set<Key> rejected, Entry reusable) {
         int first = auto.first(), last = auto.last();
         Integer previous = auto.previous();
-        if (previous != null && previous >= first && previous <= last && available(ip, previous, transport, rejected)) {
+        if (previous != null && previous >= first && previous <= last && available(ip, previous, transport, rejected, reusable)) {
             return previous;
         }
         int span = Math.max(1, last - first + 1);
         for (int i = 0; i < span; i++) {
             int candidate = first + Math.floorMod(nextAutoPort - first + i, span);
-            if (available(ip, candidate, transport, rejected)) {
+            if (available(ip, candidate, transport, rejected, reusable)) {
                 nextAutoPort = candidate + 1;
                 return candidate;
             }

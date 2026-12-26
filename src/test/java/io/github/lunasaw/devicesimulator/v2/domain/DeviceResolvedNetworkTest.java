@@ -346,6 +346,38 @@ class DeviceResolvedNetworkTest {
         assertThat(app.ports().listPorts(null, null, null)).isEmpty();
     }
 
+    @ParameterizedTest
+    @CsvSource({"SIP,UDP", "ONVIF_SOAP,TCP", "ONVIF_DISCOVERY,UDP", "RTSP,TCP"})
+    void automaticRetryMayReuseOnlyTheSameListenerInRange(String purpose, String transport) {
+        ResourceRegistry ports = app.ports();
+        var owner = StrictJson.obj().put("kind", "DEVICE").put("id", "D1").put("sceneId", SCENE);
+        ports.reserve(IP, 8011, transport, purpose, false, null, owner);
+        var before = ports.listPorts(null, null, null);
+        var auto = new ResourceRegistry.AutoPort(8010, 8011, 8010);
+        for (String other : List.of("OTHER", purpose)) {
+            try (var change = ports.replace("D1", () -> assertThat(ports.reserve(IP, null, transport, other,
+                    false, null, owner, auto)).isEqualTo(8010))) {
+                assertThatThrownBy(() -> ports.reserve(IP, 8011, transport, purpose, false, null, otherOwner()))
+                        .isInstanceOf(V2Exception.class).extracting("code").isEqualTo("RESOURCE_CONFLICT");
+                if (!purpose.equals(other)) {
+                    assertThatThrownBy(() -> change.retryAutomatic(IP, 8010, transport))
+                            .isInstanceOf(V2Exception.class).extracting("code").isEqualTo("LIMIT_REACHED");
+                } else {
+                    assertThat(change.retryAutomatic(IP, 8010, transport)).isEqualTo(8011);
+                    assertThatThrownBy(() -> change.retryAutomatic(IP, 8011, transport))
+                            .isInstanceOf(V2Exception.class).extracting("code").isEqualTo("LIMIT_REACHED");
+                }
+            }
+            assertThat(ports.listPorts(null, null, null)).isEqualTo(before);
+        }
+        try (var change = ports.replace("D1", () -> ports.reserve(IP, null, transport, purpose, false,
+                null, owner, new ResourceRegistry.AutoPort(8010, 8010, null)))) {
+            assertThatThrownBy(() -> change.retryAutomatic(IP, 8010, transport))
+                    .isInstanceOf(V2Exception.class).extracting("code").isEqualTo("LIMIT_REACHED");
+        }
+        assertThat(ports.listPorts(null, null, null)).isEqualTo(before);
+    }
+
     @Test
     void aStandaloneListenerAlsoParticipatesInConflictPreview() throws Exception {
         String id = devices.createDeviceDirectly(SCENE, request(auto(), GB).put("startNow", false), null);
