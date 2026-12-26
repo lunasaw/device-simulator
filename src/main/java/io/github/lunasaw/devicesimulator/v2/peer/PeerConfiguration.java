@@ -165,7 +165,7 @@ public final class PeerConfiguration {
             if (upper) {
                 allowed = policy.registrationIds(effective, loopback);
             } else {
-                validateLowerCascade(peerId, cfg, effective, peerInScene, deviceInScene);
+                validateLowerCascade(peerId, effective, peerInScene, deviceInScene);
             }
         }
 
@@ -196,11 +196,10 @@ public final class PeerConfiguration {
                 new ResourceRegistry.AutoPort(defaults, null));
     }
 
-    private void validateLowerCascade(String peerId, ObjectNode rawCfg, ObjectNode effective,
+    private void validateLowerCascade(String peerId, ObjectNode effective,
                                       Function<String, ObjectNode> peerInScene,
                                       Function<String, ObjectNode> deviceInScene) {
         String lowerTransport = effective.path("network").path("transport").asText("UDP");
-        boolean lowerExplicitTransport = rawCfg.path("network").has("transport");
         String lowerGbId = effective.path("gbId").asText("");
         if (!lowerGbId.matches("[0-9]{20}")) {
             throw V2Exception.invalidInput("下级国标编码必须为 20 位数字", "/gbId");
@@ -257,10 +256,10 @@ public final class PeerConfiguration {
                 throw V2Exception.invalidInput("上级绑定不可重复", "/uppers");
             }
             checkSupport(up);
-            if (lowerExplicitTransport && up.has("transport")
-                    && !lowerTransport.equals(up.path("transport").asText())) {
+            if (up.has("transport") && !lowerTransport.equals(up.path("transport").asText())) {
                 throw V2Exception.unprocessable("UNSUPPORTED",
-                        "下级网络传输与上级绑定传输不一致，不会静默降级", "请保持传输一致");
+                        "下级网络传输 (" + lowerTransport + ") 与上级绑定传输 (" + up.path("transport").asText()
+                                + ") 不一致，不会静默降级", "请保持传输一致");
             }
             ObjectNode upCfg = peerInScene == null ? null : peerInScene.apply(upPeerId);
             if (upCfg != null && !"GB_UPPER".equals(upCfg.path("role").asText())) {

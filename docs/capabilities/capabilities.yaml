@@ -4894,6 +4894,7 @@ peer_lab:
   negative: 拒绝缺失/负数/重复/超长/畸形 Content-Length 并关闭异常连接；TCP 客户端出站强制校验 DeploymentPolicy；UDP 与 TCP 传输混配在控制面与协议层均拒绝且禁止静默降级；上级重启或客户端重连后旧代与旧连接回调严格丢弃
   limit: 进程内回环 TCP 套接字与隔离外部 TCP 上级替身验证，不含真实广域网 NAT/防火墙长连接实测
   tests:
+    io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#c4LocalGbLowerSipTcpClosedLoopWithSamePortUdpCoexistenceAndNoGhostRows: 1
     io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerHandlesByteByByteSplitHeadersSplitBodiesAndUtf8ByteLength: 1
     io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerHandlesCoalescedStickyFramesCrlfKeepalivesAndCompactContentLength: 1
     io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#framerRejectsMissingNegativeDuplicateMalformedAndOversizedContentLength: 1

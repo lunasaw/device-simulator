@@ -2,7 +2,7 @@
 
 由 [capabilities.yaml](../capabilities/capabilities.yaml) 顶层 `peer_lab` 生成，修改源后请重新生成。本视图与原 204 条设备 Mock 归档、27 组设备矩阵相互独立，不代表协议联调或独立 QA 签收。
 
-当前共登记 **29** 项分阶段能力，关联 **472** 个去重 JUnit 测试方法（共 **795** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+当前共登记 **29** 项分阶段能力，关联 **473** 个去重 JUnit 测试方法（共 **796** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
 
 | 当前状态 | 条数 |
 | --- | --- |
@@ -74,4 +74,4 @@
 | 编号与能力 | 模块 | 路径 | rc.4 操作 | 主要实现位置 | 状态 | 验收用例 |
 | --- | --- | --- | --- | --- | --- | --- |
 | `PL-028` 本地模拟下级多上级级联、per-upper 授权映射与撤权隔离 | LOWER | C4、C5 | `createPeer`、`configurePeer`、`applyPeer`、`peerPower`、`lowerRegistration`、`registrations`、`query`、`queryResult`、`remotePtz`、`subscribe`、`subscriptionControl`、`alarm`、`play`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-028](../acceptance/peer-lab-cases.md#tc-pl-028)（7 方法 / 7 次） |
-| `PL-029` RFC 3261 SIP-over-TCP 分帧、服务端/客户端隔离与媒体传输解耦 | TCP | C1、C2、C3、C4、C5、C6 | `configurePeer`、`peerPower`、`registration`、`registrations`、`query`、`play`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/SipTcpTransport.java` | 已实现，待独立 QA | [TC-PL-029](../acceptance/peer-lab-cases.md#tc-pl-029)（9 方法 / 9 次） |
+| `PL-029` RFC 3261 SIP-over-TCP 分帧、服务端/客户端隔离与媒体传输解耦 | TCP | C1、C2、C3、C4、C5、C6 | `configurePeer`、`peerPower`、`registration`、`registrations`、`query`、`play`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/SipTcpTransport.java` | 已实现，待独立 QA | [TC-PL-029](../acceptance/peer-lab-cases.md#tc-pl-029)（10 方法 / 10 次） |

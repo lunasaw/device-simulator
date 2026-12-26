@@ -713,8 +713,31 @@ public final class PeerService {
         }
         publish(rec, next);
         if (!change.pending && !restart && "GB_LOWER".equals(next.active.path("role").asText())) {
-            previousBindings.forEach((upperId, before) -> AuthorityChange.compare(
-                    next.sceneId, next.peerId, before, next.bindingsByUpper.get(upperId), authorityObserver));
+            previousBindings.forEach((upperId, before) -> {
+                AuthorityChange.compare(
+                        next.sceneId, next.peerId, before, next.bindingsByUpper.get(upperId), authorityObserver);
+                // Also revoke per-channel authority when a sharedSource remaps sourceDeviceId/sourceChannelId
+                // under the same (channelId, gbId) on a still-registered binding.
+                if ("REGISTERED".equals(before.path("state").asText())
+                        && next.bindingsByUpper.containsKey(upperId)
+                        && "REGISTERED".equals(next.bindingsByUpper.get(upperId).path("state").asText())) {
+                    JsonNode prevUp = findUpperEntry(rec.active, upperId);
+                    JsonNode nextUp = findUpperEntry(next.active, upperId);
+                    if (prevUp != null && nextUp != null) {
+                        var oldGrants = PeerConfiguration.resolveLowerSharedChannels(rec.peerId, rec.active, prevUp);
+                        var newGrants = PeerConfiguration.resolveLowerSharedChannels(next.peerId, next.active, nextUp);
+                        for (var og : oldGrants) {
+                            boolean sameCodeRetained = newGrants.stream()
+                                    .anyMatch(ng -> ng.channelId().equals(og.channelId()) && ng.sharedCode().equals(og.sharedCode()));
+                            boolean exactRetained = newGrants.stream().anyMatch(ng -> ng.equals(og));
+                            if (sameCodeRetained && !exactRetained) {
+                                authorityObserver.accept(new AuthorityChange(
+                                        next.sceneId, "GB28181", next.peerId, upperId, og.channelId(), null, null));
+                            }
+                        }
+                    }
+                }
+            });
         }
         return success(target, change.pending ? "PENDING" : "APPLIED");
     }
@@ -1383,18 +1406,26 @@ public final class PeerService {
             }
             String identity = up.path("gbId").asText(rec.active.path("gbId").asText());
             boolean credChanged = false;
+            boolean transportChanged = false;
             if (previousActive != null) {
                 JsonNode prevUp = findUpperEntry(previousActive, pid);
-                if (prevUp != null && !Objects.equals(prevUp.path("credentialRef").asText(null),
-                        up.path("credentialRef").asText(null))) {
-                    credChanged = true;
+                if (prevUp != null) {
+                    if (!Objects.equals(prevUp.path("credentialRef").asText(null),
+                            up.path("credentialRef").asText(null))) {
+                        credChanged = true;
+                    }
+                    String prevTr = prevUp.path("transport").asText(previousActive.at("/network/transport").asText("UDP"));
+                    String currTr = up.path("transport").asText(rec.active.at("/network/transport").asText("UDP"));
+                    if (!Objects.equals(prevTr, currTr)) {
+                        transportChanged = true;
+                    }
                 }
             }
             boolean identityChanged = b.has("gbId") && !identity.equals(b.path("gbId").asText());
             if (!"READY".equals(rec.state) || b.path("generation").asLong(-1) != rec.generation) {
                 b.put("state", "IDLE").put("heartbeat", "NONE");
                 b.remove(List.of("issue", "lastAckAt", "leaseId", "expiresAt", "lastHeartbeatAt", "upperGeneration"));
-            } else if (identityChanged || credChanged) {
+            } else if (identityChanged || credChanged || transportChanged) {
                 if (!"MANUAL_OFF".equals(b.path("state").asText())) b.put("state", "IDLE");
                 b.put("heartbeat", "NONE");
                 b.remove(List.of("issue", "lastAckAt", "leaseId", "expiresAt", "lastHeartbeatAt", "upperGeneration"));

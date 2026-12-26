@@ -363,7 +363,7 @@ class SipTcpTransportAndSignalingTest {
                     SCENE, labId, playBody));
             String sessionId = playOp.path("sessionId").asText();
             ObjectNode sess = app.labs().getSession(SCENE, sessionId);
-            assertThat(validator.validate(app.catalog().schema("DS2Session"), sess)).isEmpty();
+            assertThat(new OpenApiSchemaValidator(app.catalog()).validate(app.catalog().schema("DS2Session"), sess)).isEmpty();
             assertThat(sess.path("state").asText()).isEqualTo("ACTIVE");
             assertThat(sess.path("transport").asText()).isEqualTo("UDP"); // Media stays UDP, never inferred as TCP!
             assertThat(sess.path("mediaEngine").asText()).isEqualTo("BUILTIN");
@@ -416,7 +416,10 @@ class SipTcpTransportAndSignalingTest {
             awaitCondition(() -> !devGw.isTcpConnected(devId, bindingId)
                     && peerGw.upperRegisteredCount(upperId) == 0, 3000);
             assertThat(devGw.activeTcpConnectionId(devId, bindingId)).isNull();
-            assertThat(app.peers().registrations(SCENE, upperId).get(0).at("/state/state").asText()).isEqualTo("EXPIRED");
+            List<ObjectNode> regsAfterDrop = app.peers().registrations(SCENE, upperId);
+            assertThat(regsAfterDrop).hasSize(1);
+            assertThat(regsAfterDrop.get(0).path("origin").asText()).isEqualTo("LOCAL_DEVICE");
+            assertThat(regsAfterDrop.get(0).at("/state/state").asText()).isEqualTo("EXPIRED");
 
             // Explicit reconnect via REGISTER establishes a BRAND NEW connection with new connectionId & leaseId
             ObjectNode regOp = awaitOp(app, app.devices().registration(app.operations(), "reconn-1", "fp-rc1",
@@ -450,6 +453,15 @@ class SipTcpTransportAndSignalingTest {
             assertThat(connId3).isNotBlank().isNotEqualTo(connId2);
             assertThat(devGw.isTcpConnected(devId, bindingId)).isTrue();
             assertThat(peerGw.upperRegisteredCount(upperId)).isEqualTo(1);
+
+            // Clean UNREGISTER (Expires=0) must not leave a phantom DYNAMIC_EXTERNAL ghost row
+            ObjectNode unregOp = awaitOp(app, app.devices().registration(app.operations(), "unreg-1", "fp-ur1",
+                    SCENE, devId, bindingId, obj().put("action", "UNREGISTER")));
+            assertThat(unregOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            List<ObjectNode> regsAfterUnreg = app.peers().registrations(SCENE, upperId);
+            assertThat(regsAfterUnreg).hasSize(1);
+            assertThat(regsAfterUnreg.get(0).path("origin").asText()).isEqualTo("LOCAL_DEVICE");
+            assertThat(regsAfterUnreg.get(0).at("/state/state").asText()).isEqualTo("MANUAL_OFF");
         }
         assertThat(reg.openSocketCount()).isZero();
     }
@@ -706,6 +718,123 @@ class SipTcpTransportAndSignalingTest {
             }
         }
         assertThat(appReg.openSocketCount()).isZero();
+    }
+
+    @Test
+    void c4LocalGbLowerSipTcpClosedLoopWithSamePortUdpCoexistenceAndNoGhostRows(@TempDir Path dir) throws Exception {
+        LoopbackProtocolRegistry reg;
+        try (V2Application app = V2Application.withLoopbackAdapters(dir, "siptcp-lower", "tok", "page", false, new Properties())) {
+            reg = app.adapterBundle().registry();
+            LoopbackPeerProtocolGateway peerGw = (LoopbackPeerProtocolGateway) app.adapterBundle().peerGateway();
+
+            // Coexist a UDP GB_UPPER and a TCP GB_UPPER on the EXACT same port number
+            int sharedPort = findFreePort();
+            ObjectNode udpUpperCfg = obj().put("name", "同端口UDP上级").put("source", "LOCAL").put("role", "GB_UPPER")
+                    .put("gbId", "34020000002000000811").put("password", SECRET);
+            udpUpperCfg.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1")
+                    .put("sipPort", sharedPort).put("transport", "UDP");
+            String udpUpperId = app.peers().createPeerDirectly(SCENE, udpUpperCfg, true);
+
+            ObjectNode tcpUpperCfg = obj().put("name", "同端口TCP上级").put("source", "LOCAL").put("role", "GB_UPPER")
+                    .put("gbId", "34020000002000000812").put("password", SECRET);
+            tcpUpperCfg.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1")
+                    .put("sipPort", sharedPort).put("transport", "TCP");
+            String tcpUpperId = app.peers().createPeerDirectly(SCENE, tcpUpperCfg, true);
+
+            // Create local source device whose channel will be cascaded through GB_LOWER
+            ObjectNode srcReq = obj().put("templateId", "ptz").put("startNow", true);
+            srcReq.putObject("overrides").putArray("protocols").add("GB28181");
+            srcReq.withObject("/overrides").putArray("uppers");
+            String srcDevId = app.devices().createDeviceDirectly(SCENE, srcReq, null);
+
+            // Omitting network.transport (defaults to UDP) while setting uppers[0].transport=TCP MUST be rejected
+            ObjectNode omittedNetLower = obj().put("name", "省略传输冲突下级").put("source", "LOCAL").put("role", "GB_LOWER")
+                    .put("gbId", "34020000002010000810").put("password", SECRET);
+            omittedNetLower.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1");
+            omittedNetLower.putArray("sharedSources").addObject()
+                    .put("channelId", "CH1").put("deviceId", srcDevId).put("sourceChannelId", "C1")
+                    .put("gbId", "34020000001310000811");
+            omittedNetLower.putArray("uppers").addObject().put("peerId", tcpUpperId).put("transport", "TCP");
+            assertThatThrownBy(() -> app.peers().createPeerDirectly(SCENE, omittedNetLower, false))
+                    .isInstanceOf(V2Exception.class)
+                    .satisfies(ex -> assertThat(((V2Exception) ex).code).isEqualTo("UNSUPPORTED"));
+
+            // Create LOCAL GB_LOWER with SIP TCP (shares port number with UDP upper — no UDP BindException!)
+            ObjectNode tcpLowerCfg = obj().put("name", "TCP级联下级").put("source", "LOCAL").put("role", "GB_LOWER")
+                    .put("gbId", "34020000002010000812").put("password", SECRET);
+            tcpLowerCfg.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1")
+                    .put("transport", "TCP");
+            tcpLowerCfg.putArray("sharedSources").addObject()
+                    .put("channelId", "CH1").put("deviceId", srcDevId).put("sourceChannelId", "C1")
+                    .put("gbId", "34020000001310000812");
+            tcpLowerCfg.putArray("uppers").addObject().put("peerId", tcpUpperId).put("transport", "TCP");
+            String lowerId = app.peers().createPeerDirectly(SCENE, tcpLowerCfg, true);
+            String lowerBindId = app.peers().getPeer(SCENE, lowerId).at("/status/bindings/0/bindingId").asText();
+
+            // Register GB_LOWER over real SIP TCP; UDP upper on same port must receive ZERO registration
+            ObjectNode regOp = awaitOp(app, app.peers().lowerRegistration(app.operations(), "lower-tcp-reg", "fp-ltr",
+                    SCENE, lowerId, lowerBindId, obj().put("action", "REGISTER")));
+            assertThat(regOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            assertThat(peerGw.upperRegisteredCount(udpUpperId)).isZero();
+            assertThat(peerGw.upperRegisteredCount(tcpUpperId)).isEqualTo(1);
+            assertThat(peerGw.upperActiveTcpConnectionCount(tcpUpperId)).isEqualTo(1);
+
+            List<ObjectNode> tcpRegs = app.peers().registrations(SCENE, tcpUpperId);
+            assertThat(tcpRegs).hasSize(1);
+            assertThat(tcpRegs.get(0).path("origin").asText()).isEqualTo("LOCAL_LOWER");
+            assertThat(tcpRegs.get(0).path("transport").asText()).isEqualTo("TCP");
+            assertThat(tcpRegs.get(0).at("/state/state").asText()).isEqualTo("REGISTERED");
+
+            // Open C4 lab (LOCAL GB_LOWER <-> LOCAL GB_UPPER over SIP TCP) and run Catalog, PTZ, Play/Stop (independent UDP media)
+            ObjectNode pair = obj().put("protocol", "GB28181").put("channelId", "CH1");
+            pair.putObject("initiator").put("kind", "PEER").put("id", lowerId).put("sceneId", SCENE);
+            pair.putObject("responder").put("kind", "PEER").put("id", tcpUpperId).put("sceneId", SCENE);
+            String labId = app.labs().openLabDirectly(SCENE, "V-LOWER-TCP", pair);
+
+            ObjectNode catOp = awaitOp(app, app.labs().query(app.operations(), "lower-tcp-cat", "fp-ltc",
+                    SCENE, labId, obj().put("type", "CATALOG")));
+            assertThat(catOp.path("state").asText()).isEqualTo("SUCCEEDED");
+
+            ObjectNode ptzOp = awaitOp(app, app.labs().remotePtz(app.operations(), "lower-tcp-ptz", "fp-ltp",
+                    SCENE, labId, obj().put("action", "MOVE").put("pan", 0.5).put("tilt", 0.0).put("zoom", 0.0)));
+            assertThat(ptzOp.path("state").asText()).isEqualTo("SUCCEEDED");
+
+            ObjectNode playBody = obj().put("observationMs", 3000);
+            playBody.putObject("media").put("type", "LIVE").put("stream", "MAIN");
+            ObjectNode playOp = awaitOp(app, app.labs().play(app.operations(), "lower-tcp-play", "fp-ltpl",
+                    SCENE, labId, playBody));
+            assertThat(playOp.path("state").asText()).isIn("SUCCEEDED", "UNCONFIRMED");
+            String sessionId = playOp.path("sessionId").asText();
+            ObjectNode sess = app.labs().getSession(SCENE, sessionId);
+            assertThat(new OpenApiSchemaValidator(app.catalog()).validate(app.catalog().schema("DS2Session"), sess)).isEmpty();
+            assertThat(sess.path("state").asText()).isEqualTo("ACTIVE");
+            assertThat(sess.path("transport").asText()).isEqualTo("UDP");
+            assertThat(sess.path("receiver").path("packets").asLong()).isGreaterThan(0L);
+
+            ObjectNode stopOp = awaitOp(app, app.labs().stopSession(app.operations(), "lower-tcp-stop", "fp-lts",
+                    SCENE, sessionId));
+            assertThat(stopOp.path("state").asText()).isEqualTo("SUCCEEDED");
+
+            // Source device alarm forwards over SIP TCP to TCP upper with shared code
+            var physField = V2Application.class.getDeclaredField("physical");
+            physField.setAccessible(true);
+            var physical = (io.github.lunasaw.devicesimulator.v2.domain.PhysicalStateService) physField.get(app);
+            int alarmsBefore = app.peers().registrations(SCENE, tcpUpperId).get(0).path("alarmCount").asInt();
+            ObjectNode alarmOp = awaitOp(app, physical.alarm(app.operations(), "lower-tcp-alarm", "fp-lta",
+                    SCENE, srcDevId, "C1", obj().put("action", "TRIGGER").put("type", "MOTION")));
+            assertThat(alarmOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            awaitCondition(() -> app.peers().registrations(SCENE, tcpUpperId).get(0).path("alarmCount").asInt() > alarmsBefore, 3000);
+
+            // Clean UNREGISTER (Expires=0) must retire TCP connection without creating a DYNAMIC_EXTERNAL ghost row
+            ObjectNode unregOp = awaitOp(app, app.peers().lowerRegistration(app.operations(), "lower-tcp-unreg", "fp-ltu",
+                    SCENE, lowerId, lowerBindId, obj().put("action", "UNREGISTER")));
+            assertThat(unregOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            List<ObjectNode> regsAfterUnreg = app.peers().registrations(SCENE, tcpUpperId);
+            assertThat(regsAfterUnreg).hasSize(1);
+            assertThat(regsAfterUnreg.get(0).path("origin").asText()).isEqualTo("LOCAL_LOWER");
+            assertThat(regsAfterUnreg.get(0).at("/state/state").asText()).isEqualTo("MANUAL_OFF");
+        }
+        assertThat(reg.openSocketCount()).isZero();
     }
 
     // ==================== Helpers ====================

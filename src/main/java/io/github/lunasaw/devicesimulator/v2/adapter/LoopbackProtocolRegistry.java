@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -264,7 +265,9 @@ public final class LoopbackProtocolRegistry {
 
     private final Map<String, GbDeviceEndpoint> gbDevices = new ConcurrentHashMap<>();
     private final Map<TcpSourceKey, InetSocketAddress> gbDeviceTcpSources = new ConcurrentHashMap<>();
+    private final Map<TcpSourceKey, Set<InetSocketAddress>> gbDeviceTcpKnownSources = new ConcurrentHashMap<>();
     private final Map<TcpSourceKey, InetSocketAddress> gbLowerTcpSources = new ConcurrentHashMap<>();
+    private final Map<TcpSourceKey, Set<InetSocketAddress>> gbLowerTcpKnownSources = new ConcurrentHashMap<>();
     private final Map<String, OnvifDeviceEndpoint> onvifDevices = new ConcurrentHashMap<>();
     private volatile Map<String, ? extends OnvifClientRuntime> onvifClients;
     private final Map<String, PeerEndpoint> peers = new ConcurrentHashMap<>();
@@ -378,7 +381,9 @@ public final class LoopbackProtocolRegistry {
 
     void registerGbDeviceTcpSource(String deviceId, String upperPeerId, long generation, InetSocketAddress localAddr) {
         if (deviceId != null && upperPeerId != null && localAddr != null) {
-            gbDeviceTcpSources.put(new TcpSourceKey(deviceId, upperPeerId, generation), localAddr);
+            TcpSourceKey key = new TcpSourceKey(deviceId, upperPeerId, generation);
+            gbDeviceTcpSources.put(key, localAddr);
+            gbDeviceTcpKnownSources.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet()).add(localAddr);
         }
     }
 
@@ -396,6 +401,7 @@ public final class LoopbackProtocolRegistry {
 
     void unregisterAllGbDeviceTcpSources(String deviceId, long generation) {
         gbDeviceTcpSources.keySet().removeIf(k -> k.ownerId().equals(deviceId) && k.generation() == generation);
+        gbDeviceTcpKnownSources.keySet().removeIf(k -> k.ownerId().equals(deviceId) && k.generation() == generation);
     }
 
     InetSocketAddress gbDeviceTcpSource(String deviceId, String upperPeerId, long generation) {
@@ -403,20 +409,49 @@ public final class LoopbackProtocolRegistry {
                 : gbDeviceTcpSources.get(new TcpSourceKey(deviceId, upperPeerId, generation));
     }
 
-    boolean matchesGbDeviceTcpSource(String deviceId, String upperPeerId, long generation, String host, int port) {
+    boolean matchesActiveGbDeviceTcpSource(String deviceId, String upperPeerId, long generation, String host, int port) {
         InetSocketAddress src = gbDeviceTcpSource(deviceId, upperPeerId, generation);
         return src != null && src.getAddress() != null && src.getPort() == port
                 && src.getAddress().getHostAddress().equals(host);
     }
 
+    boolean matchesGbDeviceTcpSource(String deviceId, String upperPeerId, long generation, String host, int port) {
+        if (matchesActiveGbDeviceTcpSource(deviceId, upperPeerId, generation, host, port)) return true;
+        if (deviceId == null || upperPeerId == null || host == null) return false;
+        Set<InetSocketAddress> known = gbDeviceTcpKnownSources.get(new TcpSourceKey(deviceId, upperPeerId, generation));
+        if (known == null) return false;
+        for (InetSocketAddress src : known) {
+            if (src != null && src.getAddress() != null && src.getPort() == port
+                    && src.getAddress().getHostAddress().equals(host)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void registerGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation, InetSocketAddress localAddr) {
         if (lowerPeerId != null && upperPeerId != null && localAddr != null) {
-            gbLowerTcpSources.put(new TcpSourceKey(lowerPeerId, upperPeerId, generation), localAddr);
+            TcpSourceKey key = new TcpSourceKey(lowerPeerId, upperPeerId, generation);
+            gbLowerTcpSources.put(key, localAddr);
+            gbLowerTcpKnownSources.computeIfAbsent(key, k -> ConcurrentHashMap.newKeySet()).add(localAddr);
+        }
+    }
+
+    void unregisterGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation) {
+        if (lowerPeerId != null && upperPeerId != null) {
+            gbLowerTcpSources.remove(new TcpSourceKey(lowerPeerId, upperPeerId, generation));
+        }
+    }
+
+    void unregisterGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation, InetSocketAddress expected) {
+        if (lowerPeerId != null && upperPeerId != null && expected != null) {
+            gbLowerTcpSources.remove(new TcpSourceKey(lowerPeerId, upperPeerId, generation), expected);
         }
     }
 
     void unregisterAllGbLowerTcpSources(String lowerPeerId, long generation) {
         gbLowerTcpSources.keySet().removeIf(k -> k.ownerId().equals(lowerPeerId) && k.generation() == generation);
+        gbLowerTcpKnownSources.keySet().removeIf(k -> k.ownerId().equals(lowerPeerId) && k.generation() == generation);
     }
 
     InetSocketAddress gbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation) {
@@ -424,10 +459,24 @@ public final class LoopbackProtocolRegistry {
                 : gbLowerTcpSources.get(new TcpSourceKey(lowerPeerId, upperPeerId, generation));
     }
 
-    boolean matchesGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation, String host, int port) {
+    boolean matchesActiveGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation, String host, int port) {
         InetSocketAddress src = gbLowerTcpSource(lowerPeerId, upperPeerId, generation);
         return src != null && src.getAddress() != null && src.getPort() == port
                 && src.getAddress().getHostAddress().equals(host);
+    }
+
+    boolean matchesGbLowerTcpSource(String lowerPeerId, String upperPeerId, long generation, String host, int port) {
+        if (matchesActiveGbLowerTcpSource(lowerPeerId, upperPeerId, generation, host, port)) return true;
+        if (lowerPeerId == null || upperPeerId == null || host == null) return false;
+        Set<InetSocketAddress> known = gbLowerTcpKnownSources.get(new TcpSourceKey(lowerPeerId, upperPeerId, generation));
+        if (known == null) return false;
+        for (InetSocketAddress src : known) {
+            if (src != null && src.getAddress() != null && src.getPort() == port
+                    && src.getAddress().getHostAddress().equals(host)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public GbDeviceEndpoint findGbDeviceByGbId(String gbId) {

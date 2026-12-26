@@ -596,7 +596,8 @@ final class UpperRegistrationTable {
 
         private void notifyEvent() throws Exception {
             if (!addressed() || !serverId.equals(LoopbackSipSupport.toUser(request)) || previous == null
-                    || !previous.active() || !previous.route.source().equals(tx.source())) {
+                    || !previous.active() || !previous.route.source().equals(tx.source())
+                    || !Objects.equals(previous.route.connectionId(), tx.connectionId())) {
                 reply(Response.FORBIDDEN);
                 return;
             }

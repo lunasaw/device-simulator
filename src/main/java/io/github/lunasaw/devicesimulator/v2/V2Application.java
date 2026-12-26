@@ -414,7 +414,7 @@ public final class V2Application implements AutoCloseable {
                 String msg = "Cascade Alarm " + (type == null || type.isBlank() ? alarmId : type)
                         + " -> " + d.state() + (d.sipStatus() != null ? " (SIP " + d.sipStatus() + ")" : "");
                 timeline.append(sceneId, lowerTarget, upperTarget, observation, "SIP", msg,
-                        "NOTIFY", opId, labId, null, d.bindingId().isBlank() ? null : d.bindingId(), null, null,
+                        "NOTIFY", opId, null, null, d.bindingId().isBlank() ? null : d.bindingId(), null, null,
                         "alarm-" + alarmId + "-" + f.lowerPeerId(), d.rawRedacted(), d.elapsedMs(), fields);
             }
         });
