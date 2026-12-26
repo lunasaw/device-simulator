@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.v2.peer;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.http.CursorCodec;
 import io.github.lunasaw.devicesimulator.v2.http.V2Router;
@@ -13,7 +14,7 @@ public final class M4Routes {
         router.register("peers", ctx -> M1Routes.paged(cursors, "peers:" + ctx.pathParam("sceneId"), ctx,
                 peers.listPeers(ctx.pathParam("sceneId"), ctx.query("source"), ctx.query("role"),
                         ctx.query("state"), ctx.query("name")).stream()
-                        .map(peer -> (com.fasterxml.jackson.databind.node.ObjectNode) peer.path("status")).toList()));
+                        .map(peer -> (ObjectNode) peer.path("status")).toList()));
 
         router.register("peer", ctx -> peers.getPeer(ctx.pathParam("sceneId"), ctx.pathParam("peerId")));
 

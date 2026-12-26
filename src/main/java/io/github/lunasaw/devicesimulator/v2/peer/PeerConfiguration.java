@@ -110,6 +110,9 @@ final class PeerConfiguration {
                 }
             }
             ports.validateNetworkConfig(net, "/network");
+            if ("SHARED_LISTENER".equals(net.path("mode").asText())) {
+                throw V2Exception.unprocessable("UNSUPPORTED", "当前国标测试端不支持共享信令监听", "请使用独立端口");
+            }
             String bind = net.path("bindIp").asText();
             String advertised = policy.resolveAdvertisedIp(bind, net);
             net.put("advertisedIp", advertised);

@@ -312,8 +312,9 @@ public final class PeerService {
     }
 
     private static String impact(PeerRecord rec, ObjectNode body) {
-        return rec.sceneId + ":" + rec.peerId + ":" + rec.revision + ":" + rec.generation + ":" + rec.state
-                + ":" + StrictJson.sha256Hex(StrictJson.canonical(body));
+        // APPLY may advance only the active revision while a listener is stopped.
+        return rec.sceneId + ":" + rec.peerId + ":" + rec.revision + ":" + rec.activeRevision + ":" + rec.applyState
+                + ":" + rec.generation + ":" + rec.state + ":" + StrictJson.sha256Hex(StrictJson.canonical(body));
     }
 
     private static void checkRevision(PeerRecord rec, Long ifMatch, ObjectNode body, boolean resolve) {
@@ -457,7 +458,7 @@ public final class PeerService {
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
                 if ("STOP".equals(action)) stopPeerLocked(rec);
-                else if ("START".equals(action)) startPeerLocked(rec);
+                else if ("START".equals(action) || !"READY".equals(rec.state)) startPeerLocked(rec);
                 else switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
                 return success(target, "APPLIED");
             }
@@ -725,8 +726,7 @@ public final class PeerService {
                 try {
                     startPeerLocked(rec);
                 } catch (V2Exception unavailable) {
-                    rec.state = "FAILED";
-                    rec.issue = unavailable.toIssueNode();
+                    // Individual failures are visible on status.issue. Start the remaining listeners.
                 }
             }
         }
@@ -872,12 +872,8 @@ public final class PeerService {
         for (var map : byScene.values()) {
             for (var rec : map.values()) {
                 if (!"READY".equals(rec.state) || !isSipPeerRole(rec.active.path("role").asText())) continue;
+                if (!inheritsChangedSettings(rec, nextSettings)) continue;
                 var next = prepared(rec, rec.active, rec.activeSecret, nextSettings);
-                var prior = prepared(rec, rec.active, rec.activeSecret, defaults);
-                int currentPort = rec.running.at("/network/sipPort").asInt();
-                boolean outsideRange = !rec.active.path("network").has("sipPort")
-                        && (currentPort < next.range().first() || currentPort > next.range().last());
-                if (!outsideRange && next.effective().equals(prior.effective())) continue;
                 previewPort(rec, next);
                 changed.add(rec);
             }
@@ -906,9 +902,34 @@ public final class PeerService {
         }
     }
 
+    private static boolean inheritsChangedSettings(PeerRecord rec, ObjectNode settings) {
+        JsonNode configured = rec.active.path("network");
+        JsonNode running = rec.running.path("network");
+        if (!rec.active.has("version") && !settings.path("gbVersion").asText("2016").equals(rec.running.path("version").asText())) {
+            return true;
+        }
+        if (!configured.has("sipPort")) {
+            int port = running.path("sipPort").asInt();
+            var range = new ResourceRegistry.AutoPort(settings, null);
+            if (port < range.first() || port > range.last()) return true;
+        }
+        if (configured.has("bindIp")) return false;
+        JsonNode defaults = settings.path("network");
+        String bind = defaults.path("bindIp").asText("127.0.0.1");
+        if (!bind.equals(running.path("bindIp").asText())) return true;
+        String advertised = defaults.path("advertisedIp").asText("0.0.0.0".equals(bind) ? "127.0.0.1" : bind);
+        return !configured.has("advertisedIp") && !advertised.equals(running.path("advertisedIp").asText());
+    }
+
     private void startPeerLocked(PeerRecord rec) {
         if ("READY".equals(rec.state)) return;
-        switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
+        try {
+            switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
+        } catch (V2Exception unavailable) {
+            rec.state = "FAILED";
+            rec.issue = unavailable.toIssueNode();
+            throw unavailable;
+        }
     }
 
     private static boolean isSipPeerRole(String role) {

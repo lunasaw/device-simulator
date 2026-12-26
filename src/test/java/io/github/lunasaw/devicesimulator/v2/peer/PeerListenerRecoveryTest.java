@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.v2.peer;
 import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackProtocolRegistry;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.SettingsService;
 import org.junit.jupiter.api.Test;
 
@@ -136,7 +137,7 @@ class PeerListenerRecoveryTest extends PeerConfigFixture {
         open();
         assertThatThrownBy(() -> create(upper().put("credentialRef", "gb-local-default")))
                 .isInstanceOf(V2Exception.class).extracting("code").isEqualTo("MISSING_REFERENCE");
-        var credentials = new io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy(properties);
+        var credentials = new DeploymentPolicy(properties);
         assertThat(credentials.hasReadyCredential("gb-local-default")).isFalse();
     }
 }

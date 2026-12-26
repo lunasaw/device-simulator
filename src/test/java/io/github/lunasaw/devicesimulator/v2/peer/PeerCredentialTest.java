@@ -1,7 +1,6 @@
 package io.github.lunasaw.devicesimulator.v2.peer;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import org.junit.jupiter.api.Test;
 
