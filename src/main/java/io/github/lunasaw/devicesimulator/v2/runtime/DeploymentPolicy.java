@@ -22,10 +22,29 @@ public final class DeploymentPolicy {
     private final Map<String, String> credentialFiles = new HashMap<>();
     private final Map<String, ObjectNode> endpoints = new ConcurrentHashMap<>();
     private final boolean allowPrivate;
+    private final Boolean allowOpenRegistration;
+    private final boolean allowNoAuth;
+    private final Map<String, Set<String>> registrationLists = new HashMap<>();
     private final String updatedAt = StrictJson.nowUtc();
 
     public DeploymentPolicy(Properties props) {
         this.allowPrivate = Boolean.parseBoolean(props.getProperty("v2.allowPrivate", "false"));
+        String open = props.getProperty("v2.allowOpenRegistration");
+        this.allowOpenRegistration = open == null ? null : Boolean.parseBoolean(open);
+        this.allowNoAuth = Boolean.parseBoolean(props.getProperty("v2.allowNoAuth", "false"));
+        for (String key : props.stringPropertyNames()) {
+            if (!key.startsWith("v2.allowlist.")) continue;
+            Set<String> ids = new LinkedHashSet<>();
+            for (String part : props.getProperty(key).split(",", -1)) {
+                String id = part.strip();
+                if (!id.matches("[0-9]{20}")) {
+                    ids.clear();
+                    break;
+                }
+                ids.add(id);
+            }
+            if (!ids.isEmpty()) registrationLists.put(key.substring("v2.allowlist.".length()), Set.copyOf(ids));
+        }
         // Always include built-in local lab credential aliases
         addCredential("gb-local-default", "本地测试上级默认凭据", "GB28181", "LOCAL", true, null);
         addCredential("onvif-local-default", "本地 ONVIF 默认凭据", "ONVIF", "LOCAL", true, null);
@@ -140,6 +159,37 @@ public final class DeploymentPolicy {
         if (c == null || !c.path("ready").asBoolean(false)) return false;
         if ("gb-local-default".equals(credentialRef) || "onvif-local-default".equals(credentialRef)) return true;
         return readCredentialFile(credentialRef) != null;
+    }
+
+    /** Resolve an explicit alias for this protocol and deployment scope, without fallback. */
+    public String requireCredential(String ref, String protocol, String scope) {
+        ObjectNode c = credentials.get(ref);
+        if (c != null && c.path("ready").asBoolean(false)
+                && Set.of(protocol, "ANY").contains(c.path("protocol").asText())
+                && Set.of(scope, "ANY").contains(c.path("scope").asText())) {
+            String value = readCredentialFile(ref);
+            if (value != null) return value;
+            if ("onvif-local-default".equals(ref) && credentialFiles.get(ref) == null) return null;
+        }
+        throw V2Exception.unprocessable("MISSING_REFERENCE", "指定凭据不存在、失效或与对象不匹配", "确认协议、使用范围和部署凭据文件");
+    }
+
+    /** OPEN never grants anonymous access. An empty result here always means authorized OPEN. */
+    public Set<String> registrationIds(ObjectNode cfg, boolean loopback) {
+        if ("ALLOWLIST".equals(cfg.path("registrationPolicy").asText())) {
+            Set<String> ids = registrationLists.get(cfg.path("allowlistRef").asText());
+            if (ids == null) throw V2Exception.unprocessable("MISSING_REFERENCE",
+                    "上级准入清单不存在、为空或包含无效编码", "配置有效的 v2.allowlist 清单");
+            return ids;
+        }
+        if (!(allowOpenRegistration == null ? loopback : allowOpenRegistration)) {
+            throw V2Exception.targetDenied("部署未授权此监听地址开放注册");
+        }
+        return Set.of();
+    }
+
+    public void requireNoAuthAllowed() {
+        if (!allowNoAuth) throw V2Exception.targetDenied("部署未授权免鉴权注册");
     }
 
     // Never cache file contents or assume readiness persists between preview and execution.

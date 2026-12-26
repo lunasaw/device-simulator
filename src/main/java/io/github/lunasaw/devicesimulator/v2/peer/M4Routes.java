@@ -12,7 +12,8 @@ public final class M4Routes {
     public static void register(V2Router router, OperationEngine ops, CursorCodec cursors, PeerService peers) {
         router.register("peers", ctx -> M1Routes.paged(cursors, "peers:" + ctx.pathParam("sceneId"), ctx,
                 peers.listPeers(ctx.pathParam("sceneId"), ctx.query("source"), ctx.query("role"),
-                        ctx.query("state"), ctx.query("search"))));
+                        ctx.query("state"), ctx.query("name")).stream()
+                        .map(peer -> (com.fasterxml.jackson.databind.node.ObjectNode) peer.path("status")).toList()));
 
         router.register("peer", ctx -> peers.getPeer(ctx.pathParam("sceneId"), ctx.pathParam("peerId")));
 

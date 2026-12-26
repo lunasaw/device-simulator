@@ -94,7 +94,7 @@ class SceneTemplateProvisioningTest {
                     assertThat(sc.path("peerCount").asInt()).as("%s peerCount", tpl).isEqualTo(spec.peers());
 
                     JsonNode devs = getJson(client, base + "/sim/v2/scenes/" + sceneId + "/devices", runId).path("items");
-                    JsonNode prs = getJson(client, base + "/sim/v2/scenes/" + sceneId + "/peers", runId).path("items");
+                    JsonNode prs = peerDetails(client, base, sceneId, runId, validator, catalog);
                     JsonNode recs = getJson(client, base + "/sim/v2/scenes/" + sceneId + "/recipes", runId).path("items");
                     JsonNode tasks = getJson(client, base + "/sim/v2/tasks?sceneId=" + sceneId, runId).path("items");
                     assertThat(devs).hasSize(spec.devices());
@@ -236,7 +236,7 @@ class SceneTemplateProvisioningTest {
                     assertThat(copySc.path("peerCount").asInt()).isEqualTo(specs.get(tpl).peers());
                     JsonNode srcDevs = getJson(client, base + "/sim/v2/scenes/" + srcId + "/devices", runId).path("items");
                     JsonNode copyDevs = getJson(client, base + "/sim/v2/scenes/" + copyId + "/devices", runId).path("items");
-                    JsonNode copyPrs = getJson(client, base + "/sim/v2/scenes/" + copyId + "/peers", runId).path("items");
+                    JsonNode copyPrs = peerDetails(client, base, copyId, runId, validator, catalog);
                     Set<String> copyDevIds = new HashSet<>();
                     copyDevs.forEach(d -> copyDevIds.add(d.path("status").path("deviceId").asText()));
                     Set<String> copyPeerIds = new HashSet<>();
@@ -580,6 +580,20 @@ class SceneTemplateProvisioningTest {
         List<String> out = new ArrayList<>();
         arr.forEach(n -> out.add(n.asText()));
         return out;
+    }
+
+    private static JsonNode peerDetails(HttpClient client, String base, String sceneId, String runId,
+                                        OpenApiSchemaValidator validator, OpenApiCatalog catalog) throws Exception {
+        String url = base + "/sim/v2/scenes/" + sceneId + "/peers";
+        JsonNode page = getJson(client, url, runId);
+        assertThat(validator.validate(catalog.schema("DS2PeersPage"), page)).isEmpty();
+        var peers = StrictJson.arr();
+        for (JsonNode status : page.required("items")) {
+            JsonNode peer = getJson(client, url + "/" + status.required("peerId").asText(), runId);
+            assertThat(peer.path("status")).isEqualTo(status);
+            peers.add(peer);
+        }
+        return peers;
     }
 
     private static List<String> peerRoles(JsonNode peers) {
