@@ -34,6 +34,8 @@ class LocalGbLabWireTest {
              var app = new V2Application(dir, "run-1", "test", "page", false, sip.registry.deploymentProps(),
                      new LoopbackDeviceProtocolGateway(sip.registry), sip.gateway,
                      PreviewStreamGateway.defaultSyntheticGateway(), MediaSessionGateway.defaultLocalGateway(), Clock.systemUTC())) {
+            sip.registry.setGbUpperResolver((deviceId, peerId, credentialRef) ->
+                    app.peers().resolveGbUpper(app.devices().findSceneIdForDevice(deviceId), peerId, credentialRef));
             var cfg = config().put("name", "Upper").put("authMode", "NONE");
             cfg.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1").put("sipPort", 5060);
             String upper = app.peers().createPeerDirectly("S1", cfg, true);

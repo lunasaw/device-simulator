@@ -51,6 +51,8 @@ class LowerAdmissionTest {
             var request = peers.lowerRegistration(ops, "register", "register", "S1", lower, binding, obj().put("action", "REGISTER"));
             var op = ops.awaitTerminal(request.required("operationId").asText(), 5000);
             var state = peers.getPeer("S1", lower).at("/status/bindings/0");
+            assertThat(schema.validate(app.catalog().schema("DS2Binding"), state)).isEmpty();
+            assertThat(schema.validate(app.catalog().schema("DS2Operation"), op)).isEmpty();
             if (kind.equals("badCredential") || kind.equals("busy")) {
                 String error = kind.equals("busy") ? "REJECTED" : "AUTH_FAILED";
                 assertThat(op.path("state").asText()).isEqualTo("FAILED");

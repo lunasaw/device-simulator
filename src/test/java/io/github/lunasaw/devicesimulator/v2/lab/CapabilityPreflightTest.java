@@ -62,9 +62,10 @@ class CapabilityPreflightTest extends PeerLabFixture {
         outbound.clear();
         var cap = capability(Map.of("sceneId", SCENE, "deviceId", ids.get(IPC),
                 "peerId", ids.get(UPPER), "action", "quickPair"));
-        rejected("quickPair", null, quick("GB28181", "GB_UPPER", target(IPC)), 422, "PRECONDITION");
+        rejected("quickPair", null, quick("GB28181", "GB_UPPER", target(IPC)), 409, "AMBIGUOUS");
         assertThat(cap.path("available").asBoolean()).isFalse();
-        assertThat(cap.path("code").asText()).isEqualTo("PRECONDITION");
+        assertThat(cap.path("code").asText()).isEqualTo("AMBIGUOUS");
+        assertThat(outbound).isEmpty();
         assertThat(labs.listLabs(SCENE, VIEW, null)).isEmpty();
     }
 

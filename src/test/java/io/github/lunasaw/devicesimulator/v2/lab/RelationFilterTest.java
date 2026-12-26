@@ -13,6 +13,7 @@ import static io.github.lunasaw.devicesimulator.v2.http.StrictJson.obj;
 import static io.github.lunasaw.devicesimulator.v2.lab.PeerLabFixture.End.*;
 import static io.github.lunasaw.devicesimulator.v2.lab.PeerLabFixture.Route.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RelationFilterTest extends PeerLabFixture {
     private final HashSet<String> accepted = new HashSet<>();
@@ -92,6 +93,21 @@ class RelationFilterTest extends PeerLabFixture {
         assertThat(rows("sessions", Map.of("channelId", C1.channel, "labId", live, "active", "true"))).hasSize(1);
         assertThat(rows("sessions", Map.of("taskId", "T5"))).isEmpty();
         assertThat(rows("sessions", Map.of("active", "false"))).isEmpty();
+    }
+
+    @Test
+    void unboundQuickPairRequiresExplicitChoiceAndUsesTheContractConflictCode() throws Exception {
+        app.peers().createPeerDirectly(SCENE, config("LOCAL", "GB_UPPER").put("gbId", "34020000002000000799"), true);
+        var selection = obj().put("viewId", VIEW).put("protocol", "GB28181").put("role", "GB_UPPER");
+        selection.set("target", target(SPARE));
+        assertThatThrownBy(() -> write("quickPair", null, selection))
+                .isInstanceOf(io.github.lunasaw.devicesimulator.v2.http.V2Exception.class)
+                .extracting("code").isEqualTo("AMBIGUOUS");
+        var result = read("capabilities", Map.of("action", "quickPair", "sceneId", SCENE, "deviceId", ids.get(SPARE),
+                "protocol", "GB28181", "role", "GB_UPPER")).at("/items/0");
+        assertThat(result.path("available").asBoolean()).isFalse();
+        assertThat(result.path("code").asText()).isEqualTo("AMBIGUOUS");
+        assertThat(labs.listLabs(SCENE, VIEW, null)).isEmpty();
     }
 
     @Test

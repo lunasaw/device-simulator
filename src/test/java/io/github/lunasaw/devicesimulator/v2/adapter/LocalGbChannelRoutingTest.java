@@ -51,6 +51,11 @@ class LocalGbChannelRoutingTest {
     @BeforeEach void start() throws Exception {
         sip = new UpperSipFixture();
         sip.startNone();
+        sip.registry.setGbUpperResolver((deviceId, peerId, credentialRef) -> {
+            var endpoint = sip.registry.peer(peerId);
+            if (!"D1".equals(deviceId) || !"U1".equals(peerId) || endpoint == null || credentialRef != null) return null;
+            return new LoopbackProtocolRegistry.GbUpper(false, null, endpoint.serverId(), null);
+        });
         wire = sip.useSocket(SOURCE.getPort());
         device = new LoopbackDeviceProtocolGateway(sip.registry);
         device.attachStateBridge(bridge);
