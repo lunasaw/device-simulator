@@ -77,6 +77,7 @@ abstract class PeerLabFixture {
     final List<String> outbound = new ArrayList<>();
     final List<Boolean> receiverFlags = new ArrayList<>();
     boolean queryTimeout;
+    java.util.function.Consumer<PeerProtocolGateway.UpperEvent> upperEvents = ignored -> {};
     private OpenApiSchemaValidator validator;
     private int requests;
 
@@ -260,8 +261,13 @@ abstract class PeerLabFixture {
         }
 
         @Override
+        public void onUpperEvent(java.util.function.Consumer<UpperEvent> callback) {
+            upperEvents = callback;
+        }
+
+        @Override
         public List<ObjectNode> registrations(String upper, long generation) {
-            if (!upper.equals(ids.get(UPPER)) || !ids.containsKey(EXT_LOWER)) return List.of();
+            if (!upper.equals(ids.get(UPPER)) || !ids.containsKey(EXT_LOWER) || !ids.containsKey(EXT_DEVICE)) return List.of();
             return List.of(snapshot(Route.C3, upper, generation), snapshot(Route.C6, upper, generation));
         }
 
