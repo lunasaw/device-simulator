@@ -882,7 +882,7 @@ public final class PeerService {
                 policy.validateTargetRef(cfg.path("targetRef").asText());
             } else if (cfg.has("address")) {
                 JsonNode a = cfg.path("address");
-                policy.validateOnvifAddress(a.path("host").asText(), a.path("port").asInt(),
+                policy.validateOnvifAddress(a.path("ip").asText(), a.path("port").asInt(),
                         a.path("scheme").asText("HTTP"), a.path("path").asText("/onvif/device_service"));
             }
         } else if (isSipPeerRole(cfg.path("role").asText()) && cfg.has("network")) {

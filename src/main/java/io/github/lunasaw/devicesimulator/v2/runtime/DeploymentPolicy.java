@@ -166,7 +166,7 @@ public final class DeploymentPolicy {
 
     public void validateOnvifAddress(String host, int port, String scheme, String path) {
         if (!Ipv4Literal.matches(host)) {
-            throw V2Exception.invalidInput("ONVIF 地址必须为合法 IPv4", "/address/host");
+            throw V2Exception.invalidInput("ONVIF 地址必须为合法 IPv4", "/address/ip");
         }
         if (port < 1 || port > 65535) {
             throw V2Exception.invalidInput("ONVIF 端口超出范围", "/address/port");
