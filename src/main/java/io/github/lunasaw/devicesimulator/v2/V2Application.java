@@ -170,6 +170,7 @@ public final class V2Application implements AutoCloseable {
 
         wireCrossServiceHooks();
         wireAdapterBridges();
+        peers.startConfiguredPeers();
         settings.setSettingsValidator(cfg -> {
             List<ObjectNode> issues = new ArrayList<>();
             String ip = cfg.path("network").path("bindIp").asText("").strip();

@@ -21,6 +21,7 @@ public final class DeploymentPolicy {
     private final Map<String, ObjectNode> credentials = new LinkedHashMap<>();
     private final Map<String, String> credentialFiles = new HashMap<>();
     private final Map<String, ObjectNode> endpoints = new ConcurrentHashMap<>();
+    private final Map<String, String> endpointCredentials = new HashMap<>();
     private final boolean allowPrivate;
     private final Boolean allowOpenRegistration;
     private final boolean allowNoAuth;
@@ -66,6 +67,7 @@ public final class DeploymentPolicy {
                     .put("address", host + ":" + port)
                     .put("credentialReady", true);
             ep.putArray("credentialRefs").add(credRef);
+            if (pwFile != null) endpointCredentials.put(alias, credRef);
             String diagUrl = props.getProperty(p + "diagnosticViewUrl");
             if (diagUrl != null && !diagUrl.isBlank()) {
                 ep.put("diagnosticViewUrl", diagUrl.strip());
@@ -114,7 +116,11 @@ public final class DeploymentPolicy {
                     .put("address", props.getProperty(p + "address", "127.0.0.1:5060"))
                     .put("credentialReady", Boolean.parseBoolean(props.getProperty(p + "credentialReady", "true")));
             String cRef = props.getProperty(p + "credentialRef");
-            if (cRef != null && !cRef.isBlank()) ep.putArray("credentialRefs").add(cRef);
+            endpointCredentials.remove(ref);
+            if (cRef != null && !cRef.isBlank()) {
+                ep.putArray("credentialRefs").add(cRef);
+                endpointCredentials.put(ref, cRef);
+            }
             String diagUrl = props.getProperty(p + "diagnosticViewUrl");
             if (diagUrl != null && !diagUrl.isBlank()) ep.put("diagnosticViewUrl", diagUrl.strip());
             if (props.containsKey(p + "embedSupport")) ep.put("embedSupport", props.getProperty(p + "embedSupport"));
@@ -172,6 +178,17 @@ public final class DeploymentPolicy {
             if ("onvif-local-default".equals(ref) && credentialFiles.get(ref) == null) return null;
         }
         throw V2Exception.unprocessable("MISSING_REFERENCE", "指定凭据不存在、失效或与对象不匹配", "确认协议、使用范围和部署凭据文件");
+    }
+
+    /** No alias means no supplied secret. A configured but unreadable alias is a hard failure. */
+    public String externalGbCredential(String targetRef) {
+        validateTargetRef(targetRef);
+        String ref = endpointCredentials.get(targetRef);
+        if (ref == null) return null;
+        if (!endpoints.get(targetRef).path("credentialReady").asBoolean()) {
+            throw V2Exception.unprocessable("MISSING_REFERENCE", "目标凭据未启用", "检查部署凭据状态");
+        }
+        return requireCredential(ref, "GB28181", "EXTERNAL");
     }
 
     /** OPEN never grants anonymous access. An empty result here always means authorized OPEN. */
@@ -261,9 +278,20 @@ public final class DeploymentPolicy {
     }
 
     public void validateTargetRef(String targetRef) {
-        if (!endpoints.containsKey(targetRef)) {
-            throw V2Exception.targetDenied("目标不在部署允许范围内: " + targetRef);
+        ObjectNode endpoint = endpoints.get(targetRef);
+        if (endpoint == null) throw V2Exception.targetDenied("目标不在部署允许范围内");
+        String address = endpoint.path("address").asText();
+        boolean socket = address.matches("[A-Za-z0-9.-]+:[0-9]{1,5}");
+        if (socket || publicHttpUrl(address)) {
+            try {
+                URI uri = URI.create(socket ? "sip://" + address : address);
+                int port = uri.getPort();
+                if (isHostAllowed(uri.getHost()) && ((!socket && port == -1) || (port >= 1 && port <= 65535))) return;
+            } catch (IllegalArgumentException malformed) {
+                // Never echo a deployment address in an error.
+            }
         }
+        throw V2Exception.targetDenied("目标别名的网络地址或端口未获部署授权");
     }
 
     public void validateOnvifAddress(String host, int port, String scheme, String path) {

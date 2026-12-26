@@ -81,6 +81,8 @@ public final class PeerService {
     private final ResourceRegistry ports;
     private final PeerProtocolGateway gateway;
     private final Map<String, Map<String, PeerRecord>> byScene = new LinkedHashMap<>();
+    // Survives reloadFromDisk for the lifetime of this run. Old callbacks may outlive a restore.
+    private final Map<String, Long> lastGenerations = new HashMap<>();
     private final AtomicLong peerSeq = new AtomicLong();
     private final AtomicLong bindSeq = new AtomicLong();
 
@@ -141,7 +143,7 @@ public final class PeerService {
             }
             byScene.put(sid, map);
         }
-        peerSeq.set(max);
+        peerSeq.accumulateAndGet(max, Math::max);
     }
 
     public synchronized int countPeers(String sceneId) {
@@ -191,8 +193,7 @@ public final class PeerService {
         if (peers == null || peers.isMissingNode()) return;
         if (!peers.isArray()) throw V2Exception.invalidInput("场景测试端必须为数组", "/peers");
         for (JsonNode node : peers) {
-            configuration.checkImport(node);
-            ObjectNode cfg = configuration.sanitized((ObjectNode) node, "P1", null, false);
+            ObjectNode cfg = configuration.sanitized(configuration.checkImport(node), "P1", null, false);
             configuration.prepare("import", cfg, null, defaults);
         }
     }
@@ -711,9 +712,38 @@ public final class PeerService {
         return out;
     }
 
+    /** Called once after wiring adapter bridges. A backup restore never opens listeners. */
+    public synchronized void startConfiguredPeers() {
+        for (var peers : byScene.values()) {
+            for (PeerRecord rec : peers.values()) {
+                if (!"LOCAL".equals(rec.active.path("source").asText()) || !rec.active.path("autoStart").asBoolean()) continue;
+                try {
+                    startPeerLocked(rec);
+                } catch (V2Exception unavailable) {
+                    rec.state = "FAILED";
+                }
+            }
+        }
+    }
+
     public synchronized void startScenePeers(String sceneId) {
-        for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
-            if ("LOCAL".equals(rec.active.path("source").asText())) startPeerLocked(rec);
+        List<PeerRecord> started = new ArrayList<>();
+        try {
+            for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
+                if (!"LOCAL".equals(rec.active.path("source").asText()) || "READY".equals(rec.state)) continue;
+                startPeerLocked(rec);
+                started.add(rec);
+            }
+        } catch (RuntimeException failure) {
+            Collections.reverse(started);
+            for (PeerRecord rec : started) {
+                try {
+                    stopPeerLocked(rec);
+                } catch (RuntimeException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
         }
     }
 
@@ -927,7 +957,7 @@ public final class PeerService {
 
     private void launch(PeerRecord rec, ObjectNode effective, PeerProtocolGateway.Launch launch) {
         String role = effective.path("role").asText();
-        rec.generation++;
+        rec.generation = lastGenerations.merge(rec.peerId, 1L, Long::sum);
         try {
             gateway.startPeer(rec.peerId, role, effective.deepCopy(), rec.generation, launch);
             if (isSipPeerRole(role)) {
@@ -1009,7 +1039,7 @@ public final class PeerService {
         try {
             var launch = prepared(rec, cfg, secretId, defaults).launch();
             if (launch.secret() != null || cfg.has("credentialRef")) return true;
-            if (cfg.has("targetRef")) {
+            if (cfg.has("targetRef") && !cfg.path("role").asText().startsWith("GB_")) {
                 ObjectNode endpoint = policy.endpoint(cfg.path("targetRef").asText());
                 return endpoint != null && endpoint.path("credentialReady").asBoolean();
             }
@@ -1022,6 +1052,7 @@ public final class PeerService {
     private ObjectNode configView(PeerRecord rec, ObjectNode cfg, String secretId) {
         ObjectNode out = cfg.deepCopy();
         if (cfg.path("role").asText().startsWith("GB_")) {
+            if ("LOCAL".equals(cfg.path("source").asText())) PeerConfiguration.applyGbDefaults(out);
             out.put("passwordConfigured", secretId != null);
             out.put("credentialReady", credentialReady(rec, cfg, secretId));
         }

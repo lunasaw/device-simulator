@@ -29,8 +29,15 @@ final class PeerConfiguration {
         this.runId = runId;
     }
 
-    void checkImport(JsonNode input) {
-        validator.validateOrThrow(catalog.schema("DS2ImportedPeer"), input);
+    ObjectNode checkImport(JsonNode input) {
+        // Scene imports carry an old ID, callers may already have resolved the envelope.
+        if (input.has("config")) {
+            validator.validateOrThrow(catalog.schema("DS2SceneDocument").at("/properties/peers/items"), input);
+            input = input.get("config");
+        } else {
+            validator.validateOrThrow(catalog.schema("DS2ImportedPeer"), input);
+        }
+        return (ObjectNode) input;
     }
 
     /** A single compatibility path for the pre-rc.4 internal, inert loopback test target. */
@@ -105,11 +112,8 @@ final class PeerConfiguration {
             loopback = bind.startsWith("127.") && advertised.startsWith("127.");
             if (!effective.has("version")) effective.put("version", defaults.path("gbVersion").asText("2016"));
             checkSupport(effective);
-            if (!effective.has("realm")) effective.put("realm", cfg.path("gbId").asText().substring(0, 10));
-            if (!effective.has("responsePolicy")) effective.put("responsePolicy", "STANDARD");
+            applyGbDefaults(effective);
             if (upper) {
-                if (!effective.has("registrationPolicy")) effective.put("registrationPolicy", "OPEN");
-                if (!effective.has("authMode")) effective.put("authMode", "DIGEST");
                 allowed = policy.registrationIds(effective, loopback);
             } else {
                 var seen = new java.util.HashSet<String>();
@@ -131,6 +135,9 @@ final class PeerConfiguration {
                 String aliasSecret = policy.requireCredential(ref, gb ? "GB28181" : "ONVIF", source);
                 if (secret == null && gb) secret = aliasSecret;
             }
+            if (!local && gb && secret == null && cfg.has("targetRef")) {
+                secret = policy.externalGbCredential(cfg.path("targetRef").asText());
+            }
             if (local && gb && secret == null) {
                 if (!loopback || cfg.has("authMode") || cfg.has("registrationPolicy") || cfg.has("realm")) {
                     throw V2Exception.unprocessable("MISSING_REFERENCE", "国标凭据缺失", "提供口令或有效的部署凭据别名");
@@ -139,6 +146,15 @@ final class PeerConfiguration {
             }
         }
         return new Prepared(effective, new PeerProtocolGateway.Launch(sceneId, runId, secret, allowed));
+    }
+
+    static void applyGbDefaults(ObjectNode cfg) {
+        if (!cfg.has("realm")) cfg.put("realm", cfg.path("gbId").asText().substring(0, 10));
+        if (!cfg.has("responsePolicy")) cfg.put("responsePolicy", "STANDARD");
+        if ("GB_UPPER".equals(cfg.path("role").asText())) {
+            if (!cfg.has("registrationPolicy")) cfg.put("registrationPolicy", "OPEN");
+            if (!cfg.has("authMode")) cfg.put("authMode", "DIGEST");
+        }
     }
 
     private void validateExternal(ObjectNode cfg) {
