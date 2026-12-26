@@ -205,7 +205,7 @@ public final class SettingsService {
             persistLocked();
             runtime.bumpInstanceRevision();
             ObjectNode issue = V2Exception.of(200, "APPLY_FAILED",
-                    "应用设置失败，已回退至原有效配置: " + ex.getMessage(),
+                    "应用设置失败，已回退至原有效配置: " + ex.getClass().getSimpleName(),
                     "APPLY", true, "检查占用端口与网络配置后以最新 revision 重试").toIssueNode();
             ObjectNode res = StrictJson.obj().put("state", "FAILED").put("effect", "ROLLED_BACK");
             res.set("target", target.deepCopy());
@@ -272,7 +272,7 @@ public final class SettingsService {
             persistLocked();
             runtime.bumpInstanceRevision();
             ObjectNode issue = V2Exception.of(200, "APPLY_FAILED",
-                    "应用待生效设置失败，已回退原配置并生成新版本: " + ex.getMessage(),
+                    "应用待生效设置失败，已回退原配置并生成新版本: " + ex.getClass().getSimpleName(),
                     "APPLY", true, "检查占用端口与配置冲突后重试").toIssueNode();
             ObjectNode res = StrictJson.obj().put("state", "FAILED").put("effect", "ROLLED_BACK");
             res.set("target", target.deepCopy());

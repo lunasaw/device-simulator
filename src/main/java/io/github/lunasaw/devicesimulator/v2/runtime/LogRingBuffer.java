@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.v2.runtime;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
 import java.util.ArrayDeque;
@@ -8,25 +9,9 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.regex.Pattern;
 
 /** Bounded in-memory log ring buffer with monotonic sequence numbers and automatic secret redaction. */
 public final class LogRingBuffer {
-    private static final Pattern DIGEST_AUTH_PATTERN = Pattern.compile(
-            "(?i)(authorization\\s*:\\s*digest\\s+)[^;\\r\\n]+");
-    private static final Pattern AUTH_HEADER_PATTERN = Pattern.compile(
-            "(?i)(authorization\\s*:\\s*[^\\s:=]+\\s+)[^\\r\\n,;]+");
-    private static final Pattern COOKIE_HEADER_PATTERN = Pattern.compile(
-            "(?i)((?:set-)?cookie\\s*[:=]\\s*)[^\\r\\n]+");
-    private static final Pattern JSON_SECRET_PATTERN = Pattern.compile(
-            "(?i)(\"[^\"]*(?:password|passwd|pwd|secret|token|authorization|credential|cookie|set-cookie|apikey|api_key|api-key|jsessionid|sessionid|密码|口令)[^\"]*\"\\s*:\\s*\")([^\"]*)(\")");
-    private static final Pattern ESCAPED_JSON_SECRET_PATTERN = Pattern.compile(
-            "(?i)(\\\\\"(?:(?!\\\\\").)*(?:password|passwd|pwd|secret|token|authorization|credential|cookie|set-cookie|apikey|api_key|api-key|jsessionid|sessionid|密码|口令)(?:(?!\\\\\").)*\\\\\"\\s*:\\s*\\\\\")((?:(?!\\\\\").)*)(\\\\\")");
-    private static final Pattern URL_CRED_PATTERN = Pattern.compile(
-            "(?i)((?:https?|rtsp|sip|sips)://)([^:@/\\s]+):([^@/\\s]+)(@)");
-    private static final Pattern KV_SECRET_PATTERN = Pattern.compile(
-            "(?i)((?:password|passwd|pwd|secret|token|authorization|credential|set-cookie|cookie|apikey|api_key|api-key|jsessionid|sessionid|密码|口令)\\s*[=:：]\\s*)(\\\\\"(?:(?!\\\\\").)*\\\\\"|\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|[^\\s,;\"']+)");
-
     private final int maxEntries;
     private final Deque<ObjectNode> ring = new ArrayDeque<>();
     private final AtomicLong seq = new AtomicLong(0);
@@ -45,7 +30,7 @@ public final class LogRingBuffer {
                 .put("level", normalizeLevel(level))
                 .put("at", StrictJson.nowUtc())
                 .put("message", safeMsg);
-        if (target != null) entry.set("target", target.deepCopy());
+        if (target != null) entry.set("target", Redaction.clean(target));
         if (operationId != null && !operationId.isBlank()) entry.put("operationId", operationId);
         if (sessionId != null && !sessionId.isBlank()) entry.put("sessionId", sessionId);
         ring.addLast(entry);
@@ -78,15 +63,7 @@ public final class LogRingBuffer {
     }
 
     public static String redact(String raw) {
-        if (raw == null) return "";
-        String s = URL_CRED_PATTERN.matcher(raw).replaceAll("$1$2:***$4");
-        s = DIGEST_AUTH_PATTERN.matcher(s).replaceAll("$1***");
-        s = AUTH_HEADER_PATTERN.matcher(s).replaceAll("$1***");
-        s = COOKIE_HEADER_PATTERN.matcher(s).replaceAll("$1***");
-        s = JSON_SECRET_PATTERN.matcher(s).replaceAll("$1***$3");
-        s = ESCAPED_JSON_SECRET_PATTERN.matcher(s).replaceAll("$1***$3");
-        s = KV_SECRET_PATTERN.matcher(s).replaceAll("$1***");
-        return s;
+        return Redaction.text(raw);
     }
 
     private static String normalizeLevel(String level) {

@@ -25,7 +25,7 @@ public final class V2Exception extends RuntimeException {
                        boolean retryable, String next, String effect, String field,
                        ObjectNode target, List<String> evidenceIds, ArrayNode changes,
                        Long currentRevision, String operationId) {
-        super(message);
+        super(Redaction.text(message));
         this.httpStatus = httpStatus;
         this.code = code;
         this.phase = phase;
@@ -156,7 +156,7 @@ public final class V2Exception extends RuntimeException {
         if (changes != null) err.set("changes", changes.deepCopy());
         if (currentRevision != null) err.put("currentRevision", currentRevision);
         if (operationId != null && !operationId.isEmpty()) err.put("operationId", operationId);
-        return root;
+        return Redaction.clean(root);
     }
 
     public ObjectNode toIssueNode() {
@@ -175,6 +175,6 @@ public final class V2Exception extends RuntimeException {
         if (changes != null) err.set("changes", changes.deepCopy());
         if (currentRevision != null) err.put("currentRevision", currentRevision);
         if (operationId != null && !operationId.isEmpty()) err.put("operationId", operationId);
-        return err;
+        return Redaction.clean(err);
     }
 }

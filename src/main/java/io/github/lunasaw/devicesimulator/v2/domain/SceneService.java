@@ -6,8 +6,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.RevisionGuard;
+import io.github.lunasaw.devicesimulator.v2.http.OpenApiCatalog;
+import io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidator;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.InstanceRuntime;
 import io.github.lunasaw.devicesimulator.v2.runtime.SettingsService;
 import io.github.lunasaw.devicesimulator.v2.store.StagedFileStore;
@@ -267,11 +271,57 @@ public final class SceneService {
         });
     }
 
+    /** Check portable input before creating any objects. Only pass peer configs to the creation hook. */
+    private void prepareImport(ObjectNode doc) {
+        if (!doc.equals(Redaction.clean(doc)) || doc.findValue("address") != null
+                || doc.findValue("registrationRef") != null
+                || doc.findValue("leaseId") != null || doc.findValue("registrations") != null) {
+            throw V2Exception.invalidInput("场景文件不能包含直连地址、口令、登录态或临时注册信息", "/fileId");
+        }
+        if (!doc.has("peers")) return;
+        if (!doc.path("peers").isArray()) throw V2Exception.invalidInput("测试端必须为数组", "/peers");
+        var catalog = OpenApiCatalog.load();
+        var validator = new OpenApiSchemaValidator(catalog);
+        var policy = new DeploymentPolicy(runtime.deploymentProps());
+        ArrayNode configs = StrictJson.arr();
+        for (JsonNode peer : doc.path("peers")) {
+            String pointer = "/peers/" + configs.size();
+            // Also accept the original flat form, with the same restricted schema.
+            JsonNode config = peer;
+            if (peer.has("config")) {
+                if (peer.size() != 2 || !peer.path("peerId").isTextual()) {
+                    throw V2Exception.invalidInput("测试端条目仅允许 peerId 和 config", pointer);
+                }
+                config = peer.path("config");
+                pointer += "/config";
+            }
+            if (!validator.validate(catalog.schema("DS2ImportedPeer"), config).isEmpty()) {
+                throw V2Exception.invalidInput("测试端仅允许导入可移植配置，外部目标须使用别名", pointer);
+            }
+            ObjectNode cfg = (ObjectNode) config;
+            if ("EXTERNAL".equals(cfg.path("source").asText())) {
+                ObjectNode endpoint = policy.endpoint(cfg.path("targetRef").asText());
+                if (endpoint == null || !endpoint.path("role").equals(cfg.path("role"))) {
+                    throw V2Exception.targetDenied("外部目标别名或角色未获部署授权");
+                }
+            } else {
+                cfg.remove("autoStart");
+            }
+            configs.add(cfg);
+        }
+        doc.set("peers", configs);
+    }
+
     public ObjectNode previewImport(ObjectNode body, String bodyFp) {
         String fileId = body.path("fileId").asText();
         byte[] raw = files.readStaged(fileId, "SCENE");
         ObjectNode doc = StrictJson.parseRequestObject(raw, StagedFileStore.MAX_DECODED_BYTES);
         List<ObjectNode> issues = new ArrayList<>();
+        try {
+            prepareImport(doc);
+        } catch (V2Exception ex) {
+            issues.add(ex.toIssueNode());
+        }
         if (!"2".equals(doc.path("formatVersion").asText())) {
             issues.add(V2Exception.invalidInput("仅支持 formatVersion=2 的场景导入文件", "/formatVersion").toIssueNode());
         }
@@ -287,13 +337,15 @@ public final class SceneService {
 
     public ObjectNode executeImport(OperationEngine ops, String requestId, String fingerprint, String planId, ObjectNode body) {
         ObjectNode target = StrictJson.obj().put("kind", "SCENE").put("id", "import");
+        ObjectNode doc = StrictJson.obj();
         return ops.submit(requestId, fingerprint, "importScene", List.of(target), () -> {
             String fileId = body.path("fileId").asText();
             byte[] raw = files.readStaged(fileId, "SCENE");
             plans.verify(planId, "importScene", fingerprint, "import:" + fileId + ":" + StrictJson.sha256Hex(raw), false);
+            // Use exactly the verified bytes in the worker, even if the staged file changes or expires.
+            doc.setAll(StrictJson.parseRequestObject(raw, StagedFileStore.MAX_DECODED_BYTES));
+            prepareImport(doc);
         }, handle -> {
-            byte[] raw = files.readStaged(body.path("fileId").asText(), "SCENE");
-            ObjectNode doc = StrictJson.parseRequestObject(raw, StagedFileStore.MAX_DECODED_BYTES);
             String name = body.has("name") ? body.path("name").asText() : doc.path("name").asText("导入场景");
             String mode = body.path("identity").asText("REALLOCATE");
             String newId;

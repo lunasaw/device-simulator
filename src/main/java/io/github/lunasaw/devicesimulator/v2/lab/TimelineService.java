@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.v2.lab;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
@@ -92,6 +93,7 @@ public final class TimelineService {
             if (correlation != null) ev.put("correlation", correlation);
             if (raw != null) ev.put("raw", raw);
 
+            ev = Redaction.clean(ev);
             log.ring.addLast(ev);
             while (log.ring.size() > MAX_EVENTS_PER_SCENE) {
                 ObjectNode dropped = log.ring.removeFirst();
