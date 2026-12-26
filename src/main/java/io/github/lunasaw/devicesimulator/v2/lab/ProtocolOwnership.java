@@ -13,10 +13,16 @@ import java.util.function.Consumer;
  * but transport cleanup is never performed under the device or peer monitor.
  */
 final class ProtocolOwnership {
-    record Scope(String scene, String protocol, String managed, String controller, String channel, String lease) {
-        static Scope of(LabPairPolicy.Pair pair, String channel) {
-            return new Scope(pair.scene(), pair.protocol(), pair.managed().id(), pair.controller().id(), channel,
-                    pair.registration() == null ? null : pair.registration().path("leaseId").asText(null));
+    record Scope(String scene, String protocol, String managed, String controller, String channel, String lease,
+                 String binding, long managedGeneration, long controllerGeneration, String sharedCode) {
+        static Scope of(LabPairPolicy.Route route) {
+            var pair = route.pair();
+            var state = route.binding();
+            String lease = pair.registration() == null ? null : pair.registration().path("leaseId").asText(null);
+            return new Scope(pair.scene(), pair.protocol(), pair.managed().id(), pair.controller().id(), route.channel(),
+                    state == null ? lease : state.path("leaseId").asText(lease),
+                    state == null ? null : state.path("bindingId").asText(null),
+                    pair.managed().generation(), pair.controller().generation(), route.sharedCode());
         }
 
         boolean matches(AuthorityChange change) {
@@ -45,7 +51,18 @@ final class ProtocolOwnership {
 
     void check(String id) {
         Claim claim = claimed.get(id);
-        if (claim != null && claim.revoked) throw V2Exception.expired("会话对应的授权已撤回");
+        if (claim == null || claim.revoked) throw V2Exception.expired("会话对应的授权已撤回");
+    }
+
+    void check(String id, LabPairPolicy.Route current) {
+        Claim claim = claimed.get(id);
+        if (claim == null || claim.revoked || !claim.scope.equals(Scope.of(current))) {
+            throw V2Exception.expired("协议身份、通道或租约已变更");
+        }
+    }
+
+    boolean outstanding(String scene) {
+        return claimed.values().stream().anyMatch(claim -> claim.scope.scene().equals(scene));
     }
 
     void revoke(AuthorityChange change, OperationEngine operations, Consumer<String> retire) {

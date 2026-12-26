@@ -19,6 +19,7 @@ import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
 import io.github.lunasaw.devicesimulator.v2.store.StagedFileStore;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -64,6 +65,7 @@ public final class LabService {
     ) {}
 
     private final InstanceRuntime runtime;
+    private final Clock clock;
     private final PlanEngine plans;
     private final SceneService scenes;
     private final DeviceService devices;
@@ -79,6 +81,9 @@ public final class LabService {
     private record SubscriptionLink(String peerId, String deviceId, String subscriptionRef, String sceneId, String labId,
                                     boolean gb, long controllerGeneration, long managedGeneration) {
         String protocol() { return gb ? "SIP" : "SOAP"; }
+        SubscriptionLink renewed(String reference) {
+            return new SubscriptionLink(peerId, deviceId, reference, sceneId, labId, gb, controllerGeneration, managedGeneration);
+        }
     }
 
     private final Map<String, LabRecord> labs = new ConcurrentHashMap<>();
@@ -87,8 +92,10 @@ public final class LabService {
     private final Map<String, ObjectNode> queryResults = new ConcurrentHashMap<>();
     private final ProtocolOwnership ownership = new ProtocolOwnership();
     private final Map<String, ObjectNode> sessions = new ConcurrentHashMap<>();
+    private final Set<String> mediaReleased = ConcurrentHashMap.newKeySet();
     private final Map<String, ObjectNode> subscriptions = new ConcurrentHashMap<>();
     private final Map<String, SubscriptionLink> subscriptionLinks = new ConcurrentHashMap<>();
+    private final Set<String> retiring = ConcurrentHashMap.newKeySet();
     private final Map<String, List<ObjectNode>> notificationsBySub = new ConcurrentHashMap<>();
     private final Map<String, ObjectNode> captures = new ConcurrentHashMap<>();
 
@@ -101,6 +108,13 @@ public final class LabService {
     public LabService(InstanceRuntime runtime, PlanEngine plans, SceneService scenes, DeviceService devices,
                       PhysicalStateService physical, PeerService peers, PreviewService previews,
                       TimelineService timeline, StagedFileStore files, MediaSessionGateway mediaGw) {
+        this(runtime, plans, scenes, devices, physical, peers, previews, timeline, files, mediaGw, Clock.systemUTC());
+    }
+
+    public LabService(InstanceRuntime runtime, PlanEngine plans, SceneService scenes, DeviceService devices,
+                      PhysicalStateService physical, PeerService peers, PreviewService previews,
+                      TimelineService timeline, StagedFileStore files, MediaSessionGateway mediaGw, Clock clock) {
+        this.clock = Objects.requireNonNull(clock);
         this.runtime = runtime;
         this.plans = plans;
         this.scenes = scenes;
@@ -126,6 +140,7 @@ public final class LabService {
         queryResults.clear();
         ownership.clear();
         sessions.clear();
+        mediaReleased.clear();
         subscriptions.clear();
         notificationsBySub.clear();
         captures.clear();
@@ -165,8 +180,8 @@ public final class LabService {
         } else if (lab != null && !lab.sessionIds.contains(id)) {
             throw V2Exception.targetDenied("该会话未关联到指定实验室");
         }
-        ownership.check(id);
-        if (Set.of("STOPPING", "RELEASED").contains(session.path("state").asText())) {
+        if ("PROTOCOL".equals(session.path("source").asText())) ownership.check(id);
+        if (Set.of("STOPPING", "RELEASED", "FAILED").contains(session.path("state").asText())) {
             throw V2Exception.expired("媒体会话已停止");
         }
     }
@@ -181,21 +196,49 @@ public final class LabService {
             release(session.path("sceneId").asText(), id, session);
             return;
         }
-        SubscriptionLink link = subscriptionLinks.remove(id);
         ObjectNode sub = subscriptions.get(id);
-        if (link != null) {
+        if (sub != null) retireSubscription(id, sub, false);
+    }
+
+    /** Fence access before the I/O. An unacknowledged CANCEL remains addressable for retry. */
+    private boolean retireSubscription(String id, ObjectNode sub, boolean expired) {
+        if (!retiring.add(id)) return false;
+        try {
+            SubscriptionLink link;
+            synchronized (sub) {
+                link = subscriptionLinks.get(id);
+                if (link == null) return true;
+                sub.put("state", "EXPIRED");
+            }
             boolean cancelled;
             try {
                 cancelled = cancelLink(link);
             } catch (RuntimeException unavailable) {
                 cancelled = false;
             }
-            if (sub != null) {
-                sub.put("state", cancelled ? "CANCELLED" : "EXPIRED");
-                if (!cancelled) sub.set("issue", V2Exception.expired("授权已失效，无法确认远端退订").toIssueNode());
+            synchronized (sub) {
+                if (cancelled && subscriptionLinks.remove(id, link)) {
+                    sub.put("state", expired ? "EXPIRED" : "CANCELLED");
+                    sub.remove("issue");
+                    ownership.end(id);
+                } else if (!cancelled) {
+                    sub.set("issue", V2Exception.of(409, "RELEASE_PENDING", "远端退订尚未确认", "RELEASE",
+                            true, "按原订阅标识重试取消").toIssueNode());
+                }
             }
-            ownership.end(id);
+            return cancelled;
+        } finally {
+            retiring.remove(id);
         }
+    }
+
+    private void expireSubscription(ObjectNode sub) {
+        synchronized (sub) {
+            if (!"ACTIVE".equals(sub.path("state").asText())
+                    || Instant.parse(sub.path("expiresAt").asText()).isAfter(clock.instant())) return;
+            sub.put("state", "EXPIRED");
+        }
+        retireSubscription(sub.path("subscriptionId").asText(), sub, true);
     }
 
     private boolean isSessionDecoded(String sceneId, String sessionId) {
@@ -314,14 +357,16 @@ public final class LabService {
                 throw V2Exception.targetDenied("仅所属视图可关闭该实验室观察视图");
             }
         }, handle -> {
+            String viewId;
             synchronized (this) {
                 LabRecord l = requireLab(sceneId, labId);
-                l.closedAt = StrictJson.nowUtc();
-                previews.releaseForViewAndLab(sceneId, l.viewId, labId);
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("labId", labId));
+                if (l.closedAt == null) l.closedAt = StrictJson.nowUtc();
+                viewId = l.viewId;
             }
+            previews.releaseForViewAndLab(sceneId, viewId, labId);
+            ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
+            res.set("target", target.deepCopy());
+            return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("labId", labId));
         });
     }
 
@@ -531,23 +576,7 @@ public final class LabService {
             boolean receiverObservable = "BROADCAST".equals(mediaType)
                     ? route.pair().managed().local() : route.pair().controller().local();
 
-            ownership.begin(sessionId, ProtocolOwnership.Scope.of(route.pair(), route.channel()));
-            MediaSessionGateway.Observation obs;
-            try {
-                var current = authorize(sceneId, labId, "play", body);
-                if (current.pair().controller().generation() != route.pair().controller().generation()
-                        || current.pair().managed().generation() != route.pair().managed().generation()
-                        || !Objects.equals(current.sharedCode(), route.sharedCode())) {
-                    throw V2Exception.expired("媒体请求对应的端点或通道已变更");
-                }
-                ownership.check(sessionId);
-                obs = mediaGw.startSession(new MediaSessionGateway.SessionContext(
-                        sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs, receiverObservable));
-            } catch (RuntimeException failed) {
-                ownership.end(sessionId);
-                throw failed;
-            }
-
+            var scope = ProtocolOwnership.Scope.of(route);
             ObjectNode sTarget = route.channelTarget();
             ObjectNode sess = StrictJson.obj()
                     .put("runId", runtime.runId())
@@ -559,17 +588,16 @@ public final class LabService {
                     .put("mediaEngine", body.path("mediaEngine").asText("BUILTIN"))
                     .put("labId", labId)
                     .put("type", mediaType)
-                    .put("state", obs.sessionState())
+                    .put("state", "NEGOTIATING")
                     .put("startedAt", StrictJson.nowUtc())
                     .put("protocol", protocol)
                     .put("transport", body.path("transport").asText("ONVIF".equals(protocol) ? "RTSP_TCP" : "UDP"))
-                    .put("source", "PROTOCOL")
-                    .put("receiverObservation", obs.receiverObservation());
+                    .put("source", "PROTOCOL");
             sess.set("target", sTarget);
             sess.put("peerId", peerId);
             if (route.profileToken() != null) sess.put("profileToken", route.profileToken());
             if (route.binding() != null) sess.put("bindingId", route.binding().path("bindingId").asText());
-            if (l.leaseId != null) sess.put("leaseId", l.leaseId).put("upperGeneration", l.upperGeneration);
+            if (scope.lease() != null) sess.put("leaseId", scope.lease()).put("upperGeneration", scope.controllerGeneration());
             if (mediaInput.has("stream")) sess.put("stream", mediaInput.path("stream").asText());
             if (mediaInput.has("window")) sess.set("window", mediaInput.path("window").deepCopy());
             if (mediaInput.has("rate")) sess.put("rate", mediaInput.path("rate").asDouble());
@@ -579,75 +607,102 @@ public final class LabService {
             else sess.put("direction", "DEVICE_TO_PEER");
 
             ArrayNode stArr = sess.putArray("stages");
-            obs.stages().forEach(st -> stArr.add(st.deepCopy()));
-            if (obs.sender() != null) sess.set("sender", obs.sender().deepCopy());
-            if (obs.receiver() != null) sess.set("receiver", obs.receiver().deepCopy());
-            if ("TALK".equals(mediaType)) {
-                var rev = mediaGw.reverseCounters(sessionId);
-                if (rev != null) {
-                    if (rev.reverseSender() != null) sess.set("reverseSender", rev.reverseSender().deepCopy());
-                    if (rev.reverseReceiver() != null) sess.set("reverseReceiver", rev.reverseReceiver().deepCopy());
-                }
-            }
-            String exportFileId = null;
-            if ("DOWNLOAD".equals(mediaType)) {
-                byte[] mp4 = mediaGw.exportSessionRecordingMp4(sessionId);
-                if (mp4 != null && mp4.length > 0) {
-                    exportFileId = files.createExport("MP4", mp4, Duration.ofMinutes(30));
-                    sess.put("fileId", exportFileId);
-                }
-            }
-            if (obs.issue() != null) sess.set("issue", obs.issue().deepCopy());
-
-            synchronized (this) {
-                sessions.put(sessionId, sess);
-                l.sessionIds.add(sessionId);
+            ownership.begin(sessionId, scope);
+            try {
+                ownership.check(sessionId, authorize(sceneId, labId, "play", body));
+            } catch (RuntimeException denied) {
+                ownership.end(sessionId);
+                throw denied;
             }
             try {
+                var obs = mediaGw.startSession(new MediaSessionGateway.SessionContext(
+                        sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs, receiverObservable));
                 ownership.check(sessionId);
-            } catch (V2Exception revoked) {
-                release(sceneId, sessionId, sess);
-                throw revoked;
-            }
-
-            ObjectNode actor = peerSideTarget(l.pair);
-            ObjectNode recipient = deviceSideTarget(l.pair);
-            List<MediaSessionGateway.WireStep> wireSteps = mediaGw.drainSessionWireSteps(sessionId);
-            List<String> evIds = new ArrayList<>();
-            if (!wireSteps.isEmpty()) {
-                for (MediaSessionGateway.WireStep ws : wireSteps) {
-                    ObjectNode wActor = "DEVICE".equals(ws.actorSide()) ? recipient : actor;
-                    ObjectNode wRecipient = "DEVICE".equals(ws.recipientSide()) ? recipient : actor;
-                    String wPhase = "RTP".equals(ws.protocol()) ? ("SENT".equals(ws.observation()) ? "SEND" : "FIRST_PACKET") : "SIGNAL";
-                    evIds.add(timeline.append(sceneId, wActor, wRecipient,
-                            ws.observation(), ws.protocol(), ws.message(),
-                            wPhase, handle.operationId(), labId, sessionId, sess.path("bindingId").asText(null), null, null,
-                            "sess-" + sessionId, ws.rawRedacted(), ws.elapsedMs(), List.of(),
-                            new TimelineService.Context(null, l.origin, route.pair().sessionGeneration(),
-                                    l.upperGeneration, l.leaseId, "LOCAL_CONTROLLER", ws.checkpoint(), null)));
+                sess.put("state", obs.sessionState()).put("receiverObservation", obs.receiverObservation());
+                obs.stages().forEach(st -> stArr.add(st.deepCopy()));
+                if (obs.sender() != null) sess.set("sender", obs.sender().deepCopy());
+                if (obs.receiver() != null) sess.set("receiver", obs.receiver().deepCopy());
+                if ("TALK".equals(mediaType)) {
+                    var rev = mediaGw.reverseCounters(sessionId);
+                    if (rev != null) {
+                        if (rev.reverseSender() != null) sess.set("reverseSender", rev.reverseSender().deepCopy());
+                        if (rev.reverseReceiver() != null) sess.set("reverseReceiver", rev.reverseReceiver().deepCopy());
+                    }
                 }
-            } else {
-                evIds.add(timeline.append(sceneId, actor, recipient,
-                        "LOCAL", "CONTROL", "Play " + mediaType,
-                        "SIGNAL", handle.operationId(), labId, sessionId, null, null, null, "sess-" + sessionId, null));
+                String exportFileId = null;
+                if ("DOWNLOAD".equals(mediaType)) {
+                    byte[] mp4 = mediaGw.exportSessionRecordingMp4(sessionId);
+                    if (mp4 != null && mp4.length > 0) {
+                        exportFileId = files.createExport("MP4", mp4, Duration.ofMinutes(30));
+                        sess.put("fileId", exportFileId);
+                    }
+                }
+                if (obs.issue() != null) sess.set("issue", obs.issue().deepCopy());
+
+                publishSession(l, sessionId, sess);
+                ownership.check(sessionId);
+
+                ObjectNode actor = peerSideTarget(l.pair);
+                ObjectNode recipient = deviceSideTarget(l.pair);
+                List<MediaSessionGateway.WireStep> wireSteps = mediaGw.drainSessionWireSteps(sessionId);
+                List<String> evIds = new ArrayList<>();
+                if (!wireSteps.isEmpty()) {
+                    for (MediaSessionGateway.WireStep ws : wireSteps) {
+                        ObjectNode wActor = "DEVICE".equals(ws.actorSide()) ? recipient : actor;
+                        ObjectNode wRecipient = "DEVICE".equals(ws.recipientSide()) ? recipient : actor;
+                        String wPhase = "RTP".equals(ws.protocol()) ? ("SENT".equals(ws.observation()) ? "SEND" : "FIRST_PACKET") : "SIGNAL";
+                        evIds.add(timeline.append(sceneId, wActor, wRecipient,
+                                ws.observation(), ws.protocol(), ws.message(),
+                                wPhase, handle.operationId(), labId, sessionId, sess.path("bindingId").asText(null), null, null,
+                                "sess-" + sessionId, ws.rawRedacted(), ws.elapsedMs(), List.of(),
+                                new TimelineService.Context(null, l.origin, route.pair().sessionGeneration(),
+                                        scope.lease() == null ? 0 : scope.controllerGeneration(), scope.lease(),
+                                        "LOCAL_CONTROLLER", ws.checkpoint(), null)));
+                    }
+                } else {
+                    evIds.add(timeline.append(sceneId, actor, recipient,
+                            "LOCAL", "CONTROL", "Play " + mediaType,
+                            "SIGNAL", handle.operationId(), labId, sessionId, null, null, null, "sess-" + sessionId, null));
+                }
+
+                recordAction(l, handle.operationId(), "play", actor, sTarget,
+                        "SIMULATOR", paramsFromBody(body), obs.stages(),
+                        List.of("分别核对信令、发送、首包、解码和呈现的可观测证据"), sessionId, evIds, null);
+
+                String opState = obs.issue() == null ? "SUCCEEDED"
+                        : "OBSERVATION_MISSING".equals(obs.issue().path("code").asText()) ? "UNCONFIRMED" : "FAILED";
+                ObjectNode res = StrictJson.obj().put("state", opState).put("effect", "APPLIED");
+                res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", sessionId).put("sceneId", sceneId));
+                Map<String, String> named = new LinkedHashMap<>();
+                named.put("sessionId", sessionId);
+                named.put("labId", labId);
+                named.put("initiatedBy", "LOCAL_CONTROLLER");
+                named.put("mediaEngine", sess.path("mediaEngine").asText());
+                if (exportFileId != null) named.put("fileId", exportFileId);
+                return OperationEngine.Outcome.of(opState, "APPLIED", List.of(res), obs.stages(), obs.issue(), null, named);
+            } catch (RuntimeException failure) {
+                var cleanup = release(sceneId, sessionId, sess);
+                if (!cleanup.done()) publishSession(l, sessionId, sess);
+                String effect = cleanup.done() ? "ROLLED_BACK" : "PENDING";
+                ObjectNode issue = failure instanceof V2Exception rejection ? rejection.toIssueNode()
+                        : V2Exception.of(500, "APPLY_FAILED", "启动或导出协议媒体失败", "APPLY", true,
+                                "核对本次请求的协商和清理记录").toIssueNode();
+                if (!cleanup.done()) {
+                    issue = V2Exception.of(409, "RELEASE_PENDING", "媒体请求未完成，仍需清理", "RELEASE", true,
+                            "按会话标识重试停止").toIssueNode();
+                }
+                ObjectNode res = StrictJson.obj().put("state", "FAILED").put("effect", effect);
+                res.set("target", target.deepCopy());
+                var ids = new LinkedHashMap<>(Map.of("labId", labId));
+                if (sessions.containsKey(sessionId)) ids.put("sessionId", sessionId);
+                return OperationEngine.Outcome.of("FAILED", effect, List.of(res), List.of(), issue, cleanup.cleanup(), ids);
             }
-
-            recordAction(l, handle.operationId(), "play", actor, sTarget,
-                    "SIMULATOR", paramsFromBody(body), obs.stages(),
-                    List.of("分别核对信令、发送、首包、解码和呈现的可观测证据"), sessionId, evIds, null);
-
-            String opState = obs.issue() == null ? "SUCCEEDED"
-                    : "OBSERVATION_MISSING".equals(obs.issue().path("code").asText()) ? "UNCONFIRMED" : "FAILED";
-            ObjectNode res = StrictJson.obj().put("state", opState).put("effect", "APPLIED");
-            res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", sessionId).put("sceneId", sceneId));
-            Map<String, String> named = new LinkedHashMap<>();
-            named.put("sessionId", sessionId);
-            named.put("labId", labId);
-            named.put("initiatedBy", "LOCAL_CONTROLLER");
-            named.put("mediaEngine", sess.path("mediaEngine").asText());
-            if (exportFileId != null) named.put("fileId", exportFileId);
-            return OperationEngine.Outcome.of(opState, "APPLIED", List.of(res), obs.stages(), obs.issue(), null, named);
         });
+    }
+
+    private synchronized void publishSession(LabRecord lab, String id, ObjectNode session) {
+        sessions.put(id, session);
+        lab.sessionIds.add(id);
     }
 
     /** A synthetic archive sample each second in the available intervals, with no network exchange. */
@@ -776,6 +831,7 @@ public final class LabService {
         if (!local) {
             ownership.check(session.path("sessionId").asText());
             var route = authorize(sceneId, session.path("labId").asText(), "playbackControl", command);
+            ownership.check(session.path("sessionId").asText(), route);
             if (!route.channelTarget().equals(session.path("target"))
                     || route.pair().sessionGeneration() != session.path("generation").asLong()
                     || !route.pair().controller().id().equals(session.path("peerId").asText())
@@ -833,25 +889,40 @@ public final class LabService {
             boolean local = "LOCAL".equals(session.path("source").asText());
             session.put("state", "STOPPING");
             ObjectNode cleanup;
-            try {
-                boolean external = "EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())
-                        || session.has("leaseId")
-                        || session.has("labId") && Optional.ofNullable(labs.get(session.path("labId").asText()))
-                        .map(l -> !"NOT_APPLICABLE".equals(l.externalView)).orElse(false);
-                ObjectNode observed = local ? null : mediaGw.stopSession(sessionId, external);
-                cleanup = observed == null ? localRelease(!local) : observed.deepCopy();
-                previews.releaseForSession(sceneId, sessionId);
-            } catch (RuntimeException failure) {
-                cleanup = localRelease(!local).put("local", "FAILED");
+            boolean mediaDone = local || mediaReleased.contains(sessionId);
+            if (mediaDone) {
+                cleanup = session.get("cleanup") instanceof ObjectNode old && !local
+                        ? old.deepCopy().put("local", "RELEASED") : localRelease(!local);
+            } else {
+                try {
+                    boolean external = "EXTERNAL_INBOUND".equals(session.path("initiatedBy").asText())
+                            || session.has("labId") && Optional.ofNullable(labs.get(session.path("labId").asText()))
+                            .map(l -> !"NOT_APPLICABLE".equals(l.externalView)).orElse(false);
+                    ObjectNode observed = mediaGw.stopSession(sessionId, external);
+                    cleanup = observed == null ? localRelease(true) : observed.deepCopy();
+                } catch (RuntimeException failure) {
+                    cleanup = localRelease(true).put("local", "FAILED");
+                }
+                if (!cleanup.has("remaining")) cleanup.putArray("remaining");
+                mediaDone = Set.of("RELEASED", "NOT_NEEDED").contains(cleanup.path("local").asText())
+                        && Set.of("RESTORED", "NOT_NEEDED").contains(cleanup.path("restored").asText())
+                        && !"PENDING".equals(cleanup.path("remote").asText()) && cleanup.path("remaining").isEmpty();
+                if (mediaDone) mediaReleased.add(sessionId);
             }
             if (!cleanup.has("remaining")) cleanup.putArray("remaining");
-            boolean done = Set.of("RELEASED", "NOT_NEEDED").contains(cleanup.path("local").asText())
-                    && Set.of("RESTORED", "NOT_NEEDED").contains(cleanup.path("restored").asText())
-                    && !"PENDING".equals(cleanup.path("remote").asText()) && cleanup.path("remaining").isEmpty();
+            boolean previewsDone = true;
+            try {
+                previews.releaseForSession(sceneId, sessionId);
+            } catch (RuntimeException failure) {
+                previewsDone = false;
+                cleanup.put("local", "FAILED");
+            }
+            boolean done = mediaDone && previewsDone;
             session.set("cleanup", cleanup.deepCopy());
             if (done) {
                 session.put("state", "RELEASED").put("endedAt", StrictJson.nowUtc());
                 ownership.end(sessionId);
+                mediaReleased.remove(sessionId);
             }
             return new Release(done, true, cleanup);
         }
@@ -932,9 +1003,9 @@ public final class LabService {
                 : peers.peerGateway().unsubscribeOnvifEvents(link.peerId(), link.deviceId(), link.subscriptionRef());
     }
 
-    private static String subscriptionExpiry(PeerProtocolGateway.SubscriptionHandle response, int lease) {
+    private String subscriptionExpiry(PeerProtocolGateway.SubscriptionHandle response, int lease) {
         String termination = response.terminationTime();
-        if (termination == null || termination.isBlank()) return StrictJson.formatUtc(Instant.now().plusSeconds(lease));
+        if (termination == null || termination.isBlank()) return StrictJson.formatUtc(clock.instant().plusSeconds(lease));
         try {
             return StrictJson.formatUtc(Instant.parse(termination));
         } catch (java.time.format.DateTimeParseException ex) {
@@ -948,18 +1019,17 @@ public final class LabService {
         return ops.submit(requestId, fingerprint, "subscribe", List.of(target),
                 () -> authorize(sceneId, labId, "subscribe", body), handle -> {
             LabRecord lab = requireLab(sceneId, labId);
-            var pair = authorize(sceneId, labId, "subscribe", body).pair();
+            var route = authorize(sceneId, labId, "subscribe", body);
+            var pair = route.pair();
             String device = pair.managed().id();
             String peer = pair.controller().id();
             int lease = body.path("leaseSeconds").asInt(body.path("expiresSeconds").asInt(300));
             String type = body.path("type").asText();
             String subId = "SUB" + subSeq.incrementAndGet();
-            ownership.begin(subId, ProtocolOwnership.Scope.of(pair, pair.channel()));
+            ownership.begin(subId, ProtocolOwnership.Scope.of(route));
             PeerProtocolGateway.SubscriptionHandle response;
             try {
-                validateSubscription(new SubscriptionLink(peer, device, "", sceneId, labId, pair.gb(),
-                        pair.controller().generation(), pair.managed().generation()));
-                ownership.check(subId);
+                ownership.check(subId, authorize(sceneId, labId, "subscribe", body));
                 response = pair.gb() ? peers.peerGateway().subscribeGb(sceneId, peer, device, type, lease)
                         : peers.peerGateway().subscribeOnvifEvents(sceneId, peer, device, lease);
             } catch (RuntimeException failed) {
@@ -975,8 +1045,8 @@ public final class LabService {
             String expiresAt;
             try {
                 expiresAt = subscriptionExpiry(response, lease);
-                if (!Instant.parse(expiresAt).isAfter(Instant.now())) throw V2Exception.expired("订阅已过期");
-                validateSubscription(link);
+                if (!Instant.parse(expiresAt).isAfter(clock.instant())) throw V2Exception.expired("订阅已过期");
+                validateSubscription(subId, link);
             } catch (RuntimeException failure) {
                 ownership.end(subId);
                 cancelLink(link);
@@ -986,9 +1056,9 @@ public final class LabService {
                     .put("type", type).put("expiresAt", expiresAt).put("state", "ACTIVE");
             sub.set("target", pair.managed().target().deepCopy());
             synchronized (this) {
+                notificationsBySub.put(subId, new ArrayList<>());
                 subscriptionLinks.put(subId, link);
                 subscriptions.put(subId, sub);
-                notificationsBySub.put(subId, new ArrayList<>());
                 lab.subscriptionIds.add(subId);
             }
             try {
@@ -1012,11 +1082,17 @@ public final class LabService {
         });
     }
 
-    private void validateSubscription(SubscriptionLink link) {
-        var pair = authorize(link.sceneId(), link.labId(), "subscriptionControl", StrictJson.obj()).pair();
-        if (pair.controller().generation() != link.controllerGeneration() || pair.managed().generation() != link.managedGeneration()) {
-            throw V2Exception.expired("订阅端点的运行代次已变更");
+    private void validateSubscription(String id, SubscriptionLink link) {
+        ObjectNode sub = subscriptions.get(id);
+        if (sub != null) {
+            expireSubscription(sub);
+            synchronized (sub) {
+                if (!"ACTIVE".equals(sub.path("state").asText()) || subscriptionLinks.get(id) != link) {
+                    throw V2Exception.expired("订阅已不再活动");
+                }
+            }
         }
+        ownership.check(id, authorize(link.sceneId(), link.labId(), "subscriptionControl", StrictJson.obj()));
     }
 
     public List<ObjectNode> listSubscriptions(String sceneId, String labId, String state) {
@@ -1026,8 +1102,11 @@ public final class LabService {
             LabRecord l = labs.get(sub.path("labId").asText());
             if (l == null || !sceneId.equals(l.sceneId)) continue;
             if (labId != null && !labId.equals(sub.path("labId").asText())) continue;
-            if (state != null && !state.equals(sub.path("state").asText())) continue;
-            out.add(sub.deepCopy());
+            expireSubscription(sub);
+            synchronized (sub) {
+                if (state != null && !state.equals(sub.path("state").asText())) continue;
+                out.add(sub.deepCopy());
+            }
         }
         return out;
     }
@@ -1038,6 +1117,7 @@ public final class LabService {
         if (sub == null) throw V2Exception.notFound("未找到订阅: " + subId);
         LabRecord l = labs.get(sub.path("labId").asText());
         if (l == null || !sceneId.equals(l.sceneId)) throw V2Exception.notFound("场景 " + sceneId + " 中未找到订阅: " + subId);
+        expireSubscription(sub);
         return sub;
     }
 
@@ -1048,7 +1128,7 @@ public final class LabService {
             requireSubscriptionInScene(sceneId, subId);
             SubscriptionLink link = subscriptionLinks.get(subId);
             if (link == null) throw V2Exception.expired("订阅已释放");
-            if ("RENEW".equals(body.path("action").asText())) validateSubscription(link);
+            if ("RENEW".equals(body.path("action").asText())) validateSubscription(subId, link);
         }, handle -> {
             ObjectNode sub = requireSubscriptionInScene(sceneId, subId);
             SubscriptionLink link = subscriptionLinks.get(subId);
@@ -1056,23 +1136,33 @@ public final class LabService {
             LabRecord lab = requireLab(sceneId, link.labId());
             boolean renew = "RENEW".equals(body.path("action").asText());
             if (renew) {
-                validateSubscription(link);
+                validateSubscription(subId, link);
                 if (!"ACTIVE".equals(sub.path("state").asText())) throw V2Exception.expired("订阅已不再活动");
                 int seconds = body.path("leaseSeconds").asInt(body.path("expiresSeconds").asInt(300));
                 var response = link.gb()
                         ? peers.peerGateway().renewGb(link.peerId(), link.deviceId(), link.subscriptionRef(), seconds)
                         : peers.peerGateway().renewOnvifEvents(link.peerId(), link.deviceId(), link.subscriptionRef(), seconds);
                 if (response == null || !response.ok()) return subscriptionFailure(target, lab.labId, response);
-                String expiresAt = subscriptionExpiry(response, seconds);
-                if (!Instant.parse(expiresAt).isAfter(Instant.now())) throw V2Exception.expired("续订返回的期限已过");
-                subscriptionLinks.replace(subId, link, new SubscriptionLink(link.peerId(), link.deviceId(),
-                        response.subscriptionRef(), link.sceneId(), link.labId(), link.gb(), link.controllerGeneration(), link.managedGeneration()));
-                sub.put("expiresAt", expiresAt).put("state", "ACTIVE");
-            } else {
-                if (!cancelLink(link)) return subscriptionFailure(target, lab.labId, null);
-                subscriptionLinks.remove(subId, link);
-                ownership.end(subId);
-                sub.put("state", "CANCELLED");
+                var renewed = link.renewed(response.subscriptionRef());
+                try {
+                    String expiresAt = subscriptionExpiry(response, seconds);
+                    if (!Instant.parse(expiresAt).isAfter(clock.instant())) throw V2Exception.expired("续订返回的期限已过");
+                    validateSubscription(subId, link);
+                    synchronized (sub) {
+                        ownership.check(subId);
+                        if (!"ACTIVE".equals(sub.path("state").asText()) || subscriptionLinks.get(subId) != link
+                                || !subscriptionLinks.replace(subId, link, renewed)) {
+                            throw V2Exception.expired("续订响应已过期");
+                        }
+                        sub.put("expiresAt", expiresAt);
+                    }
+                } catch (RuntimeException stale) {
+                    // A successful late renewal is a second remote resource, never a new local grant.
+                    if (!renewed.equals(subscriptionLinks.get(subId))) cancelLink(renewed);
+                    throw stale;
+                }
+            } else if (!retireSubscription(subId, sub, false)) {
+                return subscriptionFailure(target, lab.labId, null);
             }
             timeline.append(sceneId, peerSideTarget(lab.pair), deviceSideTarget(lab.pair), "CONFIRMED", link.protocol(),
                     (renew ? "Renew" : "Unsubscribe") + " (" + subId + ")", renew ? "REQUEST" : "RELEASE",
@@ -1093,7 +1183,7 @@ public final class LabService {
         // Perform a genuine ONVIF PullMessages poll when the PullPoint subscription is active.
         SubscriptionLink oh = subscriptionLinks.get(subId);
         if (oh != null && !oh.gb() && "ACTIVE".equals(sub.path("state").asText())) {
-            validateSubscription(oh);
+            validateSubscription(subId, oh);
             var pulled = peers.peerGateway().pullOnvifEvents(oh.peerId(), oh.deviceId(), oh.subscriptionRef(), 300);
             LabRecord l = labs.get(oh.labId());
             if (!pulled.isEmpty() && l != null) {
@@ -1367,6 +1457,18 @@ public final class LabService {
             out.add(s.deepCopy());
         }
         return out;
+    }
+
+    /** A destructive scene operation must preserve the only cleanup path while any resource is pending. */
+    public void drainScene(String sceneId) {
+        stopSceneSessions(sceneId);
+        for (var entry : subscriptionLinks.entrySet()) {
+            if (sceneId.equals(entry.getValue().sceneId())) retire(entry.getKey());
+        }
+        if (ownership.outstanding(sceneId) || !activeSessionIdsForScene(sceneId).isEmpty()) {
+            throw V2Exception.of(409, "RELEASE_PENDING", "协议请求或资源尚未释放", "RELEASE",
+                    true, "检查会话及订阅，待释放完成后重试");
+        }
     }
 
     public void stopSceneSessions(String sceneId) {

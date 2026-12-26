@@ -662,8 +662,9 @@ public final class DeviceService {
         ObjectNode rev = StrictJson.obj().put("revision", rec.revision);
         rev.set("target", target.deepCopy());
         String applies = "NOW".equals(body.path("apply").asText()) ? "IMMEDIATE" : "DEFERRED";
-        return plans.create("configureDevice", bodyFp, "cfgdev:" + sceneId + ":" + deviceId + ":" + rec.revision,
-                true, false, false, List.of(target), List.copyOf(rec.activeSessionIds), changes, List.of(), List.of(),
+        var sessions = allSessionsForDevice(rec).stream().sorted().toList();
+        return plans.create("configureDevice", bodyFp, "cfgdev:" + sceneId + ":" + deviceId + ":" + rec.revision + ":" + sessions,
+                true, false, false, List.of(target), sessions, changes, List.of(), List.of(),
                 List.of(), List.of(rev), applies, false, null);
     }
 
@@ -674,7 +675,8 @@ public final class DeviceService {
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 RevisionGuard.requireMatch(ifMatch, rec.revision, () -> configureConflictDiff(rec, body));
-                plans.verify(planId, "configureDevice", fingerprint, "cfgdev:" + sceneId + ":" + deviceId + ":" + rec.revision, false);
+                plans.verify(planId, "configureDevice", fingerprint, "cfgdev:" + sceneId + ":" + deviceId + ":"
+                        + rec.revision + ":" + allSessionsForDevice(rec).stream().sorted().toList(), false);
                 ObjectNode patch = (ObjectNode) body.path("patch");
                 ObjectNode merged = applyDevicePatch(rec.saved, patch);
                 boolean checkChannels = patch.has("channels")

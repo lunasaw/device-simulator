@@ -15,6 +15,10 @@ public record AuthorityChange(String scene, String protocol, String managed, Str
         return new AuthorityChange(scene, protocol, managed, null, null, null, null);
     }
 
+    public static AuthorityChange lease(String scene, String upper, String lease) {
+        return new AuthorityChange(scene, "GB28181", null, upper, null, null, Objects.requireNonNull(lease));
+    }
+
     public static AuthorityChange binding(String scene, String managed, String upper) {
         return new AuthorityChange(scene, "GB28181", managed, upper, null, null, null);
     }

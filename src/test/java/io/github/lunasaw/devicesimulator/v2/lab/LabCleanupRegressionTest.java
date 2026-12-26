@@ -259,12 +259,10 @@ class LabCleanupRegressionTest {
     }
 
     @Test void elapsedSubscriptionCannotRenewOrRemainActive() throws Exception {
-        peerWire.until = Instant.now().plusMillis(600);
+        peerWire.until = clock.instant().plusSeconds(2).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
         String id = subscribe(lab);
         clock.now = peerWire.until.plusSeconds(1);
-        // Test both wall-clock and injected-clock implementations after the actual returned deadline.
-        long ms = Duration.between(Instant.now(), peerWire.until).toMillis();
-        if (ms >= 0) Thread.sleep(ms + 10);
+        // Cross the returned UTC second with the injected clock, without waiting for wall-clock expiry.
         String before = state(lab);
         String outcome;
         try { outcome = terminal(control(id, "RENEW")).path("state").asText(); }
