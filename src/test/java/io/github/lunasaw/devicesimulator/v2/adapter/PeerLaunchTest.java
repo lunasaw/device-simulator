@@ -19,4 +19,15 @@ class PeerLaunchTest {
         assertThat(access.toString()).doesNotContain("non-exportable", "34020000001320000001");
         assertThat(StrictJson.MAPPER.writeValueAsString(access)).doesNotContain("non-exportable");
     }
+
+    @Test
+    void runtimeEndpointsDoNotExposePrivateMaterial() throws Exception {
+        var gb = new LoopbackProtocolRegistry.PeerEndpoint("P3", "GB_UPPER", "127.0.0.1", 3001, "id", "secret-A", 1);
+        var endpoint = new LoopbackProtocolRegistry.OnvifDeviceEndpoint("D2", "IPC", "serial", null,
+                null, "admin", "secret-B", true, java.util.Map.of(), java.util.Map.of(), 1);
+        for (Object value : java.util.List.of(gb, endpoint)) {
+            assertThat(value.toString()).doesNotContain("secret-A", "secret-B");
+            assertThat(StrictJson.MAPPER.writeValueAsString(value)).doesNotContain("secret-A", "secret-B");
+        }
+    }
 }
