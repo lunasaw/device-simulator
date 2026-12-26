@@ -77,9 +77,9 @@ public final class NativeGbClientBaseline {
                 }
             }
         };
-        requireJar(ClientCommandSender.class,"gb28181-client-1.8.10.jar");
-        requireJar(ClientRegisterResponseProcessor.class,"gb28181-client-1.8.10.jar");
-        requireJar(SipLayer.class,"sip-common-1.8.10.jar");
+        requireJar(ClientCommandSender.class,"gb28181-client-1.8.12.jar");
+        requireJar(ClientRegisterResponseProcessor.class,"gb28181-client-1.8.12.jar");
+        requireJar(SipLayer.class,"sip-common-1.8.12.jar");
         try(var context=new AnnotationConfigApplicationContext()) {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("isolated-fixture",
                     Map.of("sip.common.time-sync.enabled",false,"sip.common.time-sync.ntp-server",LOOPBACK)));
@@ -108,7 +108,7 @@ public final class NativeGbClientBaseline {
             var udp=SipLayer.getUdpSipProvider(LOOPBACK);
             if(udp==null || udp.getListeningPoint("UDP").getPort()!=local)
                 throw new IllegalStateException("Native UDP provider did not bind");
-            System.out.printf("SDK_PROVIDER module=gb28181-client-1.8.10 listener=%s processors=%d%n",
+            System.out.printf("SDK_PROVIDER module=gb28181-client-1.8.12 listener=%s processors=%d%n",
                     listener.getClass().getSimpleName(),listener.getResponseProcessors("REGISTER").size());
             for(var device:count==2?new FromDevice[]{a,b}:new FromDevice[]{a}) {
                 String call;

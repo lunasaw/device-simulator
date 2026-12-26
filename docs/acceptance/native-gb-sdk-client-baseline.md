@@ -90,3 +90,23 @@ SDK's per-device identity and credentials, authenticated expiry context
 including zero, and final-status reporting. Re-run SDK-native A/B,
 wrong-password, renew and true unregister prechecks before attempting
 a bounded ramp with one SDK provider and one independent target.
+
+## Re-run against released Sip-Proxy 1.8.12 (2026-12-26, integration worktree)
+
+The probe, its peer and the script were ported unchanged except for the
+artifact version strings (`1.8.10` -> `1.8.12`), `timeout` -> `perl alarm`
+and `paste -sd: -` for macOS. Same six bounded loopback cases, run offline
+with `NATIVE_GB_JARS` from `dependency:build-classpath`.
+
+Result: **the 1.8.10 blockers still reproduce on 1.8.12.** All 8 retries got
+403 and the peer ended with `active=0` in every case. Every retry carried
+the platform id (`34020000002000000001`) as Digest username
+(`loginMatches=false`); in both two-device runs device B's retry was sent
+with device A as From (`sameFixture=false`); public register 120 -> 3600 and
+public unregister 0 -> 3600 still rewrite the authenticated retry Expires,
+while the stateful-first controls keep 120/0.
+
+Scope: simulator production code does not use the stock client path
+(no `ClientCommandSender`/`@EnableSipClient` in `src/main`), so this is an
+upstream defect record, not a simulator regression. Evidence directory:
+`device-simulator-releases/integration-logs/native-gb-1.8.12/`.

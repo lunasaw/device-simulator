@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Isolated client verification. Uses only stock Sip-Proxy 1.8.10 and ordinary in-JVM peer JAIN server transactions.
+# Isolated client verification. Uses only stock Sip-Proxy 1.8.12 and ordinary in-JVM peer JAIN server transactions.
 set -euo pipefail
 if (( $# != 1 )); then echo "Usage: $0 fresh-output-directory" >&2; exit 2; fi
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,7 +16,7 @@ else
   jars=$(cat "$cpfile")
 fi
 peer_cp="$classes:$root/src/main/resources:$jars"
-client_jars=$(tr ':' '\n' <<<"$jars" | grep -Ev '/(gb28181-server|gateway-core|gateway-gb28181|sip-gateway-spring-boot-starter)/' | paste -sd:)
+client_jars=$(tr ':' '\n' <<<"$jars" | grep -Ev '/(gb28181-server|gateway-core|gateway-gb28181|sip-gateway-spring-boot-starter)/' | paste -sd: -)
 client_cp="$classes:$root/src/main/resources:$client_jars"
 class=io.github.lunasaw.devicesimulator.nativeprobe
 peer_pid=''
@@ -44,7 +44,7 @@ PY
   done
   grep -q '^PEER_READY ' "$out/$label.peer.log"
   set +e
-  timeout 13s "$java" -cp "$client_cp" "$class.NativeGbClientBaseline" "$mode" "$count" \
+  perl -e 'alarm shift; exec @ARGV' 13 "$java" -cp "$client_cp" "$class.NativeGbClientBaseline" "$mode" "$count" \
     "$local_port" "$peer_port" >"$out/$label.client.log" 2>&1
   rc=$?
   set -e
