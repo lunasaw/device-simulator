@@ -1028,18 +1028,26 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         public InviteHandle inviteLive(String deviceGbId, String channelGbId, int localRtpPort,
                                        long ssrc, String transport, String mediaType, int timeoutMs,
                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
-            return inviteTarget(null, deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
+            return inviteTarget(null, deviceGbId, channelGbId, null, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
         }
 
         @Override
         public InviteHandle inviteLease(String leaseId, String deviceGbId, String channelGbId, int localRtpPort,
                                         long ssrc, String transport, String mediaType, int timeoutMs,
                                         java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
-            return inviteTarget(leaseId, deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
+            return inviteTarget(leaseId, deviceGbId, channelGbId, null, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
         }
 
-        private InviteHandle inviteTarget(String leaseId, String deviceGbId, String channelGbId, int localRtpPort,
-                                          long ssrc, String transport, String mediaType, int timeoutMs,
+        @Override
+        public InviteHandle inviteMedia(String leaseId, String deviceGbId, String channelGbId,
+                                        String offerMediaIp, int localRtpPort, long ssrc,
+                                        String transport, String mediaType, int timeoutMs,
+                                        java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            return inviteTarget(leaseId, deviceGbId, channelGbId, offerMediaIp, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
+        }
+
+        private InviteHandle inviteTarget(String leaseId, String deviceGbId, String channelGbId, String offerMediaIp,
+                                          int localRtpPort, long ssrc, String transport, String mediaType, int timeoutMs,
                                           java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             var device = deviceGbId == null ? null : registry.findGbDeviceByGbId(deviceGbId, peerId);
             RegisteredClient rc;
@@ -1058,7 +1066,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             java.util.function.BooleanSupplier stillValid = device != null
                     ? () -> device.equals(registry.gbDevice(device.deviceId()))
                     : () -> true;
-            return sendInvite(rc, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace, stillValid);
+            return sendInvite(rc, channelGbId, offerMediaIp, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace, stillValid);
         }
 
         @Override
@@ -1072,10 +1080,10 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             if (channelGbId == null || !channelGbId.matches("[0-9]{20}")) {
                 return new InviteHandle(null, null, null, 0, 0, ssrc, 400, "通道国标编码无效");
             }
-            return sendInvite(rc, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace, () -> true);
+            return sendInvite(rc, channelGbId, null, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace, () -> true);
         }
 
-        private InviteHandle sendInvite(RegisteredClient rc, String channelGbId, int localRtpPort,
+        private InviteHandle sendInvite(RegisteredClient rc, String channelGbId, String offerMediaIp, int localRtpPort,
                                         long ssrc, String transport, String mediaType, int timeoutMs,
                                         java.util.function.Consumer<MediaSessionGateway.WireStep> trace,
                                         java.util.function.BooleanSupplier stillValid) {
@@ -1091,16 +1099,29 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     : ("BROADCAST".equals(pureMediaType) ? "Broadcast"
                     : (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "Talk" : "Play")));
             int bwKbps = isSubStream ? 512 : 1500;
-            String sdp = "v=0\r\n"
-                    + "o=" + serverId + " 0 0 IN IP4 " + advertisedIp + "\r\n"
-                    + "s=" + sName + "\r\n"
-                    + "c=IN IP4 " + advertisedIp + "\r\n"
-                    + "b=AS:" + bwKbps + "\r\n"
-                    + "t=0 0\r\n"
-                    + "m=" + (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "audio " : "video ") + localRtpPort + " RTP/AVP " + pt + "\r\n"
-                    + "a=" + (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "sendrecv" : "recvonly") + "\r\n"
-                    + "a=rtpmap:" + pt + (pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? " PCMA/8000" : " PS/90000") + "\r\n"
-                    + "y=" + String.format("%010d", ssrc) + "\r\n";
+            String sdpIp = (offerMediaIp != null && !offerMediaIp.isBlank()) ? offerMediaIp.strip() : advertisedIp;
+            boolean tcpPassive = "TCP_PASSIVE".equalsIgnoreCase(transport);
+            boolean tcpActive = "TCP_ACTIVE".equalsIgnoreCase(transport);
+            boolean tcpMedia = tcpPassive || tcpActive;
+            String protoToken = tcpMedia ? "TCP/RTP/AVP" : "RTP/AVP";
+            StringBuilder sdpBuilder = new StringBuilder(256)
+                    .append("v=0\r\n")
+                    .append("o=").append(serverId).append(" 0 0 IN IP4 ").append(sdpIp).append("\r\n")
+                    .append("s=").append(sName).append("\r\n")
+                    .append("c=IN IP4 ").append(sdpIp).append("\r\n")
+                    .append("b=AS:").append(bwKbps).append("\r\n")
+                    .append("t=0 0\r\n")
+                    .append("m=").append(pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "audio " : "video ")
+                    .append(localRtpPort).append(' ').append(protoToken).append(' ').append(pt).append("\r\n")
+                    .append("a=").append(pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "sendrecv" : "recvonly").append("\r\n")
+                    .append("a=rtpmap:").append(pt)
+                    .append(pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? " PCMA/8000" : " PS/90000").append("\r\n");
+            if (tcpMedia) {
+                sdpBuilder.append("a=setup:").append(tcpPassive ? "passive" : "active").append("\r\n")
+                        .append("a=connection:new\r\n");
+            }
+            sdpBuilder.append("y=").append(String.format("%010d", ssrc)).append("\r\n");
+            String sdp = sdpBuilder.toString();
             try {
                 String callId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
                 FromDevice from = FromDevice.getInstance(serverId, advertisedIp, sipPort, "UDP");
@@ -1129,12 +1150,16 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                             "SIP INVITE 被拒绝 (" + reply.getStatusCode() + ")");
                 }
                 String answerRaw = reply.getRawContent() == null ? "" : new String(reply.getRawContent(), StandardCharsets.US_ASCII);
-                LoopbackSipSupport.SimpleSdp ans = answerRaw.isBlank()
-                        ? new LoopbackSipSupport.SimpleSdp(rc.host(), 0, pt, ssrc,
-                        pt == SyntheticMediaCodec.PCMA_PAYLOAD_TYPE ? "audio" : "video", sName, "UDP", bwKbps)
-                        : LoopbackSipSupport.parseSimpleSdp(answerRaw);
+                LoopbackSipSupport.SimpleSdp ans = null;
+                if (!answerRaw.isBlank()) {
+                    try {
+                        ans = LoopbackSipSupport.parseSimpleSdp(answerRaw);
+                    } catch (IllegalArgumentException ignored) {
+                        ans = null;
+                    }
+                }
 
-                // Send real SIP ACK to start media flow
+                // Per RFC 3261 & rc4-wire/media.md: 2xx MUST still be ACKed so any subsequent rejection cleanly sends BYE.
                 Request ack = (Request) invite.clone();
                 ack.setMethod(Request.ACK);
                 ((CSeqHeader) ack.getHeader(CSeqHeader.NAME)).setMethod(Request.ACK);
@@ -1153,7 +1178,13 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     }
                     activeDialogs.put(dialogId, new DialogInfo(dialogId, callId, channelGbId, rc, fromTag, toTag, seq));
                 }
-                return new InviteHandle(dialogId, callId, ans.host(), ans.port(), ans.payloadType(), ssrc, 200, null);
+                if (ans == null) {
+                    return new InviteHandle(dialogId, callId, null, 0, -1, -1L, 200, "应答缺少合法 SDP",
+                            null, null, false, null, false, false);
+                }
+                long answerSsrc = ans.hasSsrc() ? ans.ssrc() : -1L;
+                return new InviteHandle(dialogId, callId, ans.host(), ans.port(), ans.payloadType(), answerSsrc, 200, null,
+                        ans.mediaProto(), ans.singleSetup(), ans.connectionNew(), ans.direction(), ans.rtpmapPs96(), ans.hasConnectionHost());
             } catch (Exception ex) {
                 return new InviteHandle(null, null, null, 0, pt, ssrc, 500, "SIP INVITE 处理失败");
             }

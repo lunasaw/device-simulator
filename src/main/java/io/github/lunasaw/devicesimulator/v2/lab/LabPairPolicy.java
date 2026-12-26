@@ -2,14 +2,17 @@ package io.github.lunasaw.devicesimulator.v2.lab;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaBridge;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.peer.PeerService;
+import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.InstanceRuntime;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /** Read-only resolution. Viewing a pair grants no authority to issue a protocol request. */
@@ -17,12 +20,20 @@ final class LabPairPolicy {
     private final DeviceService devices;
     private final PeerService peers;
     private final InstanceRuntime runtime;
+    private final DeploymentPolicy deploymentPolicy;
 
     LabPairPolicy(DeviceService devices, PeerService peers, InstanceRuntime runtime) {
+        this(devices, peers, runtime, new DeploymentPolicy(runtime.deploymentProps()));
+    }
+
+    LabPairPolicy(DeviceService devices, PeerService peers, InstanceRuntime runtime, DeploymentPolicy deploymentPolicy) {
         this.devices = devices;
         this.peers = peers;
         this.runtime = runtime;
+        this.deploymentPolicy = deploymentPolicy == null ? new DeploymentPolicy(runtime.deploymentProps()) : deploymentPolicy;
     }
+
+    record MediaPlan(String mediaEngine, String sessionTransport, String tcpMode, String wireTransport) {}
 
     record Endpoint(ObjectNode target, ObjectNode document, String role, String source) {
         boolean device() { return "DEVICE".equals(target.path("kind").asText()); }
@@ -343,15 +354,79 @@ final class LabPairPolicy {
         }
         if ("play".equals(action)) {
             if (!Set.of("LIVE", "REPLAY", "DOWNLOAD").contains(body.at("/media/type").asText("LIVE"))) {
-                throw unsupported("内置媒体引擎仅支持直播、回放和下载");
+                throw unsupported("当前媒体引擎仅支持直播、回放和下载");
             }
-            String transport = body.path("transport").asText(pair.gb() ? "UDP" : "RTSP_TCP");
-            if (!"BUILTIN".equals(body.path("mediaEngine").asText("BUILTIN")) || body.has("tcpMode")
-                    || !(pair.gb() ? "UDP" : "RTSP_TCP").equals(transport)) {
-                throw unsupported("当前引擎不支持所选传输，不会切换协议重试");
-            }
+            resolveMediaPlan(pair.gb(), body);
         }
         return route;
+    }
+
+    MediaPlan resolveMediaPlan(boolean gb, JsonNode body) {
+        String propEngine = runtime.deploymentProps().getProperty("v2.media.engine", "builtin").strip();
+        boolean propBuiltin = "builtin".equalsIgnoreCase(propEngine);
+        boolean propZlm = "zlm".equalsIgnoreCase(propEngine);
+        if (!propBuiltin && !propZlm) {
+            throw unsupported("不支持的部署媒体引擎配置");
+        }
+        String reqEngine = body != null && body.hasNonNull("mediaEngine") ? body.path("mediaEngine").asText("").strip() : "";
+        String effectiveEngine;
+        if (!reqEngine.isEmpty()) {
+            effectiveEngine = reqEngine.toUpperCase(Locale.ROOT);
+            if (!"BUILTIN".equals(effectiveEngine) && !"ZLM".equals(effectiveEngine)) {
+                throw unsupported("不支持的媒体引擎: " + reqEngine);
+            }
+        } else if (!gb) {
+            effectiveEngine = "BUILTIN";
+        } else {
+            effectiveEngine = propZlm ? "ZLM" : "BUILTIN";
+        }
+
+        String rawTransport = body != null && body.hasNonNull("transport")
+                ? body.path("transport").asText() : (gb ? "UDP" : "RTSP_TCP");
+        String rawTcpMode = body != null && body.hasNonNull("tcpMode") ? body.path("tcpMode").asText() : null;
+
+        if (!gb) {
+            if (!"BUILTIN".equals(effectiveEngine) || rawTcpMode != null || !"RTSP_TCP".equals(rawTransport)) {
+                throw unsupported("当前 ONVIF 引擎不支持所选媒体引擎或传输，不会切换协议重试");
+            }
+            return new MediaPlan("BUILTIN", "RTSP_TCP", null, "RTSP_TCP");
+        }
+
+        if ("ZLM".equals(effectiveEngine)) {
+            if (!propZlm) {
+                throw unsupported("当前实例未启用 ZLM 媒体引擎（v2.media.engine=builtin），不会回退到内置引擎");
+            }
+            ZlmMediaBridge.resolveConfig(deploymentPolicy, runtime.deploymentProps());
+            if ("UDP".equals(rawTransport)) {
+                if (rawTcpMode != null) throw unsupported("UDP 传输不支持指定 tcpMode");
+                return new MediaPlan("ZLM", "UDP", null, "UDP");
+            }
+            if ("TCP_PASSIVE".equals(rawTransport)) {
+                if (rawTcpMode != null && !"TCP_PASSIVE".equals(rawTcpMode)) {
+                    throw unsupported("transport 与 tcpMode 方向冲突");
+                }
+                return new MediaPlan("ZLM", "TCP", "TCP_PASSIVE", "TCP_PASSIVE");
+            }
+            if ("TCP_ACTIVE".equals(rawTransport)) {
+                if (rawTcpMode != null && !"TCP_ACTIVE".equals(rawTcpMode)) {
+                    throw unsupported("transport 与 tcpMode 方向冲突");
+                }
+                return new MediaPlan("ZLM", "TCP", "TCP_ACTIVE", "TCP_ACTIVE");
+            }
+            if ("TCP".equals(rawTransport)) {
+                if (!"TCP_PASSIVE".equals(rawTcpMode) && !"TCP_ACTIVE".equals(rawTcpMode)) {
+                    throw unsupported("请选择 TCP_PASSIVE 或 TCP_ACTIVE，拒绝方向不明的 TCP");
+                }
+                return new MediaPlan("ZLM", "TCP", rawTcpMode, rawTcpMode);
+            }
+            throw unsupported("ZLM 引擎不支持所选传输，不会切换协议重试");
+        }
+
+        // BUILTIN GB28181: strictly UDP only, no tcpMode
+        if (rawTcpMode != null || !"UDP".equals(rawTransport)) {
+            throw unsupported("当前内置引擎不支持所选传输，不会切换协议重试");
+        }
+        return new MediaPlan("BUILTIN", "UDP", null, "UDP");
     }
 
     private static boolean usesSipUdp(JsonNode config) {

@@ -196,7 +196,15 @@ public final class LoopbackProtocolRegistry {
     /** Callback contract allowing MediaSessionGateway to ask LocalGbUpperRuntime to drive real SIP INVITE/BYE. */
     public interface GbUpperController {
         record InviteHandle(String dialogId, String callId, String remoteIp, int remotePort,
-                            int negotiatedPt, long ssrc, int sipStatus, String error) {}
+                            int negotiatedPt, long ssrc, int sipStatus, String error,
+                            String mediaProto, String setup, boolean connectionNew,
+                            String direction, boolean rtpmapPs96, boolean hasSdpHost) {
+            public InviteHandle(String dialogId, String callId, String remoteIp, int remotePort,
+                                int negotiatedPt, long ssrc, int sipStatus, String error) {
+                this(dialogId, callId, remoteIp, remotePort, negotiatedPt, ssrc, sipStatus, error,
+                        "RTP/AVP", null, false, "sendonly", true, remoteIp != null && !remoteIp.isBlank());
+            }
+        }
 
         record LeaseClient(String deviceGbId, InetSocketAddress source, String leaseId) {
             public String host() { return source.getAddress().getHostAddress(); }
@@ -223,6 +231,12 @@ public final class LoopbackProtocolRegistry {
                                          java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
             return inviteLive(deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
         }
+        default InviteHandle inviteMedia(String leaseId, String deviceGbId, String channelGbId,
+                                         String offerMediaIp, int localRtpPort, long ssrc,
+                                         String transport, String mediaType, int timeoutMs,
+                                         java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
+            return inviteLease(leaseId, deviceGbId, channelGbId, localRtpPort, ssrc, transport, mediaType, timeoutMs, trace);
+        }
         boolean sendBye(String dialogId, int timeoutMs);
         default boolean sendBye(String dialogId, int timeoutMs,
                                 java.util.function.Consumer<MediaSessionGateway.WireStep> trace) {
@@ -235,6 +249,8 @@ public final class LoopbackProtocolRegistry {
     private final DeploymentPolicy policy;
     private final Properties deploymentProps;
     private final LogRingBuffer logBuffer;
+    private final String instanceId;
+    private final String runId;
     private volatile DeviceProtocolGateway.DeviceStateBridge stateBridge;
 
     private final Map<String, GbDeviceEndpoint> gbDevices = new ConcurrentHashMap<>();
@@ -275,13 +291,26 @@ public final class LoopbackProtocolRegistry {
     }
 
     public LoopbackProtocolRegistry(DeploymentPolicy policy, Properties deploymentProps, LogRingBuffer logBuffer) {
+        this(policy, deploymentProps, logBuffer, null, null);
+    }
+
+    public LoopbackProtocolRegistry(DeploymentPolicy policy, Properties deploymentProps, LogRingBuffer logBuffer,
+                                    String instanceId, String runId) {
         this.policy = policy;
         this.deploymentProps = deploymentProps == null ? new Properties() : deploymentProps;
         this.logBuffer = logBuffer;
+        this.instanceId = (instanceId != null && !instanceId.isBlank())
+                ? instanceId.strip()
+                : this.deploymentProps.getProperty("v2.instanceId", "i1");
+        this.runId = (runId != null && !runId.isBlank())
+                ? runId.strip()
+                : "r-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 10);
     }
 
     public DeploymentPolicy policy() { return policy; }
     public Properties deploymentProps() { return deploymentProps; }
+    public String instanceId() { return instanceId; }
+    public String runId() { return runId; }
 
     public void attachStateBridge(DeviceProtocolGateway.DeviceStateBridge bridge) {
         this.stateBridge = bridge;

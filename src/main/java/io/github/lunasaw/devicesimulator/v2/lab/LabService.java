@@ -15,6 +15,7 @@ import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.peer.PeerService;
 import io.github.lunasaw.devicesimulator.v2.peer.RelationIndex;
+import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.InstanceRuntime;
 import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
 import io.github.lunasaw.devicesimulator.v2.store.StagedFileStore;
@@ -148,6 +149,13 @@ public final class LabService {
     public LabService(InstanceRuntime runtime, PlanEngine plans, SceneService scenes, DeviceService devices,
                       PhysicalStateService physical, PeerService peers, PreviewService previews,
                       TimelineService timeline, StagedFileStore files, MediaSessionGateway mediaGw, Clock clock) {
+        this(runtime, plans, scenes, devices, physical, peers, previews, timeline, files, mediaGw, clock, null);
+    }
+
+    public LabService(InstanceRuntime runtime, PlanEngine plans, SceneService scenes, DeviceService devices,
+                      PhysicalStateService physical, PeerService peers, PreviewService previews,
+                      TimelineService timeline, StagedFileStore files, MediaSessionGateway mediaGw, Clock clock,
+                      DeploymentPolicy deploymentPolicy) {
         this.clock = Objects.requireNonNull(clock);
         this.runtime = runtime;
         this.plans = plans;
@@ -155,7 +163,7 @@ public final class LabService {
         this.devices = devices;
         this.physical = physical;
         this.peers = peers;
-        this.policy = new LabPairPolicy(devices, peers, runtime);
+        this.policy = new LabPairPolicy(devices, peers, runtime, deploymentPolicy);
         this.capabilities = new TargetCapabilities(this, policy, devices, peers);
         this.previews = previews;
         this.timeline = timeline;
@@ -636,7 +644,7 @@ public final class LabService {
             }
             String mediaType = mediaInput.path("type").asText("LIVE");
             int obsMs = body.path("observationMs").asInt(3000);
-            String transport = body.path("transport").asText("ONVIF".equals(protocol) ? "RTSP_TCP" : "UDP");
+            LabPairPolicy.MediaPlan mediaPlan = policy.resolveMediaPlan(route.pair().gb(), body);
             boolean receiverObservable = "BROADCAST".equals(mediaType)
                     ? route.pair().managed().local() : route.pair().controller().local();
 
@@ -649,14 +657,15 @@ public final class LabService {
                     .put("sceneId", sceneId)
                     .put("generation", route.pair().sessionGeneration())
                     .put("initiatedBy", "LOCAL_CONTROLLER")
-                    .put("mediaEngine", body.path("mediaEngine").asText("BUILTIN"))
+                    .put("mediaEngine", mediaPlan.mediaEngine())
                     .put("labId", labId)
                     .put("type", mediaType)
                     .put("state", "NEGOTIATING")
                     .put("startedAt", StrictJson.nowUtc())
                     .put("protocol", protocol)
-                    .put("transport", body.path("transport").asText("ONVIF".equals(protocol) ? "RTSP_TCP" : "UDP"))
+                    .put("transport", mediaPlan.sessionTransport())
                     .put("source", "PROTOCOL");
+            if (mediaPlan.tcpMode() != null) sess.put("tcpMode", mediaPlan.tcpMode());
             sess.set("target", sTarget);
             sess.put("peerId", peerId);
             if (route.profileToken() != null) sess.put("profileToken", route.profileToken());
@@ -684,13 +693,26 @@ public final class LabService {
                     remoteGbId = route.pair().registration().path("deviceGbId").asText(null);
                 }
                 var obs = mediaGw.startSession(new MediaSessionGateway.SessionContext(
-                        sceneId, labId, sessionId, protocol, devId, chId, peerId, transport, mediaInput, obsMs,
-                        receiverObservable, remoteGbId, route.sharedCode(), scope.lease()));
+                        sceneId, labId, sessionId, protocol, devId, chId, peerId, mediaPlan.wireTransport(), mediaInput, obsMs,
+                        receiverObservable, remoteGbId, route.sharedCode(), scope.lease(),
+                        mediaPlan.mediaEngine(), mediaPlan.tcpMode(), runtime.instanceId(), runtime.runId(),
+                        route.pair().sessionGeneration()));
                 ownership.check(sessionId);
                 sess.put("state", obs.sessionState()).put("receiverObservation", obs.receiverObservation());
+                if (obs.ssrc() != null && !obs.ssrc().isBlank()) sess.put("ssrc", obs.ssrc());
                 obs.stages().forEach(st -> stArr.add(st.deepCopy()));
                 if (obs.sender() != null) sess.set("sender", obs.sender().deepCopy());
                 if (obs.receiver() != null) sess.set("receiver", obs.receiver().deepCopy());
+                boolean autoReleased = false;
+                if (obs.cleanup() != null) {
+                    sess.set("cleanup", obs.cleanup().deepCopy());
+                    if (Set.of("FAILED", "INTERRUPTED", "RELEASED").contains(obs.sessionState())
+                            && Set.of("RELEASED", "NOT_NEEDED").contains(obs.cleanup().path("local").asText())
+                            && obs.cleanup().path("remaining").isEmpty()) {
+                        sess.put("endedAt", StrictJson.nowUtc());
+                        autoReleased = true;
+                    }
+                }
                 if ("TALK".equals(mediaType)) {
                     var rev = mediaGw.reverseCounters(sessionId);
                     if (rev != null) {
@@ -710,6 +732,7 @@ public final class LabService {
 
                 publishSession(l, sessionId, sess);
                 ownership.check(sessionId);
+                if (autoReleased) ownership.end(sessionId);
 
                 ObjectNode actor = peerSideTarget(l.pair);
                 ObjectNode recipient = deviceSideTarget(l.pair);
@@ -719,14 +742,16 @@ public final class LabService {
                     for (MediaSessionGateway.WireStep ws : wireSteps) {
                         ObjectNode wActor = "DEVICE".equals(ws.actorSide()) ? recipient : actor;
                         ObjectNode wRecipient = "DEVICE".equals(ws.recipientSide()) ? recipient : actor;
-                        String wPhase = "RTP".equals(ws.protocol()) ? ("SENT".equals(ws.observation()) ? "SEND" : "FIRST_PACKET") : "SIGNAL";
+                        String wPhase = ws.phase() != null ? ws.phase()
+                                : ("RTP".equals(ws.protocol()) ? ("SENT".equals(ws.observation()) ? "SEND" : "FIRST_PACKET")
+                                : ("PLAYER".equals(ws.protocol()) ? "PRESENT" : "SIGNAL"));
                         evIds.add(timeline.append(sceneId, wActor, wRecipient,
                                 ws.observation(), ws.protocol(), ws.message(),
                                 wPhase, handle.operationId(), labId, sessionId, sess.path("bindingId").asText(null), null, null,
                                 "sess-" + sessionId, ws.rawRedacted(), ws.elapsedMs(), List.of(),
                                 new TimelineService.Context(null, l.origin, route.pair().sessionGeneration(),
                                         scope.lease() == null ? 0 : scope.controllerGeneration(), scope.lease(),
-                                        "LOCAL_CONTROLLER", ws.checkpoint(), null)));
+                                        "LOCAL_CONTROLLER", ws.checkpoint(), ws.decoder())));
                     }
                 } else {
                     evIds.add(timeline.append(sceneId, actor, recipient,
@@ -1560,7 +1585,9 @@ public final class LabService {
         synchronized (s) {
             String st = s.path("state").asText();
             if ("RELEASED".equals(st)) return false;
-            return !("FAILED".equals(st) && "RELEASED".equals(s.at("/cleanup/local").asText()));
+            return !(Set.of("FAILED", "INTERRUPTED").contains(st)
+                    && Set.of("RELEASED", "NOT_NEEDED").contains(s.at("/cleanup/local").asText())
+                    && s.at("/cleanup/remaining").isEmpty());
         }
     }
 

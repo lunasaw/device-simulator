@@ -17,6 +17,7 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,25 +26,38 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway.Observation.signalFailed;
 
-/** Local SIP/RTSP signalling and receiver observations. No sender, decoder or player is attached here. */
+/** Local SIP/RTSP signalling and receiver observations (builtin UDP + optional ZLM engine). */
 public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     private final LoopbackProtocolRegistry registry;
+    private final ZlmMediaBridge zlmBridge;
     private final Map<String, ActiveSession> activeSessions = new ConcurrentHashMap<>();
     private final Map<String, List<WireStep>> sessionWireSteps = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private volatile DecoderObserver decoderObserver;
+    private volatile PlayerObserver playerObserver;
+
+    private record StopResult(boolean fullyReleased, ObjectNode cleanup) {}
 
     private interface ActiveSession {
-        boolean stopAndConfirmRemote(Consumer<WireStep> trace);
+        StopResult stop(boolean external, Consumer<WireStep> trace);
         void control(String action, ObjectNode body);
     }
 
     public LoopbackMediaSessionGateway(LoopbackProtocolRegistry registry) {
         this.registry = Objects.requireNonNull(registry);
+        this.zlmBridge = new ZlmMediaBridge(registry.policy());
     }
+
+    public ZlmMediaBridge zlmBridge() { return zlmBridge; }
+
+    public void setDecoderObserver(DecoderObserver observer) { this.decoderObserver = observer; }
+
+    public void setPlayerObserver(PlayerObserver observer) { this.playerObserver = observer; }
 
     @Override
     public Observation observe(String sessionId, String protocol, ObjectNode mediaInput, int observationMs, boolean receiverObservable) {
@@ -57,9 +71,34 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         if (!ctx.receiverObservable()) {
             return signalFailed("UNSUPPORTED", "该网关不代不可观测的主控端发起点播", signalOnly);
         }
-        if (!"builtin".equalsIgnoreCase(registry.deploymentProps().getProperty("v2.media.engine", "builtin"))) {
-            return signalFailed("UNSUPPORTED", "当前网关仅支持内置媒体引擎", signalOnly);
+        String propEngine = registry.deploymentProps().getProperty("v2.media.engine", "builtin").strip();
+        boolean propBuiltin = "builtin".equalsIgnoreCase(propEngine);
+        boolean propZlm = "zlm".equalsIgnoreCase(propEngine);
+        if (!propBuiltin && !propZlm) {
+            return signalFailed("UNSUPPORTED", "不支持的媒体引擎配置", signalOnly);
         }
+        String reqEngine = ctx.mediaEngine();
+        String effectiveEngine;
+        if (reqEngine != null && !reqEngine.isBlank()) {
+            effectiveEngine = reqEngine.strip().toUpperCase(Locale.ROOT);
+            if (!"BUILTIN".equals(effectiveEngine) && !"ZLM".equals(effectiveEngine)) {
+                return signalFailed("UNSUPPORTED", "不支持的媒体引擎", signalOnly);
+            }
+        } else if ("ONVIF".equals(ctx.protocol())) {
+            effectiveEngine = "BUILTIN";
+        } else {
+            effectiveEngine = propZlm ? "ZLM" : "BUILTIN";
+        }
+
+        if ("ZLM".equals(effectiveEngine)) {
+            if (!propZlm) {
+                return signalFailed("UNSUPPORTED", "当前实例未启用 ZLM 媒体引擎，不会静默回退到内置引擎", signalOnly);
+            }
+            if (!"GB28181".equals(ctx.protocol())) {
+                return signalFailed("UNSUPPORTED", "ZLM 媒体引擎仅适用于 GB28181 会话", signalOnly);
+            }
+        }
+
         String type = ctx.mediaInput() == null ? "LIVE" : ctx.mediaInput().path("type").asText("LIVE");
         if (!List.of("LIVE", "REPLAY", "DOWNLOAD", "SIGNAL_ONLY").contains(type)) {
             return signalFailed("UNSUPPORTED", "网关尚未实现该媒体类型或传输方向", signalOnly);
@@ -70,6 +109,10 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         if (ctx.observationMs() <= 0) return signalFailed("INVALID_INPUT", "观测窗口必须为正", signalOnly);
         if (activeSessions.containsKey(ctx.sessionId()) || registry.sessionBuffer(ctx.sessionId()) != null) {
             return signalFailed("RESOURCE_CONFLICT", "媒体会话标识已被占用", signalOnly);
+        }
+
+        if ("ZLM".equals(effectiveEngine)) {
+            return runZlmGbSession(ctx, signalOnly, "SIGNAL_ONLY".equals(type) ? "LIVE" : type);
         }
         if ("GB28181".equals(ctx.protocol()) && "UDP".equals(ctx.transport())) {
             return runGbSession(ctx, signalOnly, "SIGNAL_ONLY".equals(type) ? "LIVE" : type);
@@ -184,12 +227,13 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                                     DatagramSocket socket, String type) {
         return new ActiveSession() {
             @Override
-            public boolean stopAndConfirmRemote(Consumer<WireStep> trace) {
+            public StopResult stop(boolean external, Consumer<WireStep> trace) {
                 if (socket != null) {
                     closeReceiver(socket);
                     registry.removeSessionBuffer(buffer);
                 }
-                return endDialog(upper, dialogId, trace);
+                boolean remoteConfirmed = !external && endDialog(upper, dialogId, trace);
+                return new StopResult(true, releasedCleanup(remoteConfirmed));
             }
 
             @Override
@@ -204,6 +248,470 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                 if (!confirmed) throw unconfirmedControl();
             }
         };
+    }
+
+    private Observation runZlmGbSession(SessionContext ctx, boolean signalOnly, String type) {
+        ZlmMediaBridge.ZlmConfig config;
+        try {
+            config = ZlmMediaBridge.resolveConfig(registry.policy(), registry.deploymentProps());
+        } catch (V2Exception denied) {
+            return signalFailed(denied.code, denied.getMessage(), signalOnly);
+        }
+
+        int tcpMode = resolveZlmTcpMode(ctx.transport(), ctx.tcpMode());
+        if (tcpMode < 0) {
+            return signalFailed("UNSUPPORTED", "请选择 UDP、TCP_PASSIVE 或 TCP_ACTIVE，不接受方向不明的 TCP", signalOnly);
+        }
+        String offerTransport = tcpMode == ZlmMediaBridge.TCP_MODE_UDP ? "UDP"
+                : (tcpMode == ZlmMediaBridge.TCP_MODE_PASSIVE ? "TCP_PASSIVE" : "TCP_ACTIVE");
+
+        long startNs = System.nanoTime();
+        var upper = ctx.peerId() == null ? null : registry.upperController(ctx.peerId());
+        var upperPeer = ctx.peerId() == null ? null : registry.peer(ctx.peerId());
+        var device = ctx.deviceId() == null ? null : registry.gbDevice(ctx.deviceId());
+        if (upper == null) {
+            return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
+        }
+        String deviceGbId;
+        String channel;
+        if (device != null) {
+            if (registry.isNetworkDown(ctx.deviceId())) {
+                return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
+            }
+            deviceGbId = device.gbIdFor(ctx.peerId());
+            if (!upper.isDeviceRegistered(deviceGbId)) {
+                return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
+            }
+            channel = resolveChannelGbId(ctx);
+        } else {
+            deviceGbId = resolveExternalDeviceGbId(ctx);
+            if (deviceGbId == null || !upper.isDeviceRegistered(deviceGbId)) {
+                return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
+            }
+            channel = resolveExternalChannelGbId(ctx);
+        }
+        if (channel == null) return signalFailed("PRECONDITION", "缺少授权的国标通道编码", signalOnly);
+
+        String instanceId = (ctx.instanceId() != null && !ctx.instanceId().isBlank()) ? ctx.instanceId() : registry.instanceId();
+        String runId = (ctx.runId() != null && !ctx.runId().isBlank()) ? ctx.runId() : registry.runId();
+        long generation = ctx.generation() > 0 ? ctx.generation()
+                : (upperPeer != null ? Math.max(1L, upperPeer.generation()) : 1L);
+        String streamId = ZlmMediaBridge.buildStreamId(instanceId, runId, ctx.sceneId(), ctx.sessionId(), generation);
+        long ssrc = ThreadLocalRandom.current().nextInt(100000000, 999999999);
+        String ssrcStr = String.format("%010d", ssrc);
+        boolean sub = ctx.mediaInput() != null && "SUB".equals(ctx.mediaInput().path("stream").asText());
+        String mediaMode = type + (sub ? ":SUB" : ":MAIN");
+        List<WireStep> steps = new CopyOnWriteArrayList<>();
+        sessionWireSteps.put(ctx.sessionId(), steps);
+
+        ZlmMediaBridge.OwnedStream owned = null;
+        int rxPort = 0;
+        if (!signalOnly) {
+            var openRes = zlmBridge.openRtpServer(config, instanceId, runId, ctx.sceneId(), ctx.sessionId(),
+                    generation, streamId, tcpMode, config.mediaIp(), ssrc);
+            if (!openRes.ok()) {
+                // Never call closeRtpServer on open failure (especially -300 duplicate key!).
+                steps.add(new WireStep("PEER", "PEER", "LOCAL", "CONTROL",
+                        "ZLM openRtpServer failed (" + openRes.ds2Code() + ")", elapsedMs(startNs), null));
+                return signalFailed(openRes.ds2Code(), openRes.safeMessage(), false)
+                        .withCleanup(releasedCleanup(false).put("local", "NOT_NEEDED").put("remote", "NOT_NEEDED"))
+                        .withSsrc(ssrcStr);
+            }
+            owned = openRes.ownedStream();
+            rxPort = owned.allocatedPort();
+            steps.add(new WireStep("PEER", "PEER", "CONFIRMED", "CONTROL",
+                    "ZLM openRtpServer tcp_mode=" + tcpMode + " port=" + rxPort, elapsedMs(startNs), null));
+        }
+
+        int inviteTimeout = Math.min(2000, ctx.observationMs());
+        GbUpperController.InviteHandle invite;
+        try {
+            invite = upper.inviteMedia(ctx.leaseId(), deviceGbId, channel, config.mediaIp(), rxPort, ssrc,
+                    offerTransport, mediaMode, inviteTimeout, steps::add);
+        } catch (RuntimeException ex) {
+            ObjectNode cleanup = cleanupFailedZlmStart(ctx, config, owned, upper, null, type, steps);
+            return signalFailed("UNREACHABLE", "SIP INVITE 发起异常", signalOnly).withCleanup(cleanup).withSsrc(ssrcStr);
+        }
+        long signalMs = elapsedMs(startNs);
+        if (invite == null || invite.sipStatus() != 200 || invite.dialogId() == null || invite.dialogId().isBlank()) {
+            ObjectNode cleanup = cleanupFailedZlmStart(ctx, config, owned, upper, null, type, steps);
+            return inviteFailed(invite, signalOnly).withCleanup(cleanup).withSsrc(ssrcStr);
+        }
+
+        if (signalOnly) {
+            if (invite.ssrc() != ssrc || invite.negotiatedPt() != SyntheticMediaCodec.PS_PAYLOAD_TYPE || invite.remotePort() != 0) {
+                ObjectNode cleanup = cleanupFailedZlmStart(ctx, config, null, upper, invite.dialogId(), type, steps);
+                return signalFailed("PEER_REJECTED", "国标仅信令应答 SDP 参数不匹配", true).withCleanup(cleanup).withSsrc(ssrcStr);
+            }
+            activeSessions.put(ctx.sessionId(), new ZlmActiveSession(config, null, upper, invite.dialogId(),
+                    ctx.sceneId(), ctx.sessionId(), type));
+            Observation result = Observation.signalOnly().withSsrc(ssrcStr);
+            result.stages().get(0).put("elapsedMs", signalMs);
+            return result;
+        }
+
+        // Strict answer SDP validation per mode (never substitute SIP source IP or offer port!)
+        SdpCheck sdpCheck = validateZlmAnswerSdp(invite, tcpMode, ssrc);
+        if (!sdpCheck.ok()) {
+            ObjectNode cleanup = cleanupFailedZlmStart(ctx, config, owned, upper, invite.dialogId(), type, steps);
+            return signalFailed(sdpCheck.code(), sdpCheck.message(), false).withCleanup(cleanup).withSsrc(ssrcStr);
+        }
+
+        // Re-authorize answer SDP media destination IP before any active connect or acceptance.
+        if (!invite.hasSdpHost() || invite.remoteIp() == null || "0.0.0.0".equals(invite.remoteIp())
+                || !registry.policy().isHostAllowed(invite.remoteIp())) {
+            ObjectNode cleanup = cleanupFailedZlmStart(ctx, config, owned, upper, invite.dialogId(), type, steps);
+            return signalFailed("TARGET_DENIED", "国标应答 SDP 媒体目标地址未获部署授权", false).withCleanup(cleanup).withSsrc(ssrcStr);
+        }
+
+        // Active TCP connect ONLY when tcpMode == 2 (never called for UDP=0 or TCP_PASSIVE=1!)
+        if (tcpMode == ZlmMediaBridge.TCP_MODE_ACTIVE) {
+            var connRes = zlmBridge.connectRtpServer(config, owned, invite.remoteIp(), invite.remotePort());
+            if (!connRes.ok()) {
+                steps.add(new WireStep("PEER", "DEVICE", "LOCAL", "CONTROL",
+                        "ZLM connectRtpServer failed (" + connRes.ds2Code() + ")", elapsedMs(startNs), null));
+                ObjectNode cleanup = cleanupFailedZlmStart(ctx, config, owned, upper, invite.dialogId(), type, steps);
+                return Observation.connectFailed(connRes.ds2Code(), connRes.safeMessage(), signalMs, cleanup).withSsrc(ssrcStr);
+            }
+            steps.add(new WireStep("PEER", "DEVICE", "CONFIRMED", "CONTROL",
+                    "ZLM connectRtpServer -> " + invite.remoteIp() + ":" + invite.remotePort(), elapsedMs(startNs), null));
+        }
+
+        if (closed.get()) {
+            ObjectNode cleanup = cleanupFailedZlmStart(ctx, config, owned, upper, invite.dialogId(), type, steps);
+            return signalFailed("UNREACHABLE", "媒体网关已关闭", false).withCleanup(cleanup).withSsrc(ssrcStr);
+        }
+
+        ZlmActiveSession zlmSession = new ZlmActiveSession(config, owned, upper, invite.dialogId(),
+                ctx.sceneId(), ctx.sessionId(), type);
+        activeSessions.put(ctx.sessionId(), zlmSession);
+        return observeZlmMedia(ctx, zlmSession, config, owned, startNs, signalMs, ssrcStr, steps);
+    }
+
+    private Observation observeZlmMedia(SessionContext ctx, ZlmActiveSession zlmSession,
+                                        ZlmMediaBridge.ZlmConfig config, ZlmMediaBridge.OwnedStream owned,
+                                        long startNs, long signalMs, String ssrcStr, List<WireStep> steps) {
+        CountDownLatch hookSignal = new CountDownLatch(1);
+        AtomicBoolean rtpServerTimedOut = new AtomicBoolean();
+        AtomicReference<ZlmMediaBridge.HookEvent> streamUpHook = new AtomicReference<>();
+        zlmBridge.registerHookListener(owned, (o, ev) -> {
+            if ("on_rtp_server_timeout".equals(ev.type())) {
+                rtpServerTimedOut.set(true);
+                hookSignal.countDown();
+            } else if ("on_stream_changed".equals(ev.type()) && ev.regist()) {
+                streamUpHook.set(ev);
+                hookSignal.countDown();
+            }
+        });
+
+        long deadline = startNs + TimeUnit.MILLISECONDS.toNanos(ctx.observationMs());
+        boolean observationFailed = false;
+        ZlmMediaBridge.MediaInfo observedMedia = null;
+        ZlmMediaBridge.HookEvent observedHook = null;
+        long firstPacketMs = 0L;
+
+        try {
+            while (!closed.get() && !Thread.currentThread().isInterrupted()) {
+                if (rtpServerTimedOut.get()) break;
+
+                ZlmMediaBridge.RtpInfo rtpInfo = zlmBridge.getRtpInfo(config, owned.streamId());
+                ZlmMediaBridge.MediaInfo mediaInfo = zlmBridge.getMediaInfo(config, owned.vhost(), owned.app(),
+                        owned.streamId(), ZlmMediaBridge.DEFAULT_SCHEMA);
+                ZlmMediaBridge.HookEvent upEv = streamUpHook.get();
+
+                boolean mediaHasStats = mediaInfo.ok() && (mediaInfo.totalBytes() > 0
+                        || mediaInfo.bytesSpeed() > 0 || mediaInfo.totalTrackFrames() > 0);
+                boolean hookHasStats = upEv != null && (upEv.totalBytes() > 0
+                        || upEv.bytesSpeed() > 0 || !upEv.tracks().isEmpty());
+                if (mediaHasStats || hookHasStats) {
+                    observedMedia = mediaInfo.ok() ? mediaInfo : null;
+                    observedHook = upEv;
+                    firstPacketMs = elapsedMs(startNs);
+                    break;
+                }
+
+                boolean rtpHealthy = rtpInfo.ok();
+                boolean mediaHealthy = mediaInfo.ok() || mediaInfo.errorKind() == ZlmMediaBridge.ErrorKind.NOT_FOUND;
+                if (!rtpHealthy && !mediaHealthy) {
+                    observationFailed = true;
+                    break;
+                }
+
+                long remainNs = deadline - System.nanoTime();
+                if (remainNs <= 0) break;
+                try {
+                    hookSignal.await(Math.min(40L, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainNs))),
+                            TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ex) {
+                    observationFailed = true;
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        } finally {
+            zlmBridge.unregisterHookListener(owned);
+        }
+
+        if (observedMedia != null || observedHook != null) {
+            long totalBytes = observedMedia != null && observedMedia.totalBytes() > 0 ? observedMedia.totalBytes()
+                    : (observedHook != null ? observedHook.totalBytes() : 0L);
+            long bytesSpeed = observedMedia != null && observedMedia.bytesSpeed() > 0 ? observedMedia.bytesSpeed()
+                    : (observedHook != null ? observedHook.bytesSpeed() : 0L);
+            long trackFrames = observedMedia != null ? observedMedia.totalTrackFrames()
+                    : sumHookFrames(observedHook);
+            if (totalBytes <= 0 && bytesSpeed > 0) totalBytes = bytesSpeed;
+            long packets = trackFrames > 0 ? trackFrames : Math.max(1L, (totalBytes + 1199L) / 1200L);
+            long kbps = bytesSpeed > 0 ? (bytesSpeed * 8L / 1000L)
+                    : (long) (totalBytes * 8.0 / Math.max(1.0, elapsedMs(startNs)));
+            ObjectNode receiver = StrictJson.obj().put("packets", packets).put("bytes", totalBytes).put("kbps", kbps);
+
+            boolean readyTrack = (observedMedia != null && observedMedia.hasReadyTrack()) || hasReadyHookTrack(observedHook);
+            String codecName = observedMedia != null ? observedMedia.primaryCodecName() : primaryHookCodec(observedHook);
+            String rtpMsg = "ZLM RTP " + codecName + " 观测 bytes=" + totalBytes
+                    + (trackFrames > 0 ? " tracks.frames=" + trackFrames : "");
+            steps.add(new WireStep("DEVICE", "PEER", "RECEIVED", "RTP", rtpMsg,
+                    firstPacketMs, null, readyTrack ? "DEMUX" : null, null, "FIRST_PACKET"));
+
+            return applyOptionalObservers(ctx, null, receiver, null, startNs, signalMs, firstPacketMs, steps)
+                    .withSsrc(ssrcStr);
+        }
+
+        // Complete observable window with zero media, or passive RTP server timeout -> send BYE & release ZLM stream
+        StopResult stopRes = zlmSession.stop(false, steps::add);
+        if (stopRes.fullyReleased()) activeSessions.remove(ctx.sessionId(), zlmSession);
+
+        if (!observationFailed && !closed.get() && (rtpServerTimedOut.get() || System.nanoTime() >= deadline)) {
+            Observation timeoutObs = Observation.firstPacketTimeout(0, 0, ctx.observationMs())
+                    .withCleanup(stopRes.cleanup()).withSsrc(ssrcStr);
+            timeoutObs.stages().get(0).put("elapsedMs", signalMs);
+            return timeoutObs;
+        }
+        ObjectNode issue = StrictJson.obj().put("code", "INTERRUPTED").put("phase", "FIRST_PACKET")
+                .put("message", "ZLM 接收观测中断").put("retryable", true).put("next", "核对 ZLM 服务连通性与会话释放状态");
+        Observation interrupted = new Observation("INTERRUPTED", "UNAVAILABLE", List.of(
+                StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", signalMs),
+                StrictJson.obj().put("phase", "SEND").put("state", "UNCONFIRMED"),
+                StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "UNCONFIRMED").set("issue", issue.deepCopy()),
+                StrictJson.obj().put("phase", "DECODE").put("state", "UNCONFIRMED"),
+                StrictJson.obj().put("phase", "PRESENT").put("state", "UNCONFIRMED")
+        ), null, null, issue, stopRes.cleanup(), ssrcStr);
+        return interrupted;
+    }
+
+    private Observation applyOptionalObservers(SessionContext ctx, ObjectNode sender, ObjectNode receiver,
+                                               byte[] demuxedAccessUnit, long startNs, long signalMs,
+                                               long firstPacketMs, List<WireStep> steps) {
+        DecoderObserver decObs = decoderObserver;
+        PlayerObserver presObs = playerObserver;
+        DecoderObserver.DecodeResult decRes = null;
+        PlayerObserver.PresentResult presRes = null;
+        if (decObs != null) {
+            decRes = decObs.decode(ctx.sessionId(), ctx.channelId(), demuxedAccessUnit);
+            if (decRes != null) {
+                long decMs = elapsedMs(startNs);
+                steps.add(new WireStep("DEVICE", "PEER", decRes.ok() ? "CONFIRMED" : "LOCAL", "RTP",
+                        decRes.ok() ? "decoded frames=" + decRes.decodedFrames() : "decoder error: " + decRes.errorMessage(),
+                        decMs, null, null, decRes.decoderName(), "DECODE"));
+                if (decRes.ok() && presObs != null) {
+                    presRes = presObs.observePresentation(ctx.sessionId(), ctx.channelId(), decRes.decodedFrames());
+                    if (presRes != null && presRes.presented()) {
+                        steps.add(new WireStep("PEER", "PEER", "CONFIRMED", "PLAYER",
+                                "presented by " + presRes.playerName(), elapsedMs(startNs), null, null, null, "PRESENT"));
+                    }
+                }
+            }
+        }
+        Observation obs = Observation.receiverObserved(sender, receiver, decRes, presRes);
+        obs.stages().get(0).put("elapsedMs", signalMs);
+        if (firstPacketMs >= 0) obs.stages().get(2).put("elapsedMs", firstPacketMs);
+        return obs;
+    }
+
+    private ObjectNode cleanupFailedZlmStart(SessionContext ctx, ZlmMediaBridge.ZlmConfig config,
+                                             ZlmMediaBridge.OwnedStream owned, GbUpperController upper,
+                                             String dialogId, String type, List<WireStep> steps) {
+        ZlmActiveSession tmp = new ZlmActiveSession(config, owned, upper, dialogId, ctx.sceneId(), ctx.sessionId(), type);
+        StopResult res = tmp.stop(false, steps::add);
+        if (!res.fullyReleased()) {
+            activeSessions.put(ctx.sessionId(), tmp);
+        }
+        return res.cleanup();
+    }
+
+    private record SdpCheck(boolean ok, String code, String message) {
+        static SdpCheck pass() { return new SdpCheck(true, null, null); }
+        static SdpCheck fail(String code, String msg) { return new SdpCheck(false, code, msg); }
+    }
+
+    private static SdpCheck validateZlmAnswerSdp(GbUpperController.InviteHandle invite, int tcpMode, long expectedSsrc) {
+        if (invite.ssrc() != expectedSsrc) {
+            return SdpCheck.fail("PEER_REJECTED", "应答 SDP SSRC 与协商不一致");
+        }
+        if (invite.negotiatedPt() != SyntheticMediaCodec.PS_PAYLOAD_TYPE) {
+            return SdpCheck.fail("PEER_REJECTED", "应答 SDP 载荷类型必须为 PS (96)");
+        }
+        if (invite.remotePort() < 1 || invite.remotePort() > 65535) {
+            return SdpCheck.fail("PEER_REJECTED", "应答 SDP 媒体端口无效");
+        }
+        if (tcpMode == ZlmMediaBridge.TCP_MODE_UDP) {
+            if (!"RTP/AVP".equalsIgnoreCase(invite.mediaProto())) {
+                return SdpCheck.fail("PEER_REJECTED", "UDP 协商要求应答 SDP 使用 RTP/AVP");
+            }
+            if (invite.setup() != null || invite.connectionNew()) {
+                return SdpCheck.fail("PEER_REJECTED", "UDP 应答 SDP 不应包含 TCP setup/connection 属性");
+            }
+            if (invite.direction() != null && !"sendonly".equalsIgnoreCase(invite.direction())
+                    && !"sendrecv".equalsIgnoreCase(invite.direction())) {
+                return SdpCheck.fail("PEER_REJECTED", "UDP 应答 SDP 方向无效");
+            }
+            return SdpCheck.pass();
+        }
+        // TCP_PASSIVE (1) or TCP_ACTIVE (2)
+        if (!"TCP/RTP/AVP".equalsIgnoreCase(invite.mediaProto())) {
+            return SdpCheck.fail("PEER_REJECTED", "TCP 协商要求应答 SDP 使用 TCP/RTP/AVP");
+        }
+        if (!invite.connectionNew()) {
+            return SdpCheck.fail("PEER_REJECTED", "TCP 应答 SDP 缺少 a=connection:new");
+        }
+        if (!"sendonly".equalsIgnoreCase(invite.direction())) {
+            return SdpCheck.fail("PEER_REJECTED", "TCP 应答 SDP 必须声明 a=sendonly");
+        }
+        if (!invite.rtpmapPs96()) {
+            return SdpCheck.fail("PEER_REJECTED", "TCP 应答 SDP 缺少 a=rtpmap:96 PS/90000");
+        }
+        String expectedSetup = tcpMode == ZlmMediaBridge.TCP_MODE_PASSIVE ? "active" : "passive";
+        if (!expectedSetup.equalsIgnoreCase(invite.setup())) {
+            return SdpCheck.fail("PEER_REJECTED", "TCP 应答 SDP setup 方向冲突或缺失（期望 " + expectedSetup + "）");
+        }
+        return SdpCheck.pass();
+    }
+
+    private static int resolveZlmTcpMode(String transport, String tcpMode) {
+        if ("UDP".equalsIgnoreCase(transport)) {
+            return (tcpMode == null || tcpMode.isBlank()) ? ZlmMediaBridge.TCP_MODE_UDP : -1;
+        }
+        if ("TCP_PASSIVE".equalsIgnoreCase(transport)) {
+            return (tcpMode == null || tcpMode.isBlank() || "TCP_PASSIVE".equalsIgnoreCase(tcpMode))
+                    ? ZlmMediaBridge.TCP_MODE_PASSIVE : -1;
+        }
+        if ("TCP_ACTIVE".equalsIgnoreCase(transport)) {
+            return (tcpMode == null || tcpMode.isBlank() || "TCP_ACTIVE".equalsIgnoreCase(tcpMode))
+                    ? ZlmMediaBridge.TCP_MODE_ACTIVE : -1;
+        }
+        if ("TCP".equalsIgnoreCase(transport)) {
+            if ("TCP_PASSIVE".equalsIgnoreCase(tcpMode)) return ZlmMediaBridge.TCP_MODE_PASSIVE;
+            if ("TCP_ACTIVE".equalsIgnoreCase(tcpMode)) return ZlmMediaBridge.TCP_MODE_ACTIVE;
+            return -1;
+        }
+        return -1;
+    }
+
+    private static long sumHookFrames(ZlmMediaBridge.HookEvent ev) {
+        if (ev == null) return 0L;
+        long total = 0L;
+        for (var t : ev.tracks()) if (t.frames() > 0) total += t.frames();
+        return total;
+    }
+
+    private static boolean hasReadyHookTrack(ZlmMediaBridge.HookEvent ev) {
+        if (ev == null) return false;
+        for (var t : ev.tracks()) if (t.ready() && t.frames() > 0) return true;
+        return false;
+    }
+
+    private static String primaryHookCodec(ZlmMediaBridge.HookEvent ev) {
+        if (ev == null) return "PS";
+        for (var t : ev.tracks()) if (t.codecName() != null && !t.codecName().isBlank()) return t.codecName();
+        return "PS";
+    }
+
+    private static ObjectNode releasedCleanup(boolean remoteConfirmed) {
+        ObjectNode cleanup = StrictJson.obj()
+                .put("local", "RELEASED")
+                .put("remote", remoteConfirmed ? "CONFIRMED" : "UNCONFIRMED")
+                .put("restored", "NOT_NEEDED");
+        cleanup.putArray("remaining");
+        return cleanup;
+    }
+
+    private static ObjectNode buildPendingZlmCleanup(String sceneId, String sessionId, String streamId,
+                                                     boolean byeConfirmed, String reason) {
+        ObjectNode cleanup = StrictJson.obj()
+                .put("local", "FAILED")
+                .put("remote", byeConfirmed ? "CONFIRMED" : "UNCONFIRMED")
+                .put("restored", "NOT_NEEDED");
+        ObjectNode rem = cleanup.putArray("remaining").addObject()
+                .put("state", "FAILED")
+                .put("effect", "PENDING");
+        rem.set("target", StrictJson.obj().put("kind", "SESSION").put("id", sessionId).put("sceneId", sceneId));
+        rem.putArray("resourceIds").add(streamId);
+        rem.set("issue", StrictJson.obj()
+                .put("code", "RELEASE_PENDING")
+                .put("message", reason == null || reason.isBlank() ? "ZLM 流尚未释放: " + streamId : reason)
+                .put("phase", "RELEASE")
+                .put("retryable", true)
+                .put("next", "按同一会话标识重试 stopSession 仅重试 ZLM 关流"));
+        return cleanup;
+    }
+
+    private final class ZlmActiveSession implements ActiveSession {
+        private final ZlmMediaBridge.ZlmConfig config;
+        private final ZlmMediaBridge.OwnedStream owned;
+        private final GbUpperController upper;
+        private final String dialogId;
+        private final String sceneId;
+        private final String sessionId;
+        private final String type;
+        private boolean byeSent;
+        private boolean byeConfirmed;
+        private boolean zlmReleased;
+
+        ZlmActiveSession(ZlmMediaBridge.ZlmConfig config, ZlmMediaBridge.OwnedStream owned,
+                         GbUpperController upper, String dialogId, String sceneId, String sessionId, String type) {
+            this.config = config;
+            this.owned = owned;
+            this.upper = upper;
+            this.dialogId = dialogId;
+            this.sceneId = sceneId;
+            this.sessionId = sessionId;
+            this.type = type;
+            this.zlmReleased = (owned == null);
+        }
+
+        @Override
+        public synchronized StopResult stop(boolean external, Consumer<WireStep> trace) {
+            if (!byeSent && dialogId != null && !dialogId.isBlank()) {
+                byeSent = true;
+                byeConfirmed = !external && endDialog(upper, dialogId, trace);
+            }
+            String pendingReason = null;
+            if (!zlmReleased && owned != null) {
+                var closeRes = zlmBridge.closeRtpServer(config, owned);
+                if (closeRes.released()) {
+                    zlmReleased = true;
+                } else {
+                    pendingReason = closeRes.safeMessage();
+                }
+            }
+            if (zlmReleased) {
+                ObjectNode cleanup = releasedCleanup(byeConfirmed);
+                if (dialogId == null || dialogId.isBlank()) cleanup.put("remote", "NOT_NEEDED");
+                return new StopResult(true, cleanup);
+            }
+            return new StopResult(false, buildPendingZlmCleanup(sceneId, sessionId, owned.streamId(),
+                    byeConfirmed, pendingReason));
+        }
+
+        @Override
+        public void control(String action, ObjectNode body) {
+            if (owned == null || !"REPLAY".equals(type)) throw unsupportedControl();
+            boolean confirmed = switch (action) {
+                case "PAUSE" -> upper.sendManSrtsp(dialogId, "PAUSE", "PauseTime: now", 1000);
+                case "RESUME" -> upper.sendManSrtsp(dialogId, "PLAY", "Range: npt=now-", 1000);
+                default -> throw unsupportedControl();
+            };
+            if (!confirmed) throw unconfirmedControl();
+        }
     }
 
     private static boolean endDialog(GbUpperController upper, String dialogId, Consumer<WireStep> trace) {
@@ -390,16 +898,18 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
                 new SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "ONVIF"));
         activeSessions.put(ctx.sessionId(), new ActiveSession() {
             @Override
-            public boolean stopAndConfirmRemote(Consumer<WireStep> trace) {
+            public StopResult stop(boolean external, Consumer<WireStep> trace) {
+                boolean remoteConfirmed;
                 try {
-                    return rtsp.teardown();
+                    remoteConfirmed = !external && rtsp.teardown();
                 } catch (RuntimeException ex) {
                     rtsp.close();
-                    return false;
+                    remoteConfirmed = false;
                 } finally {
                     registry.onSocketClosed();
                     registry.removeSessionBuffer(buf);
                 }
+                return new StopResult(true, releasedCleanup(remoteConfirmed));
             }
 
             @Override
@@ -433,18 +943,27 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         long firstPacketNs = buf.firstPacketNs();
         long packets = buf.recvPackets.get();
         boolean complete = buf.observedEmptyWindow() && sampleMs >= ctx.observationMs();
-        Observation result = complete ? Observation.firstPacketTimeout(0, 0, ctx.observationMs())
-                : Observation.receiverOnly(packets, buf.recvBytes.get(), sampleMs);
-        result.stages().get(0).put("elapsedMs", signalMs);
-        if (packets > 0 && result.receiver() != null && !complete) {
-            if (firstPacketNs != 0) {
-                result.stages().get(2).put("elapsedMs", TimeUnit.NANOSECONDS.toMillis(firstPacketNs - startNs));
-            }
-            boolean demux = buf.lastDecodedVideo() != null;
+        Observation result;
+        if (complete) {
+            result = Observation.firstPacketTimeout(0, 0, ctx.observationMs());
+            result.stages().get(0).put("elapsedMs", signalMs);
+        } else if (packets > 0 && buf.recvBytes.get() > 0 && sampleMs > 0) {
+            long firstMs = firstPacketNs != 0 ? Math.max(0L, TimeUnit.NANOSECONDS.toMillis(firstPacketNs - startNs)) : -1L;
+            var demuxed = buf.lastDecodedVideo();
+            boolean demux = demuxed != null;
             String track = "GB28181".equals(ctx.protocol()) ? "PS/H.264" : "H.264";
             String message = "RTP " + track + " 接收 " + packets + " 包" + (demux ? "，已解复用完整编码单元" : "");
             steps.add(new WireStep("DEVICE", "PEER", "RECEIVED", "RTP", message,
                     (long) sampleMs, null, demux ? "DEMUX" : null));
+            ObjectNode receiver = StrictJson.obj()
+                    .put("packets", packets)
+                    .put("bytes", buf.recvBytes.get())
+                    .put("kbps", (long) (buf.recvBytes.get() * 8.0 / sampleMs));
+            result = applyOptionalObservers(ctx, null, receiver,
+                    demux ? demuxed.annexB() : null, startNs, signalMs, firstMs, steps);
+        } else {
+            result = Observation.receiverOnly(packets, buf.recvBytes.get(), sampleMs);
+            result.stages().get(0).put("elapsedMs", signalMs);
         }
         if (complete || buf.readerInterrupted()) {
             if (registry.sessionBuffer(ctx.sessionId()) == buf) stopSession(ctx.sessionId(), false);
@@ -460,21 +979,25 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
 
     @Override
     public ObjectNode stopSession(String sessionId, boolean external) {
-        ActiveSession s = activeSessions.remove(sessionId);
-        boolean remoteConfirmed = false;
+        ActiveSession s = activeSessions.get(sessionId);
         List<WireStep> stopSteps = new CopyOnWriteArrayList<>();
+        ObjectNode cleanup;
         if (s != null) {
-            boolean ok = s.stopAndConfirmRemote(stopSteps::add);
-            remoteConfirmed = !external && ok;
+            StopResult res = s.stop(external, stopSteps::add);
+            cleanup = res.cleanup();
+            if (res.fullyReleased()) {
+                activeSessions.remove(sessionId, s);
+            }
+        } else {
+            cleanup = StrictJson.obj()
+                    .put("local", "NOT_NEEDED")
+                    .put("remote", "UNCONFIRMED")
+                    .put("restored", "NOT_NEEDED");
+            cleanup.putArray("remaining");
         }
         if (!stopSteps.isEmpty()) {
             sessionWireSteps.computeIfAbsent(sessionId, k -> new CopyOnWriteArrayList<>()).addAll(stopSteps);
         }
-        ObjectNode cleanup = StrictJson.obj()
-                .put("local", s == null ? "NOT_NEEDED" : "RELEASED")
-                .put("remote", remoteConfirmed ? "CONFIRMED" : "UNCONFIRMED")
-                .put("restored", "NOT_NEEDED");
-        cleanup.putArray("remaining");
         return cleanup;
     }
 
@@ -514,7 +1037,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         for (String sid : List.copyOf(activeSessions.keySet())) {
             ActiveSession s = activeSessions.remove(sid);
             if (s != null) {
-                try { s.stopAndConfirmRemote(null); } catch (RuntimeException ignored) {}
+                try { s.stop(false, null); } catch (RuntimeException ignored) {}
             }
         }
         sessionWireSteps.clear();

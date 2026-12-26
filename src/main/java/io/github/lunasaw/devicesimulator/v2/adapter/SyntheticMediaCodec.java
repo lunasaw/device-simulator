@@ -88,7 +88,7 @@ public final class SyntheticMediaCodec {
             byte[] annexB
     ) {
         public boolean validVideoFrame() {
-            return hasIdr && (hasSps || nalCount >= 1);
+            return hasSps && hasPps && hasIdr && nalCount >= 3 && annexB != null && annexB.length > 0;
         }
     }
 
@@ -306,7 +306,7 @@ public final class SyntheticMediaCodec {
         }
     }
 
-    /** Parses Annex-B NAL units and verifies real SPS/PPS/IDR presence. */
+    /** Parses Annex-B NAL units and verifies real SPS/PPS/IDR presence (non-IDR slices are never treated as keyframes). */
     public static DecodedFrame parseH264AccessUnit(byte[] annexB) {
         if (annexB == null || annexB.length < 8) return null;
         List<byte[]> nals = extractAnnexBNals(annexB);
@@ -314,11 +314,11 @@ public final class SyntheticMediaCodec {
         boolean sps = false, pps = false, idr = false;
         String meta = null;
         for (byte[] nal : nals) {
-            if (nal.length == 0) continue;
+            if (nal.length < 2) continue;
             int type = nal[0] & 0x1F;
             if (type == 7) sps = true;
             else if (type == 8) pps = true;
-            else if (type == 5 || type == 1) idr = true;
+            else if (type == 5) idr = true;
             else if (type == 6 && nal.length > 3 && nal[1] == 0x05) {
                 int len = Byte.toUnsignedInt(nal[2]);
                 if (3 + len <= nal.length) {
@@ -326,7 +326,7 @@ public final class SyntheticMediaCodec {
                 }
             }
         }
-        if (!idr) return null;
+        if (!sps || !pps || !idr) return null;
         return new DecodedFrame(meta, nals.size(), sps, pps, idr, annexB.clone());
     }
 
@@ -506,7 +506,8 @@ public final class SyntheticMediaCodec {
             if (startsNewPack) {
                 if (started && currentPack.size() > 0) {
                     byte[] video = demuxMpeg2PsVideo(currentPack.toByteArray());
-                    completed = parseH264AccessUnit(video);
+                    DecodedFrame candidate = parseH264AccessUnit(video);
+                    if (candidate != null && candidate.validVideoFrame()) completed = candidate;
                     currentPack.reset();
                 }
                 started = true;

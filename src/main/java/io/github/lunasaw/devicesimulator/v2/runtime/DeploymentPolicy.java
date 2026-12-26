@@ -358,6 +358,56 @@ public final class DeploymentPolicy {
         }
     }
 
+    /**
+     * Validates optional ZLM engine deployment properties (v2.zlm.apiUrl / secret / mediaIp).
+     * Missing or syntactically invalid settings fail 422 UNSUPPORTED; unauthorized hosts, 0.0.0.0,
+     * or credentials embedded in apiUrl fail 403 TARGET_DENIED. Never echoes secret values.
+     */
+    public URI validateZlmDeployment(String apiUrl, String secret, String mediaIp) {
+        if (apiUrl == null || apiUrl.isBlank()) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "未配置 ZLM API 地址 (v2.zlm.apiUrl)", "在部署配置中设置获准的 v2.zlm.apiUrl");
+        }
+        if (secret == null || secret.isBlank()) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "未配置 ZLM 密钥 (v2.zlm.secret)", "在部署配置中设置受保护的 v2.zlm.secret");
+        }
+        if (mediaIp == null || mediaIp.isBlank()) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "未配置 ZLM 媒体通告地址 (v2.zlm.mediaIp)", "在部署配置中设置获准的 v2.zlm.mediaIp");
+        }
+        URI parsed;
+        try {
+            parsed = URI.create(apiUrl.strip());
+        } catch (IllegalArgumentException bad) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "ZLM API 地址格式无效", "核对 v2.zlm.apiUrl");
+        }
+        String scheme = parsed.getScheme();
+        if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                || parsed.getHost() == null || parsed.getHost().isBlank()) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "ZLM API 地址必须为合法 HTTP/HTTPS URL", "核对 v2.zlm.apiUrl");
+        }
+        if (parsed.getRawUserInfo() != null) {
+            throw V2Exception.targetDenied("ZLM API 地址禁止包含凭据");
+        }
+        if (parsed.getRawQuery() != null || parsed.getRawFragment() != null) {
+            throw V2Exception.targetDenied("ZLM API 地址禁止包含查询参数或片段");
+        }
+        String rawPath = parsed.getRawPath();
+        if (rawPath != null && (rawPath.contains("..") || !rawPath.matches("[/A-Za-z0-9._~-]*"))) {
+            throw V2Exception.targetDenied("ZLM API 路径不合法");
+        }
+        int port = parsed.getPort();
+        if (port != -1 && (port < 1 || port > 65535)) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "ZLM API 端口超出范围", "核对 v2.zlm.apiUrl");
+        }
+        if (!isHostAllowed(parsed.getHost())) {
+            throw V2Exception.targetDenied("ZLM API 主机未获部署授权");
+        }
+        String cleanMediaIp = mediaIp.strip();
+        if ("0.0.0.0".equals(cleanMediaIp) || !Ipv4Literal.matches(cleanMediaIp) || !isHostAllowed(cleanMediaIp)) {
+            throw V2Exception.targetDenied("ZLM 媒体通告地址 (v2.zlm.mediaIp) 未获部署授权或为通配地址");
+        }
+        return parsed;
+    }
+
     public boolean isHostAllowed(String ip) {
         // Only canonical dotted IPv4. Never use DNS to decide whether a target is local.
         if (!Ipv4Literal.matches(ip)) return false;
