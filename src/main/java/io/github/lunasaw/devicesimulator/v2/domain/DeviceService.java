@@ -135,15 +135,51 @@ public final class DeviceService {
     private volatile RegistrationObserver registrationObserver;
     private volatile java.util.function.Consumer<AuthorityChange> authorityObserver = change -> {};
     private volatile RegistrationGuard registrationGuard = (scene, lab, device, peer) -> {};
+    private volatile LocalChannelObserver localChannelObserver = (scene, device, channel) -> {};
 
     @FunctionalInterface
     public interface RegistrationGuard {
         void check(String scene, String lab, String device, String peer);
     }
 
+    @FunctionalInterface
+    public interface LocalChannelObserver {
+        void onChannelRetired(String sceneId, String deviceId, String channelId);
+    }
+
     public void setAuthorityHooks(java.util.function.Consumer<AuthorityChange> observer, RegistrationGuard guard) {
         authorityObserver = observer;
         registrationGuard = guard;
+    }
+
+    public void setLocalChannelObserver(LocalChannelObserver observer) {
+        localChannelObserver = observer == null ? (s, d, c) -> {} : observer;
+    }
+
+    private static List<String> retiredLocalChannels(JsonNode beforeActive, JsonNode afterActive) {
+        if (beforeActive == null || afterActive == null) return List.of();
+        Map<String, JsonNode> afterById = new HashMap<>();
+        for (JsonNode ch : afterActive.path("channels")) {
+            afterById.put(ch.path("channelId").asText(), ch);
+        }
+        List<String> retired = new ArrayList<>();
+        for (JsonNode prev : beforeActive.path("channels")) {
+            String chId = prev.path("channelId").asText();
+            JsonNode cur = afterById.get(chId);
+            if (cur == null || !cur.path("enabled").asBoolean(true)
+                    || !Objects.equals(prev.path("source"), cur.path("source"))) {
+                retired.add(chId);
+            }
+        }
+        return retired;
+    }
+
+    private void notifyRetiredLocalChannels(String sceneId, String deviceId, List<String> channelIds) {
+        if (channelIds == null || channelIds.isEmpty()) return;
+        LocalChannelObserver obs = this.localChannelObserver;
+        for (String chId : channelIds) {
+            try { obs.onChannelRetired(sceneId, deviceId, chId); } catch (RuntimeException ignored) {}
+        }
     }
 
     public DeviceService(V2FileStore store, InstanceRuntime runtime, PlanEngine plans, SettingsService settings,
@@ -688,8 +724,21 @@ public final class DeviceService {
                     checkActiveConflictsLocked(rec, merged, "/identity");
                 }
             }
-        }, handle -> applyDeviceConfigureInternal(sceneId, deviceId, (ObjectNode) body.path("patch"),
-                body.path("apply").asText("LATER"), target));
+        }, handle -> {
+            OperationEngine.Outcome outcome;
+            List<String> retired = List.of();
+            synchronized (this) {
+                DeviceRecord rec = requireRecord(sceneId, deviceId);
+                ObjectNode before = rec.active.deepCopy();
+                outcome = applyDeviceConfigureInternal(sceneId, deviceId, (ObjectNode) body.path("patch"),
+                        body.path("apply").asText("LATER"), target);
+                if ("SUCCEEDED".equals(outcome.state()) && "APPLIED".equals(outcome.effect())) {
+                    retired = retiredLocalChannels(before, rec.active);
+                }
+            }
+            notifyRetiredLocalChannels(sceneId, deviceId, retired);
+            return outcome;
+        });
     }
 
     private ArrayNode configureConflictDiff(DeviceRecord rec, ObjectNode body) {
@@ -776,6 +825,8 @@ public final class DeviceService {
                 }
             }
         }, handle -> {
+            OperationEngine.Outcome outcome;
+            List<String> retired = List.of();
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 if ("DISCARD".equals(body.path("action").asText())) {
@@ -788,10 +839,16 @@ public final class DeviceService {
                     res.set("target", target.deepCopy());
                     return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", deviceId));
                 }
+                ObjectNode before = rec.active.deepCopy();
                 boolean channelsChanged = !rec.saved.path("channels").equals(rec.active.path("channels"))
                         || (!containsText(rec.active.path("protocols"), "GB28181") && containsText(rec.saved.path("protocols"), "GB28181"));
-                return applyActiveConfigOrRollback(rec, rec.active.deepCopy(), target, channelsChanged);
+                outcome = applyActiveConfigOrRollback(rec, before, target, channelsChanged);
+                if ("SUCCEEDED".equals(outcome.state()) && "APPLIED".equals(outcome.effect())) {
+                    retired = retiredLocalChannels(before, rec.active);
+                }
             }
+            notifyRetiredLocalChannels(sceneId, deviceId, retired);
+            return outcome;
         });
     }
 
@@ -1225,6 +1282,7 @@ public final class DeviceService {
                 if (!"RESET".equals(body.path("confirm").asText())) throw V2Exception.planRequired("恢复出厂必须 confirm=RESET");
             }
         }, handle -> {
+            OperationEngine.Outcome outcome;
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 stopDeviceLocked(rec);
@@ -1242,8 +1300,10 @@ public final class DeviceService {
                 persistDeviceLocked(rec);
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", deviceId));
+                outcome = OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", deviceId));
             }
+            notifyRetiredLocalChannels(sceneId, deviceId, Collections.singletonList(null));
+            return outcome;
         });
     }
 
@@ -1282,6 +1342,7 @@ public final class DeviceService {
                 }
             }
         }, handle -> {
+            OperationEngine.Outcome outcome;
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 stopDeviceLocked(rec);
@@ -1293,8 +1354,10 @@ public final class DeviceService {
                 runtime.bumpInstanceRevision();
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res));
+                outcome = OperationEngine.Outcome.succeeded("APPLIED", List.of(res));
             }
+            notifyRetiredLocalChannels(sceneId, deviceId, Collections.singletonList(null));
+            return outcome;
         });
     }
 
@@ -1384,6 +1447,7 @@ public final class DeviceService {
                 if (!rec.channels.containsKey(channelId)) throw V2Exception.notFound("未找到通道: " + channelId);
             }
         }, handle -> {
+            OperationEngine.Outcome outcome;
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 ObjectNode ch = rec.channels.get(channelId);
@@ -1396,8 +1460,10 @@ public final class DeviceService {
                 ch.put("online", online);
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", deviceId));
+                outcome = OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("deviceId", deviceId));
             }
+            if (!online) notifyRetiredLocalChannels(sceneId, deviceId, List.of(channelId));
+            return outcome;
         });
     }
 
@@ -1725,24 +1791,36 @@ public final class DeviceService {
         persistDeviceLocked(rec);
     }
 
-    public synchronized void patchDeviceDirectly(String sceneId, String deviceId, ObjectNode patch, String apply) {
+    public void patchDeviceDirectly(String sceneId, String deviceId, ObjectNode patch, String apply) {
         ObjectNode target = StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId);
-        var outcome = applyDeviceConfigureInternal(sceneId, deviceId, patch, apply, target);
-        if (!"SUCCEEDED".equals(outcome.state())) {
-            throw V2Exception.of(409, "APPLY_FAILED", "设备配置应用失败，已回退原有效值", "APPLY", true, "检查设备配置");
+        List<String> retired = List.of();
+        synchronized (this) {
+            DeviceRecord rec = requireRecord(sceneId, deviceId);
+            ObjectNode before = rec.active.deepCopy();
+            var outcome = applyDeviceConfigureInternal(sceneId, deviceId, patch, apply, target);
+            if (!"SUCCEEDED".equals(outcome.state())) {
+                throw V2Exception.of(409, "APPLY_FAILED", "设备配置应用失败，已回退原有效值", "APPLY", true, "检查设备配置");
+            }
+            if ("APPLIED".equals(outcome.effect())) {
+                retired = retiredLocalChannels(before, rec.active);
+            }
+            runtime.bumpInstanceRevision();
         }
-        runtime.bumpInstanceRevision();
+        notifyRetiredLocalChannels(sceneId, deviceId, retired);
     }
 
-    public synchronized void deleteDeviceDirectly(String sceneId, String deviceId) {
-        DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).remove(deviceId);
-        if (rec == null) return;
-        stopDeviceLocked(rec);
-        ids.releaseOwner(deviceId);
-        ports.releaseOwner(deviceId);
-        groups.removeDeviceFromAllGroups(sceneId, deviceId);
-        store.deleteIfExists(store.resolve("scenes", sceneId, "devices", deviceId + ".json"));
-        runtime.bumpInstanceRevision();
+    public void deleteDeviceDirectly(String sceneId, String deviceId) {
+        synchronized (this) {
+            DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).remove(deviceId);
+            if (rec == null) return;
+            stopDeviceLocked(rec);
+            ids.releaseOwner(deviceId);
+            ports.releaseOwner(deviceId);
+            groups.removeDeviceFromAllGroups(sceneId, deviceId);
+            store.deleteIfExists(store.resolve("scenes", sceneId, "devices", deviceId + ".json"));
+            runtime.bumpInstanceRevision();
+        }
+        notifyRetiredLocalChannels(sceneId, deviceId, Collections.singletonList(null));
     }
 
     public synchronized void linkNvrChannelDirectly(String sceneId, String nvrDeviceId, String channelId, String ipcDeviceId, String access) {

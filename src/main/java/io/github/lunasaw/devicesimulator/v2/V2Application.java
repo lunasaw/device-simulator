@@ -272,6 +272,7 @@ public final class V2Application implements AutoCloseable {
 
     private void wireCrossServiceHooks() {
         devices.setAuthorityHooks(change -> labs.revoke(change, ops), labs::guardRegistration);
+        devices.setLocalChannelObserver(previews::releaseLocal);
         peers.setAuthorityObserver(change -> labs.revoke(change, ops));
         devices.setFaultAndSessionHooks(physical::findActivePowerLossFault, labs::activeSessionIdsForDevice);
         devices.setRegistrationObserver((sceneId, labId, opId, devId, peerId, bindingId, action,
