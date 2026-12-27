@@ -15,10 +15,10 @@ COPY pom.xml .
 COPY src ./src
 COPY docs/contracts/product-v1 ./docs/contracts/product-v1
 COPY docs/contracts/product-v1-rc.3 ./docs/contracts/product-v1-rc.3
-COPY scripts/offline-excludes.txt scripts/ci-test-excludes.sh ./scripts/
 COPY --from=web-build /web/dist ./web/dist
-# Same Surefire selection as CI and the offline gate (scripts/offline-excludes.txt).
-RUN mvn -B verify "-Dtest=$(bash scripts/ci-test-excludes.sh)" dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/app/lib \
+# Tests already run in the CI "mvn verify" step (shared exclusions in scripts/offline-excludes.txt); re-running them
+# inside the constrained image build only added flakiness, so the image build packages without them.
+RUN mvn -B verify -DskipTests dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=/app/lib \
  && mkdir -p /app/classes && cp -R target/classes/. /app/classes/
 
 FROM eclipse-temurin:17-jre
