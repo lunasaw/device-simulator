@@ -95,3 +95,9 @@ EXT-06	saveReport markReport reportEvidence importReport deleteReport	报告收�
 EXT-07	exportInventory file	清单不含凭据和场景包，可按摘要核对格式。	exportInventory.ok file.ok
 EXT-08	runtime tasks streams logs	全局按 ID 交叉查询，区分实例级与场景级记录，日志中不含认证头。	runtime.ok streams.ok logs.ok
 EXT-09	backups backup deleteBackup	删除已确认的备份不影响当前生效配置与其他备份。	backups.ok deleteBackup.plan
+EXT-10	createPeer configurePeer applyPeer peers peer	OPEN 与鉴权独立。LATER 清除口令只在新版本生效，状态可见且无明文，部署外目标拒绝。	peer.pendingCredential peers.upper createPeer.addressDenied
+EXT-11	registrations openLab labView createPeer relations	动态身份不猜角色，同租约建档，过期不能复用。	registrations.unresolved registrations.saved registrations.expiredLease openLab.staleLease labView.C3
+EXT-12	openLab quickPair labView query play remotePtz	按协议方向建立九种组合，禁止外部代控、未选通道与越权。	labView.C1 labView.C2 labView.C3 labView.C4 labView.C5 labView.C6 labView.C7a labView.C7b labView.C8 openLab.role query.externalControl play.noChannel remotePtz.noShare
+EXT-13	query queryResult	缺批保留结果，明确空目录可完成，两次查询不拼接。	queryResult.missingBatch queryResult.confirmedEmpty
+EXT-14	sessions session operation byRequest timeline	外部入站保留事务和操作标识，无标签可回查。外部接收未确认。	session.inbound operation.inbound byRequest.inbound
+EXT-15	play session timeline preview previewLease	按接收端协商 TCP 主被动，接收、解复用和解码分别举证，关闭仅释放当前读者。	session.tcpActive session.tcpPassive play.ambiguousTcp timeline.decoder preview.releasedReader

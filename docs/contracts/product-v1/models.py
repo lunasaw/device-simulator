@@ -130,7 +130,13 @@ RESULT = record("Result", target=TARGET, state=STATE, effect=EFFECT, issue_=ISSU
 RELEASE = record("Cleanup", local=enum("PENDING RELEASED FAILED NOT_NEEDED"),
                  remote=enum("PENDING CONFIRMED UNCONFIRMED REJECTED NOT_NEEDED"),
                  restored=enum("PENDING RESTORED FAILED NOT_NEEDED"), remaining=array(RESULT))
-record("Operation", runId=ID, operationId=ID, requestId=ID, action=ID, state=STATE, effect=EFFECT,
+INITIATED_BY = dict(enum("LOCAL_CONTROLLER EXTERNAL_INBOUND"), readOnly=True)
+MEDIA_ENGINE = enum("BUILTIN ZLM")
+TCP_MODE = enum("TCP_PASSIVE TCP_ACTIVE")
+MEDIA_TRANSPORT = enum("UDP TCP TCP_PASSIVE TCP_ACTIVE RTSP_TCP RTSP_UDP")
+ORIGIN = enum("LOCAL_DEVICE LOCAL_LOWER EXTERNAL_PEER DYNAMIC_EXTERNAL")
+MANAGED_GB = enum("GB_DEVICE GB_LOWER")
+record("Operation", initiatedBy_=INITIATED_BY, mediaEngine_=dict(MEDIA_ENGINE, readOnly=True), runId=ID, operationId=ID, requestId=ID, action=ID, state=STATE, effect=EFFECT,
        acceptedAt=UTC, finishedAt_=UTC, targets=array(TARGET), stages=array(STAGE),
        results=array(RESULT), issue_=ISSUE, cleanup_=RELEASE, taskId_=ID, sessionId_=ID,
        labId_=ID, reportId_=ID, fileId_=ID, sceneId_=ID, viewId_=ID, previewId_=ID, captureId_=ID,
@@ -140,7 +146,7 @@ record("Instance", instanceId=ID, runId=ID, version=TEXT, contractVersion=TEXT, 
 record("Capability", action=ID, method=enum("GET POST PUT PATCH"), path=TEXT,
        parameters=array(TEXT), prerequisites=array(TEXT), example=TEXT,
        support=enum("SUPPORTED CONDITIONAL UNVERIFIED UNSUPPORTED"), available=BOOL,
-       reason_=TEXT, version_=TEXT, role_=ROLE, networkMode_=MODE, evidenceIds_=IDS,
+       reason_=TEXT, code_=CODE, version_=TEXT, role_=ROLE, source_=SOURCE, networkMode_=MODE, evidenceIds_=IDS,
        target_=TARGET, protocol_=PROTOCOL, profiles_=array(PROFILE, 1, uniqueItems=True),
        constraints_=array(obj(parameter=TEXT, required=BOOL, defaultValue_=TEXT,
                               minimum_=integer(), maximum_=integer(), choices_=array(TEXT))))
@@ -296,7 +302,8 @@ CREATE_DEVICE = record("CreateDevice", templateId=ID, templateRevision_=POS, ove
 BINDING = record("Binding", bindingId=ID, peerId=ID, generation=COUNT, gbId=GB,
                  state=enum("IDLE REGISTERING REGISTERED REJECTED EXPIRED MANUAL_OFF RECONNECTING"),
                  heartbeat=enum("NONE FRESH STALE PAUSED"), lastAckAt_=UTC, expiresAt_=UTC,
-                 sharedChannels=array(POLICY), issue_=ISSUE)
+                 sharedChannels=array(POLICY), issue_=ISSUE, leaseId_=ID, transport_=SIP_TRANSPORT,
+                 upperGeneration_=POS, lastHeartbeatAt_=UTC)
 CHANNEL_STATE = record("ChannelState", channelId=ID, source=CHANNEL_SOURCE, online=BOOL,
                        capabilities=array(ID), activeStreams=COUNT, recording=BOOL,
                        ptz_=PTZ_STATE, issue_=ISSUE, sourceStages_=array(STAGE), generation_=COUNT,
@@ -320,21 +327,62 @@ local_peer = dict(name=NAME, source=enum("LOCAL"), network_=NETWORK, autoStart_=
 external_peer = dict(name=NAME, source=enum("EXTERNAL"), credentialRef_=ID)
 DIRECT_ADDRESS = record("OnvifAddress", ip=IP, port=PORT, scheme=enum("HTTP HTTPS"),
                         path_=string("/onvif/device_service", pattern=r"^/[A-Za-z0-9_./-]+$"))
-PEER_CONFIG = model("PeerConfig", choice(
-    obj(**local_peer, role=enum("GB_UPPER"), gbId_=GB, version_=VERSION, responsePolicy_=response_policy),
-    obj(**local_peer, role=enum("GB_LOWER"), gbId_=GB, version_=VERSION, responsePolicy_=response_policy,
-        sharedSources_=array(obj(channelId=ID, deviceId=ID, sourceChannelId=ID)), uppers_=array(UPPER)),
-    obj(**local_peer, role=enum("ONVIF_CLIENT"), profiles_=array(PROFILE, uniqueItems=True)),
-    obj(**external_peer, role=enum("GB_UPPER GB_LOWER GB_DEVICE"), targetRef=ID, gbId_=GB, version_=VERSION,
-        transport_=SIP_TRANSPORT, realm_=REALM),
-    obj(**external_peer, role=enum("ONVIF_DEVICE ONVIF_CLIENT"), targetRef=ID, profiles_=array(PROFILE)),
-    obj(**external_peer, role=enum("ONVIF_DEVICE"), address=DIRECT_ADDRESS, profiles_=array(PROFILE))),
-    "本地角色可启停。外部只保存连接设置，手工地址和授权引用二选一。地址须匹配部署允许范围。")
+GB_ADDRESS = record("GbAddress", ip=IP, port=PORT)
+REGISTRATION_REF = record("RegistrationRef",
+                          target=obj(kind=enum("PEER"), id=ID, sceneId=ID, generation_=POS,
+                                     bindingId_=ID, peerId_=ID, protocol_=enum("GB28181")),
+                          runId=ID, upperGeneration=POS, leaseId=ID)
+SHARED_SOURCE = record("SharedSource", channelId=ID, deviceId=ID, sourceChannelId=ID, gbId_=GB)
+PASSWORD = string(writeOnly=True, format="password", maxLength=512, pattern=r".*\S.*",
+                  description="仅用于写入。省略保留，明文不会出现在响应、差异或导出中。")
+CREDENTIAL_STATUS = dict(passwordConfigured_=dict(BOOL, readOnly=True), credentialReady_=dict(BOOL, readOnly=True))
+
+
+def peer_shapes(mode):
+    """Disjoint branches keep read, write and portable/imported representations separate."""
+    local_gb = dict(**local_peer, gbId_=GB, version_=VERSION, responsePolicy_=response_policy, realm_=REALM)
+    remote_gb = dict(**external_peer, version_=VERSION, transport_=SIP_TRANSPORT, realm_=REALM)
+    if mode == "read":
+        secrets = [CREDENTIAL_STATUS]
+    elif mode == "import":
+        secrets = [{}]
+    else:
+        secrets = [dict(password_=PASSWORD)]
+        if mode == "update":
+            secrets.append(dict(clearPassword=dict(BOOL, enum=[True], writeOnly=True)))
+    options = [obj(**local_peer, role=enum("ONVIF_CLIENT"), profiles_=array(PROFILE, uniqueItems=True)),
+               obj(**external_peer, role=enum("ONVIF_DEVICE ONVIF_CLIENT"), targetRef=ID, profiles_=array(PROFILE))]
+    if mode != "import":
+        options.append(obj(**external_peer, role=enum("ONVIF_DEVICE"), address=DIRECT_ADDRESS, profiles_=array(PROFILE)))
+    for secret in secrets:
+        options += [
+            obj(**local_gb, role=enum("GB_UPPER"), authMode_=enum("DIGEST NONE", "DIGEST"),
+                registrationPolicy_=enum("OPEN", "OPEN"), **secret),
+            obj(**local_gb, role=enum("GB_UPPER"), authMode_=enum("DIGEST NONE", "DIGEST"),
+                registrationPolicy=enum("ALLOWLIST"), allowlistRef=ID, **secret),
+            obj(**local_gb, role=enum("GB_LOWER"), sharedSources_=array(SHARED_SOURCE), uppers_=array(UPPER), **secret),
+            obj(**remote_gb, role=enum("GB_UPPER GB_LOWER GB_DEVICE"), targetRef=ID, gbId_=GB, **secret),
+        ]
+        if mode != "import":
+            reference = dict(registrationRef_=REGISTRATION_REF) if mode == "create" else {}
+            options += [obj(**remote_gb, role=enum("GB_UPPER GB_LOWER GB_DEVICE"), address=GB_ADDRESS, gbId_=GB, **secret),
+                        obj(**remote_gb, role=MANAGED_GB, upperPeerId=ID, gbId=GB, **reference, **secret)]
+    return choice(*options)
+
+
+PEER_CREATE = model("PeerCreate", peer_shapes("create"),
+                    "本地上级的注册准入、鉴权和部署许可分别核对。被动目标可携带本次租约的引用。")
+PEER_UPDATE = model("PeerUpdate", peer_shapes("update"),
+                    "完整替换同角色、同来源的配置。省略口令保留，清除与替换互斥。")
+PEER_CONFIG = model("PeerConfig", peer_shapes("read"),
+                    "已保存或生效的配置。外部地址、别名或被动身份互斥，响应不携带写入凭据或临时注册引用。")
 PEER_STATE = record("PeerState", peerId=ID, sceneId=ID, name=NAME, source=SOURCE, role=ROLE,
                     state=enum("STOPPED STARTING READY STOPPING FAILED EXTERNAL"),
                     associations=array(TARGET), lastResult_=RESULT, lastSeenAt_=UTC, issue_=ISSUE,
                     bindings_=array(BINDING), registeredCount_=COUNT, channelCount_=COUNT, lastHeartbeatAt_=UTC,
-                    discoveredCount_=COUNT, visitedCount_=COUNT, credentialReady_=BOOL)
+                    discoveredCount_=COUNT, visitedCount_=COUNT, generation_=COUNT, lastInteractionAt_=UTC,
+                    listenAddress_=GB_ADDRESS, advertisedAddress_=GB_ADDRESS, transport_=SIP_TRANSPORT,
+                    alarmCount_=COUNT, **CREDENTIAL_STATUS)
 record("Peer", saved=PEER_CONFIG, active=PEER_CONFIG, status=PEER_STATE, **REVISION)
 VIEW_URL = string("https://voglander.local/diagnostics", maxLength=512, pattern=r"^https?://\S+$")
 record("Endpoint", targetRef=ID, alias=NAME, role=ROLE, address=TEXT, reachable_=BOOL,
@@ -343,16 +391,21 @@ record("Endpoint", targetRef=ID, alias=NAME, role=ROLE, address=TEXT, reachable_
        diagnosticViewUrl_=VIEW_URL, embedSupport_=enum("SUPPORTED UNSUPPORTED UNKNOWN"))
 record("CredentialRef", credentialRef=ID, alias=NAME, protocol=enum("GB28181 ONVIF ANY"),
        scope=enum("LOCAL EXTERNAL ANY"), ready=BOOL, updatedAt_=UTC)
-record("Registration", target=TARGET, state=BINDING, authenticated=BOOL, channelCount=COUNT)
-PAIR = record("Pair", protocol=PROTOCOL, initiator=TARGET, responder=TARGET, channelId_=ID)
+LEASE = dict(runId_=ID, upperGeneration_=POS, leaseId_=ID, origin_=ORIGIN, resolvedRole_=MANAGED_GB)
+record("Registration", target=TARGET, state=BINDING, authenticated=BOOL, channelCount=COUNT,
+       deviceGbId_=GB, upperPeerId_=ID, remoteAddress_=GB_ADDRESS, transport_=SIP_TRANSPORT,
+       expiresAt_=UTC, lastHeartbeatAt_=UTC, alarmCount_=COUNT, lastInteractionAt_=UTC,
+       catalogChannels_=array(ref("QueryEntry")), catalogComplete_=BOOL, **LEASE)
+PAIR = record("Pair", protocol=PROTOCOL, initiator=TARGET, responder=TARGET, channelId_=ID,
+              managedRole_=MANAGED_GB, leaseId_=ID, profileToken_=ID)
 record("Relation", relationId=ID, pair=PAIR, source=SOURCE,
        state=enum("UNTRIED READY FAILED OFFLINE EXPIRED UNCONFIRMED"), eligible=BOOL,
-       lastAt_=UTC, lastOperationId_=ID, issue_=ISSUE)
+       lastAt_=UTC, lastOperationId_=ID, issue_=ISSUE, bindingId_=ID, **LEASE)
 record("Lab", labId=ID, sceneId=ID, viewId=ID, pair=PAIR, openedAt=UTC, sessionIds=array(ID),
        activeFaultIds=array(ID), captureIds=array(ID), closedAt_=UTC, previewIds_=array(ID),
        subscriptionIds_=array(ID), relationId_=ID,
        externalView=enum("NOT_APPLICABLE UNSELECTED AVAILABLE UNAVAILABLE EXPIRED"),
-       externalViewUrl_=VIEW_URL)
+       externalViewUrl_=VIEW_URL, bindingId_=ID, **LEASE)
 CONTEXT = dict(labId_=ID)
 QUERY_NAMES = ("CATALOG DEVICE_INFO STATUS SERVICES CAPABILITIES TIME PROFILES STREAM_URI "
                "SNAPSHOT_URI POSITION PTZ_STATUS PRESETS EVENTS STORAGE")
@@ -362,7 +415,7 @@ ENTRY = record("QueryEntry", target=TARGET, name=NAME, online_=BOOL, sharedCode_
                position_=POINT, pose_=PTZ_STATE, fields_=array(ref("Field")))
 FIELD = record("Field", key=TEXT, value=TEXT)
 record("QueryResult", operationId=ID, type=QUERY, complete=BOOL, entries=array(ENTRY),
-       total=COUNT, nextCursor_=ID, issue_=ISSUE)
+       total=COUNT, nextCursor_=ID, issue_=ISSUE, leaseId_=ID, upperGeneration_=POS)
 SESSION_KIND = enum("LIVE REPLAY DOWNLOAD BROADCAST TALK")
 PLAY = model("Play", choice(
     obj(type=enum("LIVE"), stream_=STREAM, profileToken_=ID),
@@ -383,7 +436,9 @@ SESSION = record("Session", runId=ID, sessionId=ID, operationId=ID, sceneId=ID, 
                  ssrc_=ID, cursor_=UTC, fileId_=ID, issue_=ISSUE, cleanup_=RELEASE,
                  rate_=number(0.125, 16), window_=WINDOW, source_=enum("LOCAL PROTOCOL"),
                  audio_=enum("BUILTIN ECHO"), direction_=enum("DEVICE_TO_PEER PEER_TO_DEVICE DUPLEX"),
-                 receiverObservation_=enum("OBSERVED UNAVAILABLE NOT_APPLICABLE"))
+                 receiverObservation_=enum("OBSERVED UNAVAILABLE NOT_APPLICABLE"),
+                 initiatedBy_=INITIATED_BY, mediaEngine_=dict(MEDIA_ENGINE, readOnly=True),
+                 tcpMode_=TCP_MODE, leaseId_=ID, upperGeneration_=POS, profileToken_=ID)
 PREVIEW_INPUT = model("PreviewInput", choice(
     obj(source=enum("LOCAL"), deviceId=ID, channelId=ID, stream_=STREAM),
     obj(source=enum("RECEIVER"), sessionId=ID),
@@ -400,7 +455,9 @@ EVIDENCE = record("Evidence", evidenceId=ID, seq=POS, runId=ID, sceneId=ID, at=U
                   protocol=enum("SIP SDP XML SOAP DISCOVERY RTSP RTP RTCP CONTROL PLAYER"),
                   message=TEXT, fields=array(FIELD), raw_=string(maxLength=65536),
                   operationId_=ID, labId_=ID, sessionId_=ID, relatedId_=ID, change_=DIFF,
-                  bindingId_=ID, subscriptionId_=ID, taskId_=ID, phase_=PHASE, correlation_=ID)
+                  bindingId_=ID, subscriptionId_=ID, taskId_=ID, phase_=PHASE, correlation_=ID,
+                  checkpoint_=enum("DEMUX"), decoder_=TEXT, origin_=ORIGIN, generation_=POS,
+                  upperGeneration_=POS, leaseId_=ID, initiatedBy_=INITIATED_BY)
 record("EventPage", items=array(EVIDENCE), earliestSeq=COUNT, lastSeq=COUNT,
        nextAfter=COUNT, history=enum("COMPLETE PARTIAL EXPIRED"), fromTime_=UTC, toTime_=UTC)
 record("Capture", captureId=ID, labId=ID, viewId=ID, state=enum("RECORDING STOPPED"),
@@ -532,8 +589,7 @@ record("Backup", backupId=ID, name=NAME, createdAt=UTC, formatVersion=ID, sha256
        revision=POS, sizeBytes=COUNT, objects=array(TARGET))
 
 # Structured JSON payloads transported inside the staging and download envelopes.
-IMPORT_PEER = model("ImportedPeer", choice(*(v for v in schemas["DS2PeerConfig"]["oneOf"]
-                                           if "address" not in v["properties"])),
+IMPORT_PEER = model("ImportedPeer", peer_shapes("import"),
                     "导入外部连接只使用部署方授权别名，禁止携带直接地址、口令或平台登录态。")
 record("SceneDocument", formatVersion=enum("2"), name=NAME,
        devices=array(obj(deviceId=ID, config=CONFIG)), peers=array(obj(peerId=ID, config=IMPORT_PEER)),

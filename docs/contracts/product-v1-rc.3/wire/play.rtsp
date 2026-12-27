@@ -1,0 +1,4 @@
+PLAY rtsp://127.0.0.1:8554/D7/C1/main RTSP/1.0
+CSeq: 3
+Session: 81001
+Range: npt=0.000-

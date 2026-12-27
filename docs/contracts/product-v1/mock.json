@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0-rc.3",
+  "version": "2.0.0-rc.4",
   "header": "X-Voglander-Scenario",
   "cases": {
     "ds.v2.instance.ok": {
@@ -9,7 +9,7 @@
         "instanceId": "demo",
         "runId": "run1",
         "version": "candidate",
-        "contractVersion": "2.0.0-rc.3",
+        "contractVersion": "2.0.0-rc.4",
         "startedAt": "2026-12-23T09:00:00Z",
         "defaultSceneId": "S1",
         "supportedActions": [
@@ -180,7 +180,7 @@
         "instanceId": "demo",
         "runId": "run2",
         "version": "candidate",
-        "contractVersion": "2.0.0-rc.3",
+        "contractVersion": "2.0.0-rc.4",
         "startedAt": "2026-12-23T10:05:00Z",
         "defaultSceneId": "S1",
         "supportedActions": [
@@ -1954,6 +1954,56 @@
         "fileId": "inventoryFile"
       }
     },
+    "ds.v2.operation.inbound": {
+      "action": "operation",
+      "status": 200,
+      "body": {
+        "runId": "run1",
+        "operationId": "op-in-1",
+        "requestId": "in-req-1",
+        "action": "inboundInvite",
+        "state": "UNCONFIRMED",
+        "acceptedAt": "2026-12-23T10:00:00Z",
+        "effect": "APPLIED",
+        "targets": [
+          {
+            "kind": "CHANNEL",
+            "id": "C1",
+            "deviceId": "D7",
+            "sceneId": "S1"
+          }
+        ],
+        "finishedAt": "2026-12-23T10:00:05Z",
+        "stages": [
+          {
+            "phase": "SIGNAL",
+            "state": "SUCCEEDED",
+            "elapsedMs": 18
+          },
+          {
+            "phase": "SEND",
+            "state": "SUCCEEDED",
+            "elapsedMs": 46
+          },
+          {
+            "phase": "FIRST_PACKET",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "DECODE",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "PRESENT",
+            "state": "UNCONFIRMED"
+          }
+        ],
+        "results": [],
+        "sessionId": "in-1",
+        "initiatedBy": "EXTERNAL_INBOUND",
+        "mediaEngine": "BUILTIN"
+      }
+    },
     "ds.v2.byRequest.ok": {
       "action": "byRequest",
       "status": 200,
@@ -2147,6 +2197,56 @@
         "stages": [],
         "results": [],
         "taskId": "J1"
+      }
+    },
+    "ds.v2.byRequest.inbound": {
+      "action": "byRequest",
+      "status": 200,
+      "body": {
+        "runId": "run1",
+        "operationId": "op-in-1",
+        "requestId": "in-req-1",
+        "action": "inboundInvite",
+        "state": "UNCONFIRMED",
+        "acceptedAt": "2026-12-23T10:00:00Z",
+        "effect": "APPLIED",
+        "targets": [
+          {
+            "kind": "CHANNEL",
+            "id": "C1",
+            "deviceId": "D7",
+            "sceneId": "S1"
+          }
+        ],
+        "finishedAt": "2026-12-23T10:00:05Z",
+        "stages": [
+          {
+            "phase": "SIGNAL",
+            "state": "SUCCEEDED",
+            "elapsedMs": 18
+          },
+          {
+            "phase": "SEND",
+            "state": "SUCCEEDED",
+            "elapsedMs": 46
+          },
+          {
+            "phase": "FIRST_PACKET",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "DECODE",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "PRESENT",
+            "state": "UNCONFIRMED"
+          }
+        ],
+        "results": [],
+        "sessionId": "in-1",
+        "initiatedBy": "EXTERNAL_INBOUND",
+        "mediaEngine": "BUILTIN"
       }
     },
     "ds.v2.operations.ok": {
@@ -9049,6 +9149,21 @@
         }
       }
     },
+    "ds.v2.preview.releasedReader": {
+      "action": "preview",
+      "status": 200,
+      "body": {
+        "previewId": "V8",
+        "viewId": "V1",
+        "labId": "L1",
+        "state": "RELEASED",
+        "source": {
+          "source": "RECEIVER",
+          "sessionId": "M1"
+        },
+        "expiresAt": "2026-12-23T10:00:05Z"
+      }
+    },
     "ds.v2.previewContent.expired": {
       "action": "previewContent",
       "status": 410,
@@ -9598,6 +9713,49 @@
         "asOf": "2026-12-23T10:00:05Z"
       }
     },
+    "ds.v2.peers.upper": {
+      "action": "peers",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "peerId": "P1",
+            "sceneId": "S1",
+            "name": "本地上级",
+            "role": "GB_UPPER",
+            "source": "LOCAL",
+            "state": "READY",
+            "associations": [
+              {
+                "kind": "DEVICE",
+                "id": "D7",
+                "sceneId": "S1"
+              }
+            ],
+            "lastSeenAt": "2026-12-23T10:00:00Z",
+            "listenAddress": {
+              "ip": "127.0.0.1",
+              "port": 5060
+            },
+            "advertisedAddress": {
+              "ip": "127.0.0.1",
+              "port": 5060
+            },
+            "transport": "UDP",
+            "generation": 3,
+            "passwordConfigured": true,
+            "credentialReady": true,
+            "registeredCount": 1,
+            "channelCount": 1,
+            "lastHeartbeatAt": "2026-12-23T10:00:00Z",
+            "lastInteractionAt": "2026-12-23T10:00:05Z",
+            "alarmCount": 2
+          }
+        ],
+        "total": 1,
+        "asOf": "2026-12-23T10:00:05Z"
+      }
+    },
     "ds.v2.peer.ok": {
       "action": "peer",
       "status": 200,
@@ -9739,6 +9897,85 @@
         "applyState": "ACTIVE"
       }
     },
+    "ds.v2.peer.pendingCredential": {
+      "action": "peer",
+      "status": 200,
+      "body": {
+        "active": {
+          "name": "本地上级",
+          "source": "LOCAL",
+          "role": "GB_UPPER",
+          "network": {
+            "mode": "SHARED_IP",
+            "bindIp": "127.0.0.1",
+            "sipPort": 5060
+          },
+          "gbId": "34020000002000000001",
+          "version": "2016",
+          "realm": "3402000000",
+          "authMode": "DIGEST",
+          "registrationPolicy": "ALLOWLIST",
+          "allowlistRef": "office",
+          "passwordConfigured": true,
+          "credentialReady": true
+        },
+        "saved": {
+          "name": "本地上级",
+          "source": "LOCAL",
+          "role": "GB_UPPER",
+          "network": {
+            "mode": "SHARED_IP",
+            "bindIp": "127.0.0.1",
+            "sipPort": 5060
+          },
+          "gbId": "34020000002000000001",
+          "version": "2016",
+          "realm": "3402000000",
+          "authMode": "DIGEST",
+          "registrationPolicy": "ALLOWLIST",
+          "allowlistRef": "office",
+          "credentialRef": "owner",
+          "passwordConfigured": false,
+          "credentialReady": true
+        },
+        "status": {
+          "peerId": "P1",
+          "sceneId": "S1",
+          "name": "本地上级",
+          "role": "GB_UPPER",
+          "source": "LOCAL",
+          "state": "READY",
+          "associations": [
+            {
+              "kind": "DEVICE",
+              "id": "D7",
+              "sceneId": "S1"
+            }
+          ],
+          "lastSeenAt": "2026-12-23T10:00:00Z",
+          "listenAddress": {
+            "ip": "127.0.0.1",
+            "port": 5060
+          },
+          "advertisedAddress": {
+            "ip": "127.0.0.1",
+            "port": 5060
+          },
+          "transport": "UDP",
+          "generation": 3,
+          "passwordConfigured": true,
+          "credentialReady": true,
+          "registeredCount": 1,
+          "channelCount": 1,
+          "lastHeartbeatAt": "2026-12-23T10:00:00Z",
+          "lastInteractionAt": "2026-12-23T10:00:05Z",
+          "alarmCount": 2
+        },
+        "revision": 3,
+        "activeRevision": 2,
+        "applyState": "PENDING"
+      }
+    },
     "ds.v2.createPeer.ok": {
       "action": "createPeer",
       "status": 202,
@@ -9750,6 +9987,23 @@
         "state": "ACCEPTED",
         "replayed": false,
         "acceptedAt": "2026-12-23T10:00:00Z"
+      }
+    },
+    "ds.v2.createPeer.addressDenied": {
+      "action": "createPeer",
+      "status": 403,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-createPeer",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "TARGET_DENIED",
+          "message": "此地址未获部署授权",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
       }
     },
     "ds.v2.configurePeer.ok": {
@@ -9977,6 +10231,164 @@
       "body": {
         "items": [],
         "total": 0,
+        "asOf": "2026-12-23T10:00:05Z"
+      }
+    },
+    "ds.v2.registrations.unresolved": {
+      "action": "registrations",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "target": {
+              "kind": "PEER",
+              "id": "temp3",
+              "sceneId": "S1",
+              "generation": 3
+            },
+            "state": {
+              "bindingId": "B3",
+              "peerId": "P1",
+              "generation": 3,
+              "gbId": "34020000001320000007",
+              "state": "REGISTERED",
+              "heartbeat": "FRESH",
+              "lastAckAt": "2026-12-23T10:00:00Z",
+              "expiresAt": "2026-12-23T10:05:00Z",
+              "sharedChannels": [],
+              "leaseId": "lease3",
+              "transport": "UDP"
+            },
+            "authenticated": false,
+            "channelCount": 0,
+            "upperPeerId": "P1",
+            "deviceGbId": "34020000001320000007",
+            "remoteAddress": {
+              "ip": "127.0.0.1",
+              "port": 5064
+            },
+            "transport": "UDP",
+            "expiresAt": "2026-12-23T10:05:00Z",
+            "lastHeartbeatAt": "2026-12-23T10:00:00Z",
+            "alarmCount": 2,
+            "origin": "DYNAMIC_EXTERNAL",
+            "leaseId": "lease3",
+            "upperGeneration": 3,
+            "runId": "run1"
+          }
+        ],
+        "total": 1,
+        "asOf": "2026-12-23T10:00:05Z"
+      }
+    },
+    "ds.v2.registrations.saved": {
+      "action": "registrations",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "target": {
+              "kind": "PEER",
+              "id": "P7",
+              "sceneId": "S1"
+            },
+            "state": {
+              "bindingId": "B3",
+              "peerId": "P1",
+              "generation": 3,
+              "gbId": "34020000001320000007",
+              "state": "REGISTERED",
+              "heartbeat": "FRESH",
+              "lastAckAt": "2026-12-23T10:00:00Z",
+              "expiresAt": "2026-12-23T10:05:00Z",
+              "sharedChannels": [],
+              "leaseId": "lease3",
+              "transport": "UDP"
+            },
+            "authenticated": false,
+            "channelCount": 1,
+            "upperPeerId": "P1",
+            "deviceGbId": "34020000001320000007",
+            "remoteAddress": {
+              "ip": "127.0.0.1",
+              "port": 5064
+            },
+            "transport": "UDP",
+            "expiresAt": "2026-12-23T10:05:00Z",
+            "lastHeartbeatAt": "2026-12-23T10:00:00Z",
+            "alarmCount": 2,
+            "origin": "EXTERNAL_PEER",
+            "leaseId": "lease3",
+            "upperGeneration": 3,
+            "runId": "run1",
+            "resolvedRole": "GB_DEVICE",
+            "catalogComplete": true,
+            "catalogChannels": [
+              {
+                "target": {
+                  "kind": "CHANNEL",
+                  "sceneId": "S1",
+                  "peerId": "P7",
+                  "id": "hall",
+                  "channelId": "hall"
+                },
+                "name": "入口",
+                "sharedCode": "34020000001310000007",
+                "online": true
+              }
+            ]
+          }
+        ],
+        "total": 1,
+        "asOf": "2026-12-23T10:00:05Z"
+      }
+    },
+    "ds.v2.registrations.expiredLease": {
+      "action": "registrations",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "target": {
+              "kind": "PEER",
+              "id": "P7",
+              "sceneId": "S1"
+            },
+            "state": {
+              "bindingId": "B3",
+              "peerId": "P1",
+              "generation": 3,
+              "gbId": "34020000001320000007",
+              "state": "EXPIRED",
+              "heartbeat": "STALE",
+              "lastAckAt": "2026-12-23T10:00:00Z",
+              "expiresAt": "2026-12-23T10:00:05Z",
+              "sharedChannels": [],
+              "leaseId": "lease3",
+              "transport": "UDP"
+            },
+            "authenticated": false,
+            "channelCount": 0,
+            "upperPeerId": "P1",
+            "deviceGbId": "34020000001320000007",
+            "remoteAddress": {
+              "ip": "127.0.0.1",
+              "port": 5064
+            },
+            "transport": "UDP",
+            "expiresAt": "2026-12-23T10:00:05Z",
+            "lastHeartbeatAt": "2026-12-23T10:00:00Z",
+            "alarmCount": 2,
+            "origin": "EXTERNAL_PEER",
+            "leaseId": "lease3",
+            "upperGeneration": 3,
+            "runId": "run1",
+            "resolvedRole": "GB_DEVICE",
+            "catalogComplete": false,
+            "catalogChannels": []
+          }
+        ],
+        "total": 1,
         "asOf": "2026-12-23T10:00:05Z"
       }
     },
@@ -10434,6 +10846,260 @@
         "externalView": "NOT_APPLICABLE"
       }
     },
+    "ds.v2.labView.C1": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C1",
+        "sceneId": "S1",
+        "viewId": "view-C1",
+        "pair": {
+          "protocol": "GB28181",
+          "initiator": {
+            "kind": "DEVICE",
+            "id": "D7",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "PEER",
+            "id": "P1",
+            "sceneId": "S1"
+          }
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "NOT_APPLICABLE"
+      }
+    },
+    "ds.v2.labView.C2": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C2",
+        "sceneId": "S1",
+        "viewId": "view-C2",
+        "pair": {
+          "protocol": "GB28181",
+          "initiator": {
+            "kind": "DEVICE",
+            "id": "D7",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "PEER",
+            "id": "P2",
+            "sceneId": "S1"
+          }
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "UNSELECTED"
+      }
+    },
+    "ds.v2.labView.C3": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C3",
+        "sceneId": "S1",
+        "viewId": "view-C3",
+        "pair": {
+          "protocol": "GB28181",
+          "initiator": {
+            "kind": "PEER",
+            "id": "temp3",
+            "sceneId": "S1",
+            "generation": 3
+          },
+          "responder": {
+            "kind": "PEER",
+            "id": "P1",
+            "sceneId": "S1"
+          },
+          "managedRole": "GB_DEVICE",
+          "leaseId": "lease3"
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "NOT_APPLICABLE",
+        "leaseId": "lease3",
+        "upperGeneration": 3,
+        "runId": "run1",
+        "origin": "DYNAMIC_EXTERNAL",
+        "resolvedRole": "GB_DEVICE",
+        "bindingId": "B3"
+      }
+    },
+    "ds.v2.labView.C4": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C4",
+        "sceneId": "S1",
+        "viewId": "view-C4",
+        "pair": {
+          "protocol": "GB28181",
+          "initiator": {
+            "kind": "PEER",
+            "id": "Lower",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "PEER",
+            "id": "P1",
+            "sceneId": "S1"
+          }
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "NOT_APPLICABLE"
+      }
+    },
+    "ds.v2.labView.C5": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C5",
+        "sceneId": "S1",
+        "viewId": "view-C5",
+        "pair": {
+          "protocol": "GB28181",
+          "initiator": {
+            "kind": "PEER",
+            "id": "Lower",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "PEER",
+            "id": "P2",
+            "sceneId": "S1"
+          }
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "UNSELECTED"
+      }
+    },
+    "ds.v2.labView.C6": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C6",
+        "sceneId": "S1",
+        "viewId": "view-C6",
+        "pair": {
+          "protocol": "GB28181",
+          "initiator": {
+            "kind": "PEER",
+            "id": "RemoteLower",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "PEER",
+            "id": "P1",
+            "sceneId": "S1"
+          }
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "NOT_APPLICABLE"
+      }
+    },
+    "ds.v2.labView.C7a": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C7a",
+        "sceneId": "S1",
+        "viewId": "view-C7a",
+        "pair": {
+          "protocol": "ONVIF",
+          "initiator": {
+            "kind": "PEER",
+            "id": "Client",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "DEVICE",
+            "id": "D7",
+            "sceneId": "S1"
+          }
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "NOT_APPLICABLE"
+      }
+    },
+    "ds.v2.labView.C7b": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C7b",
+        "sceneId": "S1",
+        "viewId": "view-C7b",
+        "pair": {
+          "protocol": "ONVIF",
+          "initiator": {
+            "kind": "PEER",
+            "id": "Client",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "PEER",
+            "id": "Camera",
+            "sceneId": "S1"
+          },
+          "channelId": "video",
+          "profileToken": "hall-main"
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "NOT_APPLICABLE"
+      }
+    },
+    "ds.v2.labView.C8": {
+      "action": "labView",
+      "status": 200,
+      "body": {
+        "labId": "lab-C8",
+        "sceneId": "S1",
+        "viewId": "view-C8",
+        "pair": {
+          "protocol": "ONVIF",
+          "initiator": {
+            "kind": "PEER",
+            "id": "Vms",
+            "sceneId": "S1"
+          },
+          "responder": {
+            "kind": "DEVICE",
+            "id": "D7",
+            "sceneId": "S1"
+          }
+        },
+        "openedAt": "2026-12-23T09:00:00Z",
+        "sessionIds": [],
+        "activeFaultIds": [],
+        "captureIds": [],
+        "externalView": "UNSELECTED"
+      }
+    },
     "ds.v2.openLab.ok": {
       "action": "openLab",
       "status": 202,
@@ -10445,6 +11111,40 @@
         "state": "ACCEPTED",
         "replayed": false,
         "acceptedAt": "2026-12-23T10:00:00Z"
+      }
+    },
+    "ds.v2.openLab.role": {
+      "action": "openLab",
+      "status": 422,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-openLab",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "ROLE_MISMATCH",
+          "message": "配对方向或协议角色不匹配",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
+      }
+    },
+    "ds.v2.openLab.staleLease": {
+      "action": "openLab",
+      "status": 410,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-openLab",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "EXPIRED",
+          "message": "旧代租约已失效",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
       }
     },
     "ds.v2.quickPair.ok": {
@@ -10514,6 +11214,23 @@
         "state": "ACCEPTED",
         "replayed": false,
         "acceptedAt": "2026-12-23T10:00:00Z"
+      }
+    },
+    "ds.v2.query.externalControl": {
+      "action": "query",
+      "status": 422,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-query",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "ROLE_MISMATCH",
+          "message": "外部主控仅支持被动观测",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
       }
     },
     "ds.v2.queryResult.ok": {
@@ -10628,6 +11345,52 @@
         ]
       }
     },
+    "ds.v2.queryResult.missingBatch": {
+      "action": "queryResult",
+      "status": 200,
+      "body": {
+        "operationId": "op-partial",
+        "type": "CATALOG",
+        "complete": false,
+        "total": 2,
+        "entries": [
+          {
+            "target": {
+              "kind": "CHANNEL",
+              "sceneId": "S1",
+              "peerId": "P7",
+              "id": "hall",
+              "channelId": "hall"
+            },
+            "name": "入口",
+            "sharedCode": "34020000001310000007",
+            "online": true
+          }
+        ],
+        "issue": {
+          "code": "TIMEOUT",
+          "message": "仅收到第一批目录",
+          "phase": "BUSINESS",
+          "retryable": true,
+          "next": "按当前租约重新查询，不能混入迟到批次"
+        },
+        "leaseId": "lease3",
+        "upperGeneration": 3
+      }
+    },
+    "ds.v2.queryResult.confirmedEmpty": {
+      "action": "queryResult",
+      "status": 200,
+      "body": {
+        "operationId": "op-zero",
+        "type": "CATALOG",
+        "complete": true,
+        "total": 0,
+        "entries": [],
+        "leaseId": "lease3",
+        "upperGeneration": 3
+      }
+    },
     "ds.v2.remotePtz.ok": {
       "action": "remotePtz",
       "status": 202,
@@ -10652,6 +11415,23 @@
         "error": {
           "code": "UNSUPPORTED",
           "message": "所选通道不支持云台",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
+      }
+    },
+    "ds.v2.remotePtz.noShare": {
+      "action": "remotePtz",
+      "status": 403,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-remotePtz",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "NOT_SHARED",
+          "message": "该上级未获此通道权限",
           "phase": "VALIDATE",
           "retryable": false,
           "next": "重新读取对象、修正输入或检查支持范围"
@@ -10796,6 +11576,40 @@
         "error": {
           "code": "INSTANCE_MISMATCH",
           "message": "原进程已退出，请重新选择实例",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
+      }
+    },
+    "ds.v2.play.noChannel": {
+      "action": "play",
+      "status": 422,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-play",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "PRECONDITION",
+          "message": "请选择已授权的有效通道",
+          "phase": "VALIDATE",
+          "retryable": false,
+          "next": "重新读取对象、修正输入或检查支持范围"
+        }
+      }
+    },
+    "ds.v2.play.ambiguousTcp": {
+      "action": "play",
+      "status": 422,
+      "body": {
+        "runId": "run1",
+        "requestId": "req-play",
+        "at": "2026-12-23T10:00:00Z",
+        "effect": "NONE",
+        "error": {
+          "code": "UNSUPPORTED",
+          "message": "请选择 TCP_PASSIVE 或 TCP_ACTIVE",
           "phase": "VALIDATE",
           "retryable": false,
           "next": "重新读取对象、修正输入或检查支持范围"
@@ -11583,6 +12397,207 @@
         ]
       }
     },
+    "ds.v2.session.inbound": {
+      "action": "session",
+      "status": 200,
+      "body": {
+        "runId": "run1",
+        "sessionId": "in-1",
+        "operationId": "op-in-1",
+        "sceneId": "S1",
+        "generation": 1,
+        "target": {
+          "kind": "CHANNEL",
+          "id": "C1",
+          "deviceId": "D7",
+          "sceneId": "S1"
+        },
+        "type": "LIVE",
+        "state": "ACTIVE",
+        "stages": [
+          {
+            "phase": "SIGNAL",
+            "state": "SUCCEEDED",
+            "elapsedMs": 18
+          },
+          {
+            "phase": "SEND",
+            "state": "SUCCEEDED",
+            "elapsedMs": 46
+          },
+          {
+            "phase": "FIRST_PACKET",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "DECODE",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "PRESENT",
+            "state": "UNCONFIRMED"
+          }
+        ],
+        "sender": {
+          "packets": 10,
+          "bytes": 12000,
+          "kbps": 96
+        },
+        "stream": "MAIN",
+        "startedAt": "2026-12-23T10:00:00Z",
+        "protocol": "GB28181",
+        "transport": "UDP",
+        "ssrc": "0100000001",
+        "source": "PROTOCOL",
+        "receiverObservation": "UNAVAILABLE",
+        "peerId": "P2",
+        "bindingId": "B2",
+        "initiatedBy": "EXTERNAL_INBOUND",
+        "mediaEngine": "BUILTIN"
+      }
+    },
+    "ds.v2.session.tcpPassive": {
+      "action": "session",
+      "status": 200,
+      "body": {
+        "runId": "run1",
+        "sessionId": "tcpPassive",
+        "operationId": "op-tcpPassive",
+        "sceneId": "S1",
+        "generation": 1,
+        "labId": "L1",
+        "target": {
+          "kind": "CHANNEL",
+          "id": "C1",
+          "deviceId": "D7",
+          "sceneId": "S1"
+        },
+        "type": "LIVE",
+        "state": "ACTIVE",
+        "stages": [
+          {
+            "phase": "SIGNAL",
+            "state": "SUCCEEDED",
+            "elapsedMs": 18
+          },
+          {
+            "phase": "SEND",
+            "state": "SUCCEEDED",
+            "elapsedMs": 46
+          },
+          {
+            "phase": "FIRST_PACKET",
+            "state": "SUCCEEDED",
+            "elapsedMs": 61,
+            "observer": {
+              "kind": "PEER",
+              "id": "P1",
+              "sceneId": "S1"
+            },
+            "windowMs": 3000
+          },
+          {
+            "phase": "DECODE",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "PRESENT",
+            "state": "UNCONFIRMED"
+          }
+        ],
+        "sender": {
+          "packets": 10,
+          "bytes": 12000,
+          "kbps": 96
+        },
+        "receiver": {
+          "packets": 10,
+          "bytes": 12000,
+          "kbps": 96
+        },
+        "stream": "MAIN",
+        "startedAt": "2026-12-23T10:00:00Z",
+        "protocol": "GB28181",
+        "transport": "TCP",
+        "ssrc": "0100000001",
+        "source": "PROTOCOL",
+        "receiverObservation": "OBSERVED",
+        "tcpMode": "TCP_PASSIVE",
+        "mediaEngine": "ZLM",
+        "initiatedBy": "LOCAL_CONTROLLER"
+      }
+    },
+    "ds.v2.session.tcpActive": {
+      "action": "session",
+      "status": 200,
+      "body": {
+        "runId": "run1",
+        "sessionId": "tcpActive",
+        "operationId": "op-tcpActive",
+        "sceneId": "S1",
+        "generation": 1,
+        "labId": "L1",
+        "target": {
+          "kind": "CHANNEL",
+          "id": "C1",
+          "deviceId": "D7",
+          "sceneId": "S1"
+        },
+        "type": "LIVE",
+        "state": "ACTIVE",
+        "stages": [
+          {
+            "phase": "SIGNAL",
+            "state": "SUCCEEDED",
+            "elapsedMs": 18
+          },
+          {
+            "phase": "SEND",
+            "state": "SUCCEEDED",
+            "elapsedMs": 46
+          },
+          {
+            "phase": "FIRST_PACKET",
+            "state": "SUCCEEDED",
+            "elapsedMs": 61,
+            "observer": {
+              "kind": "PEER",
+              "id": "P1",
+              "sceneId": "S1"
+            },
+            "windowMs": 3000
+          },
+          {
+            "phase": "DECODE",
+            "state": "UNCONFIRMED"
+          },
+          {
+            "phase": "PRESENT",
+            "state": "UNCONFIRMED"
+          }
+        ],
+        "sender": {
+          "packets": 10,
+          "bytes": 12000,
+          "kbps": 96
+        },
+        "receiver": {
+          "packets": 10,
+          "bytes": 12000,
+          "kbps": 96
+        },
+        "stream": "MAIN",
+        "startedAt": "2026-12-23T10:00:00Z",
+        "protocol": "GB28181",
+        "transport": "TCP",
+        "ssrc": "0100000001",
+        "source": "PROTOCOL",
+        "receiverObservation": "OBSERVED",
+        "tcpMode": "TCP_ACTIVE",
+        "mediaEngine": "ZLM",
+        "initiatedBy": "LOCAL_CONTROLLER"
+      }
+    },
     "ds.v2.playbackControl.ok": {
       "action": "playbackControl",
       "status": 202,
@@ -12029,6 +13044,89 @@
             "operationId": "op-info",
             "labId": "L3",
             "phase": "BUSINESS"
+          }
+        ],
+        "earliestSeq": 1,
+        "lastSeq": 83,
+        "nextAfter": 83,
+        "history": "COMPLETE",
+        "fromTime": "2026-12-23T09:00:00Z",
+        "toTime": "2026-12-23T10:00:05Z"
+      }
+    },
+    "ds.v2.timeline.decoder": {
+      "action": "timeline",
+      "status": 200,
+      "body": {
+        "items": [
+          {
+            "runId": "run1",
+            "sceneId": "S1",
+            "generation": 1,
+            "sessionId": "M1",
+            "operationId": "op-play",
+            "actor": {
+              "kind": "CHANNEL",
+              "id": "C1",
+              "deviceId": "D7",
+              "sceneId": "S1"
+            },
+            "recipient": {
+              "kind": "PEER",
+              "id": "P1",
+              "sceneId": "S1"
+            },
+            "observation": "CONFIRMED",
+            "protocol": "RTP",
+            "at": "2026-12-23T10:00:05Z",
+            "elapsedMs": 92,
+            "evidenceId": "E82",
+            "seq": 82,
+            "message": "PS elementary stream",
+            "checkpoint": "DEMUX",
+            "fields": [
+              {
+                "key": "codec",
+                "value": "H264"
+              },
+              {
+                "key": "completeAccessUnits",
+                "value": "1"
+              }
+            ]
+          },
+          {
+            "runId": "run1",
+            "sceneId": "S1",
+            "generation": 1,
+            "sessionId": "M1",
+            "operationId": "op-play",
+            "actor": {
+              "kind": "CHANNEL",
+              "id": "C1",
+              "deviceId": "D7",
+              "sceneId": "S1"
+            },
+            "recipient": {
+              "kind": "PEER",
+              "id": "P1",
+              "sceneId": "S1"
+            },
+            "observation": "CONFIRMED",
+            "protocol": "RTP",
+            "at": "2026-12-23T10:00:05Z",
+            "elapsedMs": 112,
+            "evidenceId": "E83",
+            "seq": 83,
+            "message": "decoded frame",
+            "fields": [
+              {
+                "key": "decodedFrames",
+                "value": "1"
+              }
+            ],
+            "phase": "DECODE",
+            "decoder": "fixture-decoder"
           }
         ],
         "earliestSeq": 1,

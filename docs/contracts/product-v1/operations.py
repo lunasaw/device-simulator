@@ -50,7 +50,9 @@ get("instance", "/instance", "选择实例与版本", "Instance", "核对 instan
 listing("capabilities", "/capabilities", "查可用动作与限制", "Capability",
         "无目标时给出动作目录，指定目标后逐项核对角色、版本、网络和前置条件。", sceneId=ID,
         deviceId=ID, channelId=ID, peerId=ID, labId=ID, action=ID, protocol=PROTOCOL,
-        version=VERSION, profile=PROFILE, role=ROLE, networkMode=MODE)
+        version=VERSION, profile=PROFILE, role=ROLE, networkMode=MODE, source=SOURCE,
+        managedPeerId=ID, leaseId=ID, profileToken=ID, mediaTransport=MEDIA_TRANSPORT,
+        sipTransport=SIP_TRANSPORT, mediaEngine=MEDIA_ENGINE)
 listing("resolve", "/objects", "按名称或标识定位对象", "Candidate",
         "返回全部候选和归属。名称仅用于搜索，写入始终用标识。", sceneId=ID, kind=KIND,
         name=NAME, id=ID, deviceId=ID, channelId=ID, peerId=ID, sessionId=ID)
@@ -177,13 +179,13 @@ write("deleteTemplate", template + "/delete", "删除自定义模板", DELETE, "
 
 scope = "测试端 · 上下级与客户端"
 listing("peers", scene + "/peers", "查看本地与外部测试端", "PeerState",
-        "列表与关系图共用对象。外部目标仅保存授权连接引用。", role=ROLE, source=SOURCE, name=NAME)
+        "这里只列持久对象。待确认的外部注册在所属上级的 registrations 中查看。", role=ROLE, source=SOURCE, name=NAME)
 get("peer", peer, "查看测试端配置和运行值", "Peer", "外部目标的运行状态只展示最近可观测证据。")
-write("createPeer", scene + "/peers", "创建测试角色或保存外部目标", PEER_CONFIG,
-      "peer", "本地角色默认停止。外部目标使用授权引用、发现结果或获准的 ONVIF 地址。保存不联网、不自动纳管。")
+write("createPeer", scene + "/peers", "创建测试角色或保存外部目标", PEER_CREATE,
+      "peer", "本地默认停止。国标目标使用授权引用、部署允许的地址或所属上级下的被动身份。注册引用按当前租约核验。外部保存不联网。")
 write("configurePeer", peer + "/config", "更新连接与分上级共享范围",
-      obj(config=PEER_CONFIG, apply=CONFIG_MODE), "peer relations",
-      "不可更换角色或来源。共享收缩仅中断被取消授权的会话。", "vp", "PUT")
+      obj(config=PEER_UPDATE, apply=CONFIG_MODE), "peer relations",
+      "不可更换角色或来源。口令省略保留，清除后重验凭据。LATER 不改变当前有效配置。撤权仅中断对应绑定和通道。", "vp", "PUT")
 write("applyPeer", peer + "/pending", "处理待生效测试端配置", RESOLUTION, "peer",
       "重新检查绑定影响，失败保留原有效版本。", "vp")
 write("peerPower", peer + "/lifecycle", "启停本地测试端", LIFECYCLE,
@@ -194,7 +196,7 @@ write("lowerRegistration", peer + "/bindings/{bindingId}/registration", "控制�
 write("deletePeer", peer + "/delete", "移除本地测试端或目标引用", DELETE, "peers",
       "引用未解除时拒绝。外部目标不调用关机或平台删除。", "vpc")
 listing("registrations", peer + "/registrations", "读取注册及心跳证据", "Registration",
-        "国标上级列已知下级和设备，下级按上级列绑定，未注册的绑定也可在 peer.status.bindings 定位。", bindingId=ID, gbId=GB)
+        "按上级、国标身份和租约合并。未确认角色不推断。免鉴权记录 authenticated=false，目录完整性单独回读。", bindingId=ID, gbId=GB)
 listing("endpoints", "/endpoints", "查看获准地址和发现结果", "Endpoint",
         "只返回可选别名、脱敏地址与同窗能力声明，无凭据值。发现不等于鉴权。", role=ROLE, sceneId=ID, peerId=ID, operationId=ID)
 listing("credentials", "/credentials", "查看部署级凭据别名", "CredentialRef",
@@ -213,7 +215,7 @@ listing("labs", scene + "/labs", "定位调试会话", "Lab", "按两端和通�
         relationId=ID, since=UTC, until=UTC)
 get("labView", lab, "查看配对和关联会话", "Lab", "只读取当前组合，不推断外部平台对象。")
 write("openLab", scene + "/labs", "打开或复用调试组合", obj(pair=PAIR, viewId=ID),
-      "labView", "同视图同组合默认复用。离线可查，角色冲突拒绝，不改变注册目标。")
+      "labView", "同视图同组合及租约可复用。动态注册在 pair.managedRole 明确角色。仅查看不建档。失效租约拒绝，不自动切换。")
 write("quickPair", scene + "/labs/quick-pair", "准备本地对端并配对",
       obj(target=TARGET, protocol=PROTOCOL, role=ROLE, viewId=ID), "labView peer",
       "按用户选定角色准备本地服务并打开标签，保留外部关系。注册和访问需另行发起。")
@@ -225,7 +227,7 @@ write("labExternalView", lab + "/external-view", "上报外部诊断视图可见
 write("query", lab + "/queries", "发送协议查询",
       choice(obj(type=enum(QUERY_NAMES), stream_=STREAM, profileToken_=ID, timeoutMs_=DURATION),
              obj(type=enum("RECORDINGS"), window=WINDOW, timeoutMs_=DURATION)),
-      "queryResult timeline", "本地上级或客户端已就绪。检索录像必填区间，目录按当前授权过滤。")
+      "queryResult timeline", "仅就绪的本地主控可发起。按租约及授权查询，目录缺批或无业务应答不得回读为完整空列表。")
 get("queryResult", lab + "/queries/{operationId}", "读取目录、能力或录像结果", "QueryResult",
     "只读已收到的响应。按 complete 区分对端缺批和本地分页。", cursor=ID, limit=integer(1, 200, default=50))
 write("remotePtz", lab + "/ptz", "由测试端发起云台操作", PTZ, "timeline channel",
@@ -235,8 +237,8 @@ write("remoteDevice", lab + "/device-control", "协议校时、重启或恢复�
              obj(action=enum("FACTORY_RESET"), confirm=enum("RESET"))),
       "timeline device", "仅允许本实例受控设备和支持的协议动作。按新代状态、时间或身份读回。", "pc")
 write("play", lab + "/sessions", "发起点播、回放、下载或语音",
-      obj(media=PLAY, observationMs_=DURATION, transport_=enum("UDP TCP RTSP_TCP RTSP_UDP")),
-      "session timeline", "发起端须为本地上级或客户端，通道匹配且获授权。按本次 sessionId 取证。")
+      obj(media=PLAY, observationMs_=DURATION, transport_=MEDIA_TRANSPORT, mediaEngine_=MEDIA_ENGINE, tcpMode_=TCP_MODE),
+      "session timeline", "本地主控须明确选择授权通道。国标默认 BUILTIN UDP。TCP_PASSIVE 或 TCP_ACTIVE 按接收方确定，旧 TCP 需明确方向。未获支持返回 422，不降级。")
 write("localPlayback", channel + "/playback", "本地查看或下载模拟录像",
       obj(window=WINDOW, action=enum("REPLAY DOWNLOAD"), stream_=STREAM), "session segments file",
       "只使用可用索引区间，不向对端发请求，不计入协议指标。下载完成后用 session.fileId 读取文件。")

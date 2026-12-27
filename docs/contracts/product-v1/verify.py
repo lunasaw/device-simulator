@@ -8,8 +8,11 @@ import re
 import shlex
 from collections import Counter
 from check_chains import check_chains
+from check_compat import check_compat
 from check_wire import verify_wire
 from check_review import review
+from check_peer_lab import check_peer_lab
+from check_peer_examples import check_peer_examples
 
 from jsonschema import Draft4Validator, FormatChecker
 from build import ROOT, MEDIA, artifacts, MOCK_HEADER
@@ -120,7 +123,13 @@ def check_cli(ops, components):
     return len(commands)
 
 
+def check_runtime_resource(resource):
+    require(resource.is_file() and resource.read_bytes() == (ROOT / "openapi.json").read_bytes(),
+            "Missing or changed runtime OpenAPI")
+
+
 def test(official=False):
+    check_runtime_resource(ROOT.parents[2] / "src/main/resources/v2/openapi.json")
     for name, value in artifacts().items():
         require((ROOT / name).read_bytes() == value.encode(), f"Generated file drift {name}")
     spec = json.loads((ROOT / "openapi.json").read_bytes())
@@ -131,6 +140,8 @@ def test(official=False):
     counts = Counter()
     counts["wireFixtures"] = verify_wire()
     counts["reviewChecks"] = review()
+    counts.update(check_peer_lab(spec))
+    counts.update(check_compat(spec, mocks))
     counts["paths"] = len(spec["paths"])
     counts["schemas"] = len(spec["components"]["schemas"])
     counts["tags"] = len(spec["tags"])
@@ -218,6 +229,7 @@ def test(official=False):
     require({n for op in ops.values() for n in op["x-ds-readback"]} <= set(ops), "Missing readback")
     counts["namedMocks"] = len(cases)
     counts["chainChecks"] = check_chains(spec, cases)
+    counts["peerLabExampleChecks"] = check_peer_examples(spec, cases)
 
     require(mocks["header"] == MOCK_HEADER, "mock selection header")
     for selector, case in cases.items():

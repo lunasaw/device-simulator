@@ -1,0 +1,38 @@
+### describe
+DESCRIBE rtsp://127.0.0.1:8554/D7/C1/main RTSP/1.0
+CSeq: 1
+Accept: application/sdp
+### sdp
+RTSP/1.0 200 OK
+CSeq: 1
+Content-Type: application/sdp
+Content-Base: rtsp://127.0.0.1:8554/D7/C1/main/
+Content-Length: 148
+
+v=0
+o=- 42 1 IN IP4 127.0.0.1
+s=D7-C1-main
+t=0 0
+a=control:*
+m=video 0 RTP/AVP 96
+c=IN IP4 0.0.0.0
+a=rtpmap:96 H264/90000
+a=control:track1
+### tcp-ok
+RTSP/1.0 200 OK
+CSeq: 2
+Session: 81001
+Transport: RTP/AVP/TCP;unicast;interleaved=0-1
+### udp
+SETUP rtsp://127.0.0.1:8554/D7/C1/main/track1 RTSP/1.0
+CSeq: 2
+Transport: RTP/AVP;unicast;client_port=16000-16001
+### udp-ok
+RTSP/1.0 200 OK
+CSeq: 2
+Session: 81002
+Transport: RTP/AVP;unicast;client_port=16000-16001;server_port=17000-17001
+### closed
+RTSP/1.0 200 OK
+CSeq: 4
+Session: 81001

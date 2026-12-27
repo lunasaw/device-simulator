@@ -1,0 +1,9 @@
+af262efd9285b9e8b0f881d7ad8bd47e84707b2b754add1c0cbada9df6b188c2  https://raw.githubusercontent.com/ZLMediaKit/ZLMediaKit/e63c21fbda91450e42708d931dbb5ca4128c1419/server/WebApi.cpp
+d33df286abb6742c457c1a496be563e2aea4c07e72e8af2fd0e970a5f3099b84  https://raw.githubusercontent.com/ZLMediaKit/ZLMediaKit/e63c21fbda91450e42708d931dbb5ca4128c1419/server/WebApi.h
+55842a70709857a7ccb6d650d087d6fdd368fb2e4ab983de5990cda9f91eb0cd  https://raw.githubusercontent.com/ZLMediaKit/ZLMediaKit/e63c21fbda91450e42708d931dbb5ca4128c1419/server/WebHook.cpp
+cad6a71d68537412c3f62d88129f66902682cfa01d87c978b70b82f0889471cd  https://raw.githubusercontent.com/ZLMediaKit/ZLMediaKit/e63c21fbda91450e42708d931dbb5ca4128c1419/src/Rtp/RtpServer.cpp
+c66773e3da37e493f370b1ed31906a8b3eee980ccd23735245ea2dc45b87eecf  https://www.onvif.org/ver10/device/wsdl/devicemgmt.wsdl
+bb4596f47ff0f907b8113fd2c86f649faa098df0e0df9f1c5f4de34f592de1eb  https://www.onvif.org/ver10/media/wsdl/media.wsdl
+6cbeaf5c8d123401d4fe1a5b99bead9b31730fcf113078fa85776c3aefae4d2b  https://www.onvif.org/ver20/ptz/wsdl/ptz.wsdl
+459518e9ce03e44b4a4f3b1e1f29d1a25bdcff5736d6b5ee58c358093737f0ea  https://www.onvif.org/ver10/events/wsdl/event.wsdl
+1de6e9dd31a18a6773b611c4f7eaa0528f219098ddfc883b380802aa9a7ff647  https://www.onvif.org/ver10/schema/onvif.xsd

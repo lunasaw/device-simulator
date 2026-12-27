@@ -1,6 +1,6 @@
 # Device Simulator 首期业务契约
 
-**控制面 2.0.0-rc.3 · 待评审**　对应 [PRD v1.0](../../product/device-simulator-prd.md) 的 [4f0b78b4e90a1f06f36c7878b222872d7bf8890e](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)。独立开发前，模拟器服务端、Vben、CLI 和 QA 要核对同一组文件与摘要。本文定义目标行为，未发布服务、SDK 或性能结论。
+**控制面 2.0.0-rc.4 · 待评审**　对应 [PRD v1.0](../../product/device-simulator-prd.md) 的 [4f0b78b4e90a1f06f36c7878b222872d7bf8890e](https://github.com/lunasaw/device-simulator/blob/4f0b78b4e90a1f06f36c7878b222872d7bf8890e/docs/product/device-simulator-prd.md)。独立开发前，模拟器服务端、Vben、CLI 和 QA 要核对同一组文件与摘要。本文定义目标行为，未发布服务、SDK 或性能结论。
 
 | 要做什么 | 交付物 |
 |---|---|
@@ -9,6 +9,10 @@
 | 判断协议角色、能力边界与证据 | [国标、ONVIF 和媒体](protocols.md) · [原生消息示例](wire/) |
 | 联调分支和固定响应 | [Apifox 交接](review.md) · [接口与 Mock ID](review-index.json) · [JSON Mock](mock.json) · [回读样例链](flows.md) |
 | 核对需求和验收范围 | [对照 PRD 的审核与修订说明](audit.md) · [36 项功能、18 项页面、87 个 AC 和补充边界](traceability.md) · [结构校验](verify.py) |
+
+## 模拟端与配对变更
+
+按[审核修订稿](../../superpowers/specs/2026-12-26-peer-role-and-lab-pairing-design.md)评审。保留 138 个方法及路径，新增五个模型，更新凭据、租约、会话与证据。具体见[迁移和回滚](migration-rc4.md)、[原生协议向量](rc4-wire/README.md)和[旧版完整归档](../product-v1-rc.3/README.md)。静态 Mock 可选择九种配对，不能替代执行、权限或释放检查。
 
 ## 一次点播怎样判定
 
@@ -53,7 +57,7 @@
 
 ### 幂等与并发顺序
 
-1. 先校验本机访问与实例。查键的作用域为持久实例加 `Idempotency-Key`，不按客户端划分。PREVIEW 也传键，但不消耗执行键；若复用已被 `EXECUTE` 占用的键发起 PREVIEW，返回 `409 IDEMPOTENCY_CONFLICT`。输入相等按方法、归一化路径及查询、JSON 内容、If-Match、planId 和执行意图判定，忽略空白和对象键顺序，保留数组顺序。凭据、跟踪头不参与。
+1. 先校验本机访问与实例。查键的作用域为持久实例加 `Idempotency-Key`，不按客户端划分。PREVIEW 也传键，但不消耗执行键；若复用已被 `EXECUTE` 占用的键发起 PREVIEW，返回 `409 IDEMPOTENCY_CONFLICT`。输入相等按方法、归一化路径及查询、JSON 内容、If-Match、planId 和执行意图判定，忽略空白和对象键顺序，保留数组顺序。访问认证头和跟踪头不参与。请求正文中的口令替换与清除参与预览及执行的输入比对，账本不得保存口令原文。
 2. 命中同键同内容时，先返回原 operationId 和当前进度，再由调用者回读。此时不要求旧计划仍未过期。异参 409 IDEMPOTENCY_CONFLICT。并发重复只能一个进入受理。查不到原键且原实例仍在时，可同键同内容重发，禁止换键盲重试。
 3. 新键先检查版本、计划、引用、所有权、能力、目标授权和资源，按稳定对象次序原子登记操作与资源意向后才发 202。首次请求在发 202 前被 4xx 拒绝（`409 IDEMPOTENCY_CONFLICT` 除外）时无业务变更且**不占用**该 `Idempotency-Key`。明确发起另一轮必须换键。计划绑定当前 runId，示例有效 5 分钟，以 expiresAt 为准。多次预览只影响计划缓存。
 4. 运行中操作不可因 TTL 被清除。受理索引和脱敏终态摘要按 `requestRetentionSeconds` 保留，建议终态后至少 24 小时。最小本地去重账本不保存原始请求、凭据、信令或活动连接。进程异常退出将未决登记标为 INTERRUPTED / UNCONFIRMED，不自动重发或复活会话。重连后按原键核对。过期且无法确认时需重新检查对象，严禁将 404 当作执行失败证明。
@@ -95,8 +99,11 @@ CLI 使用本地实例文件，标准输出一份 JSON，诊断仅写标准错�
 ```sh
 python3 build.py
 python3 verify.py --oas
+python3 check_compat.py --self-test
+python3 -B -m unittest test_review_guards
+(cd rc4-wire && python3 -B -m unittest discover -v && sha256sum -c SHA256SUMS)
 python3 check_apifox.py
 sha256sum -c SHA256SUMS
 ```
 
-校验依赖 Python 3.11+、jsonschema 4 与 openapi-spec-validator 0.7.2。`verify.py` 校验结构、实例、错误体、选择值、反例与样例之间的关联；`check_apifox.py` 核对 [review-index.json](review-index.json) 中锁定的 `2.0.0-rc.3` 接口、Mock 与导出摘要。没有运行产品处理器、设备、媒体、压测、平台联调或独立 QA。实跑记录与未覆盖项见[交接页](review.md)。
+校验依赖 Python 3.11+、jsonschema 4 与 openapi-spec-validator 0.7.2。`verify.py` 校验结构、实例、错误体、选择值、反例与样例之间的关联；`check_apifox.py` 核对 [review-index.json](review-index.json) 中锁定的 `2.0.0-rc.4` 接口、Mock 与导出摘要。没有运行产品处理器、设备、媒体、压测、平台联调或独立 QA。实跑记录与未覆盖项见[交接页](review.md)。

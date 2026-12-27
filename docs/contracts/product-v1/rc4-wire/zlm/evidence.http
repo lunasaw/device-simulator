@@ -1,0 +1,96 @@
+### rtp
+POST /index/api/getRtpInfo HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 126
+
+{"code":0,"exist":true,"local_ip":"127.0.0.1","local_port":15008,"peer_ip":"127.0.0.2","peer_port":25008,"identifier":"tcp-7"}
+### no-process
+POST /index/api/getRtpInfo HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 74
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream_id=i1-r1-s1-live3-g7
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 24
+
+{"code":0,"exist":false}
+### tracks
+POST /index/api/getMediaInfo HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 83
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream=i1-r1-s1-live3-g7&schema=rtsp
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 494
+
+{"code":0,"vhost":"__defaultVhost__","app":"rtp","stream":"i1-r1-s1-live3-g7","schema":"rtsp","params":"","readerCount":0,"totalReaderCount":0,"bytesSpeed":4096,"totalBytes":16384,"originSock":{"local_ip":"127.0.0.1","local_port":15008,"peer_ip":"127.0.0.2","peer_port":25008,"identifier":"tcp-7"},"tracks":[{"codec_type":0,"codec_id":0,"codec_id_name":"H264","ready":true,"frames":18,"duration":680,"width":640,"height":360,"key_frames":1,"fps":25,"gop_size":0,"gop_interval_ms":0,"loss":-1}]}
+### no-media
+POST /index/api/getMediaInfo HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 83
+
+secret=REDACTED&vhost=__defaultVhost__&app=rtp&stream=i1-r1-s1-live3-g7&schema=rtsp
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 45
+
+{"code":-500,"msg":"can not find the stream"}
+### ports
+POST /index/api/listRtpServer HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 15
+
+secret=REDACTED
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 150
+
+{"code":0,"data":[{"vhost":"__defaultVhost__","app":"rtp","stream_id":"i1-r1-s1-live3-g7","port":15008,"ssrc":100000001,"tcp_mode":2,"only_track":0}]}
+### up
+POST /hook/on_stream_changed HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/json
+Content-Length: 529
+
+{"mediaServerId":"node1","hook_index":21,"regist":true,"vhost":"__defaultVhost__","app":"rtp","stream":"i1-r1-s1-live3-g7","schema":"rtsp","params":"","readerCount":0,"totalReaderCount":0,"bytesSpeed":4096,"totalBytes":16384,"originSock":{"local_ip":"127.0.0.1","local_port":15008,"peer_ip":"127.0.0.2","peer_port":25008,"identifier":"tcp-7"},"tracks":[{"codec_type":0,"codec_id":0,"codec_id_name":"H264","ready":true,"frames":18,"duration":680,"width":640,"height":360,"key_frames":1,"fps":25,"gop_size":0,"gop_interval_ms":0}]}
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 10
+
+{"code":0}
+### down-old
+POST /hook/on_stream_changed HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/json
+Content-Length: 152
+
+{"mediaServerId":"node1","hook_index":20,"regist":false,"vhost":"__defaultVhost__","app":"rtp","schema":"rtsp","stream":"i1-r1-s1-live3-g6","params":""}
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 10
+
+{"code":0}
+### timeout
+POST /hook/on_rtp_server_timeout HTTP/1.1
+Host: 127.0.0.1:8080
+Content-Type: application/json
+Content-Length: 181
+
+{"mediaServerId":"node1","hook_index":22,"vhost":"__defaultVhost__","app":"rtp","stream_id":"i1-r1-s1-live2-g7","local_port":15004,"tcp_mode":1,"re_use_port":false,"ssrc":100000001}
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 10
+
+{"code":0}
