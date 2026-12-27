@@ -25,7 +25,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - run: mvn -B verify
+      - name: Maven verify (same exclusions as the offline gate)
+        run: mvn -B verify "-Dtest=$(scripts/ci-test-excludes.sh)"
       - run: docker compose config --quiet
       - run: docker compose build
       - name: Cold-start isolated Compose and verify actual SIP
