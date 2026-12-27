@@ -411,8 +411,8 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 - **适用路径**：C7a、C7b
 - **rc.4 操作**：`createPeer`、`configurePeer`、`peerPower`、`discover`、`openLab`、`query`、`queryResult`、`remotePtz`、`subscribe`、`subscriptionControl`、`play`、`stopSession`、`session`
 - **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java`
-- **正向验收**：支持本地 ONVIF_CLIENT 面向本地 ONVIF_DEVICE(C7a) 与外部 ONVIF_DEVICE(C7b, targetRef 或 address.ip+soapPort/discoveryPort) 完成发现、SOAP GetCapabilities/Services/Profiles/StreamUri/SnapshotUri、PTZ、PullPoint 订阅/续订/拉取/退订及 RTSP_TCP/RTSP_UDP 实收拉流与释放；C7a 保持与本地物理状态共享及多订阅/读者独立释放；逐跳二次校验 GetCapabilities XAddr、GetStreamUri 与 PullPoint SubscriptionReference 的部署授权
-- **反向拒绝**：禁止 address.host 误用(仅接受 address.ip 与 /address/ip)；拒绝未授权外网跳转地址、鉴权失败、SOAP Fault 映射、跨设备 Profile token 越权、对外部设备调用本地物理控制或代控，且配置变更即时撤销旧外部会话且不泄漏 ONVIF 凭据
+- **正向验收**：支持本地 ONVIF_CLIENT 面向本地 ONVIF_DEVICE(C7a) 与外部 ONVIF_DEVICE(C7b, targetRef 或 address.ip+port+scheme) 完成发现、SOAP GetCapabilities/Services/Profiles/StreamUri、PTZ、PullPoint 订阅/续订/拉取/退订及 RTSP_TCP/RTSP_UDP 实收拉流与释放；C7a 保持与本地物理状态共享及多订阅/读者独立释放；逐跳二次校验 GetCapabilities/GetServices XAddr、GetStreamUri 与 PullPoint SubscriptionReference 的部署授权
+- **反向拒绝**：禁止 address.host 误用(仅接受 address.ip 与 /address/ip)；SNAPSHOT_URI 诚实返回 UNSUPPORTED 不伪造快照地址；拒绝未授权外网跳转地址、鉴权失败、SOAP Fault 映射、跨设备 Profile token 越权、对外部设备调用本地物理控制或代控，且配置变更即时撤销旧外部会话且不泄漏 ONVIF 凭据
 - **适用边界**：隔离回环进程内 ONVIF 设备替身与本地 RTSP 服务端验证，不含真实硬件 IPC 联调与硬件解码
 - **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7aLocalOnvifFullRegressionSharedPhysicalStateAndIndependentRelease` ×1；`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7bAddressRulesPerHopAuthorizationFaultAuthCrossDeviceAndRoleGuards` ×1；`io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7bExternalOnvifDeviceFullLifecycleViaTargetRefAndDirectAddress` ×1
 

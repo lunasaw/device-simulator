@@ -222,6 +222,7 @@ public final class LoopbackRtspServer implements AutoCloseable {
         private volatile boolean playStarted;
         private volatile long playStartNs;
         private volatile String closeReason = "DISCONNECT";
+        private final AtomicBoolean udpSocketClosed = new AtomicBoolean();
         private volatile boolean remoteClose = true;
 
         ClientSession(DataInputStream in, DataOutputStream out, Socket socket) {
@@ -505,8 +506,9 @@ public final class LoopbackRtspServer implements AutoCloseable {
         void close() {
             activeReaders.remove(sessionToken, this);
             if (sendTask != null) sendTask.cancel(false);
-            if (udpSocket != null && !udpSocket.isClosed()) {
-                udpSocket.close();
+            DatagramSocket sock = this.udpSocket;
+            if (sock != null && udpSocketClosed.compareAndSet(false, true)) {
+                if (!sock.isClosed()) sock.close();
                 registry.onSocketClosed();
             }
             Route r = this.route;

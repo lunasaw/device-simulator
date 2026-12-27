@@ -321,6 +321,21 @@ class OnvifExternalAndInboundTest {
                 assertThat(stopUdp.path("state").asText()).isEqualTo("SUCCEEDED");
                 assertThat(app.labs().getSession(SCENE, sidUdp).path("state").asText()).isEqualTo("RELEASED");
                 awaitCondition(() -> extCam.activeRtspClients() == 0, 1500);
+
+                // External ONVIF_DEVICE config update immediately revokes active C7b sessions
+                ObjectNode opRevoke = awaitOp(app, app.labs().play(app.operations(), reqId("play-rev"), "fp-prev",
+                        SCENE, chLab, playTcp));
+                String sidRev = opRevoke.path("sessionId").asText();
+                assertThat(app.labs().getSession(SCENE, sidRev).path("state").asText()).isEqualTo("ACTIVE");
+                long directRev = app.peers().getPeer(SCENE, extDirectId).path("revision").asLong();
+                ObjectNode editBody = obj().put("apply", "NOW");
+                editBody.set("config", extOnvifDirect("外置直连相机-改名", "127.0.0.1", extCam.soapUri().getPort(), "/onvif/device_service", "ext-onvif-cred"));
+                ObjectNode plan = app.peers().previewConfigure(SCENE, extDirectId, directRev, editBody, "fp-edit-rev");
+                ObjectNode editOp = awaitOp(app, app.peers().executeConfigure(app.operations(), reqId("edit-rev"),
+                        "fp-edit-rev", SCENE, extDirectId, directRev, plan.path("planId").asText(), editBody));
+                assertThat(editOp.path("state").asText()).isEqualTo("SUCCEEDED");
+                assertThat(app.labs().getSession(SCENE, sidRev).path("state").asText()).isEqualTo("RELEASED");
+                awaitCondition(() -> extCam.activeRtspClients() == 0, 1500);
             }
         }
     }
@@ -426,6 +441,12 @@ class OnvifExternalAndInboundTest {
             try (var app = V2Application.withLoopbackAdapters(dir.resolve("app"), "run-c7b-neg", "tok", "pg", false, props)) {
                 String clientId = app.peers().createPeerDirectly(SCENE, obj()
                         .put("name", "本地ONVIF客户端").put("source", "LOCAL").put("role", "ONVIF_CLIENT"), true);
+
+                // Legacy address.host (instead of frozen address.ip) MUST be rejected by DS2OnvifAddress schema
+                ObjectNode hostField = obj().put("name", "非法host字段").put("source", "EXTERNAL").put("role", "ONVIF_DEVICE");
+                hostField.putObject("address").put("host", "127.0.0.1").put("port", stubPort).put("scheme", "http");
+                assertThat(new OpenApiSchemaValidator(app.catalog())
+                        .validate(app.catalog().schema("DS2PeerConfig"), hostField)).isNotEmpty();
 
                 // 2a. Out-of-policy IP rejected 403 TARGET_DENIED; '..' path rejected 400 INVALID_INPUT; '.' path allowed
                 for (String badIp : List.of("192.0.2.99", "0.0.0.0", "10.0.0.8")) {

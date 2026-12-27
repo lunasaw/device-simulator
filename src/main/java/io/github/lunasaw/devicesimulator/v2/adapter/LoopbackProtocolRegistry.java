@@ -326,13 +326,18 @@ public final class LoopbackProtocolRegistry {
     }
 
     void enterInternalOnvifSoap(String deviceId) {
-        if (deviceId != null) internalOnvifSoapCalls.computeIfAbsent(deviceId, k -> new AtomicInteger()).incrementAndGet();
+        if (deviceId == null) return;
+        internalOnvifSoapCalls.compute(deviceId, (k, existing) -> {
+            if (existing == null) return new AtomicInteger(1);
+            existing.incrementAndGet();
+            return existing;
+        });
     }
 
     void leaveInternalOnvifSoap(String deviceId) {
         if (deviceId == null) return;
-        AtomicInteger cnt = internalOnvifSoapCalls.get(deviceId);
-        if (cnt != null && cnt.decrementAndGet() <= 0) internalOnvifSoapCalls.remove(deviceId, cnt);
+        internalOnvifSoapCalls.computeIfPresent(deviceId, (k, existing) ->
+                existing.decrementAndGet() <= 0 ? null : existing);
     }
 
     boolean isInternalOnvifSoap(String deviceId) {
