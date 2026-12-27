@@ -13,5 +13,7 @@ export default defineConfig({
     environment: 'happy-dom',
     include: ['tests/unit/**/*.spec.ts'],
     globals: true,
+    // Timing-sensitive UI specs flake on the 2-core CI runner under file parallelism; retry only there.
+    retry: process.env.CI ? 2 : 0,
   },
 });

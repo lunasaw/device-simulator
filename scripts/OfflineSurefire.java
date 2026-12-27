@@ -23,16 +23,26 @@ import java.util.regex.Pattern;
  */
 class OfflineSurefire {
     private static final String BASE = "io.github.lunasaw.devicesimulator.";
-    private static final String LOOP = BASE + "v2.adapter.V2LoopbackProtocolClosedLoopTest#";
-    private static final Map<String, String> EXCLUDE = Map.of(
-            BASE + "peer.SipLabPeerTest#authenticatesARealRegisterHeartbeatAndUnregisterInSeparateProcesses", "external JVMs",
-            BASE + "v2.adapter.BindAddressSettingsAndPeerTest#settingsBindIpAppliesPersistsRebindsInheritingPeersAndAllowsCrossInstanceLanSip", "LAN SIP",
-            BASE + "v2.domain.SceneTemplateProvisioningTest#allElevenSceneTemplatesMatchDescriptionsAndConformToOpenApi", "NVR RTSP probe",
-            LOOP + "gb28181MultiUpperRegisterCatalogPtzAlarmManualOffLiveStopTimeoutSignalOnlyAndCascade", "RTP",
-            LOOP + "onvifDiscoveryCapabilitiesPtzRtspNvrProbeAndCleanRelease", "RTSP",
-            LOOP + "gbTalkAudioOnvifSharedListenerRtspUdpTimedOutPreviewRejectionAndRestart", "RTP/RTSP",
-            LOOP + "demoGb28181AndOnvifBindRegisterCatalogPlayAndUnboundQueryFailsHonestly", "RTP/RTSP",
-            LOOP + "batches3To8RegistrationWireStepsQueriesPtzAlarmsAudioDownloadAndOnvifHonesty", "RTP/RTSP");
+    private static final Map<String, String> EXCLUDE = loadExcludes(Path.of("scripts/offline-excludes.txt"));
+
+    /** Shared with CI via scripts/ci-test-excludes.sh: one "Class#method<TAB>reason" per line. */
+    static Map<String, String> loadExcludes(Path file) {
+        try {
+            var out = new TreeMap<String, String>();
+            for (String raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                String line = raw.strip();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int tab = line.indexOf('\t');
+                if (tab <= 0 || !line.substring(0, tab).contains("#"))
+                    throw new IllegalArgumentException("Invalid exclude line " + raw);
+                if (out.putIfAbsent(line.substring(0, tab), line.substring(tab + 1).strip()) != null)
+                    throw new IllegalArgumentException("Duplicate exclude " + raw);
+            }
+            return Map.copyOf(out);
+        } catch (IOException e) {
+            throw new IllegalStateException("Run from the project root; cannot read " + file, e);
+        }
+    }
 
     private record Totals(int tests, int failures, int errors, int skipped) {
         Totals add(Element row) {
