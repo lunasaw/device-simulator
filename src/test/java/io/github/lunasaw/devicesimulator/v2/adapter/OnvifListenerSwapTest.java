@@ -113,6 +113,7 @@ class OnvifListenerSwapTest {
         old.assertListening("A");
         taken.assertListening("B");
         gateway.stopProtocol("B", "ONVIF", 1);
+        taken.assertFree(); // the closed listener may linger until the next selector pass on Linux
         assertThatCode(() -> gateway.startProtocol("A", "ONVIF", next, 2)).doesNotThrowAnyException();
         assertThat(registry.onvifDevice("A").generation()).isEqualTo(2);
     }
