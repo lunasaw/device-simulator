@@ -429,21 +429,59 @@ final class LabPairPolicy {
         return new MediaPlan("BUILTIN", "UDP", null, "UDP");
     }
 
-    private static boolean usesSipUdp(JsonNode config) {
-        return config == null || ("UDP".equals(config.path("transport").asText("UDP"))
-                && "UDP".equals(config.at("/network/transport").asText("UDP")));
+    private static String checkSipTransportValue(String value) {
+        if (!Set.of("UDP", "TCP").contains(value)) {
+            throw unsupported("不支持的 SIP 传输协议: " + value);
+        }
+        return value;
     }
 
-    static void requireSipUdp(Pair pair) {
-        JsonNode upper = byId(pair.managed().active().path("uppers"), "peerId", pair.controller().id());
-        if (!usesSipUdp(pair.controller().active()) || !usesSipUdp(pair.managed().active())
-                || !usesSipUdp(upper) || !usesSipUdp(pair.registration())) {
-            throw unsupported("当前只支持 SIP UDP，请核对双方与所选绑定的传输");
+    static String resolveSipTransport(Pair pair) {
+        String controllerTr = checkSipTransportValue(pair.controller().local()
+                ? pair.controller().active().at("/network/transport").asText("UDP")
+                : pair.controller().active().path("transport").asText("UDP"));
+        if (pair.managed().local()) {
+            JsonNode net = pair.managed().active().path("network");
+            boolean netHas = net.has("transport");
+            String netTr = checkSipTransportValue(net.path("transport").asText("UDP"));
+            JsonNode upper = byId(pair.managed().active().path("uppers"), "peerId", pair.controller().id());
+            String managedTr;
+            if (upper != null) {
+                boolean bindHas = upper.has("transport");
+                String bindTr = checkSipTransportValue(upper.path("transport").asText(netTr));
+                if (netHas && bindHas && !netTr.equals(bindTr)) {
+                    throw unsupported("设备或下级监听传输与上级绑定传输不一致，不会静默降级");
+                }
+                managedTr = bindHas ? bindTr : netTr;
+            } else {
+                managedTr = netTr;
+            }
+            if (!controllerTr.equals(managedTr)) {
+                throw unsupported("双方 SIP 传输不匹配（" + managedTr + " vs " + controllerTr + "），不会静默降级");
+            }
+            JsonNode statusBinding = byId(pair.managed().status().path("bindings"), "peerId", pair.controller().id());
+            if (statusBinding != null && statusBinding.has("transport")
+                    && !controllerTr.equals(statusBinding.path("transport").asText())) {
+                throw unsupported("当前绑定生效传输与所选 SIP 传输不匹配，请重新注册");
+            }
+        } else {
+            String managedTr = checkSipTransportValue(pair.managed().active().path("transport").asText("UDP"));
+            if (!controllerTr.equals(managedTr)) {
+                throw unsupported("外部端点与本地上级 SIP 传输不匹配，不会静默降级");
+            }
         }
+        if (pair.registration() != null) {
+            String regTr = checkSipTransportValue(pair.registration().path("transport").asText("UDP"));
+            String stateTr = checkSipTransportValue(pair.registration().at("/state/transport").asText(regTr));
+            if (!controllerTr.equals(regTr) || !controllerTr.equals(stateTr)) {
+                throw unsupported("注册租约 SIP 传输与当前端点不匹配");
+            }
+        }
+        return controllerTr;
     }
 
     private Route gbRoute(Pair pair) {
-        requireSipUdp(pair);
+        String sipTransport = resolveSipTransport(pair);
         if (!pair.managed().local()) {
             if (pair.registration() == null) throw prerequisite("该上级没有目标的有效注册租约");
             return catalogueRoute(pair);
@@ -462,6 +500,7 @@ final class LabPairPolicy {
                     .filter(row -> pair.managed().id().equals(row.at("/target/id").asText()))
                     .filter(row -> id.equals(row.at("/state/bindingId").asText()))
                     .filter(row -> row.hasNonNull("leaseId") && "REGISTERED".equals(row.at("/state/state").asText()))
+                    .filter(row -> sipTransport.equals(row.path("transport").asText(sipTransport)))
                     .map(row -> row.path("state")).findFirst()
                     .orElseThrow(() -> prerequisite("本代上级未确认此绑定的有效租约"));
         }
@@ -478,19 +517,27 @@ final class LabPairPolicy {
             }
             throw prerequisite("设备通道缺少本次授权下的编码映射");
         }
-        JsonNode grant = byId(config.path("grants"), "channelId", pair.channel());
-        if (grant == null) grant = byId(config.path("grants"), "gbId", pair.channel());
-        String channel = grant == null ? pair.channel() : grant.path("channelId").asText();
-        JsonNode source = byId(pair.managed().active().path("sharedSources"), "channelId", channel);
-        if (source == null) throw prerequisite("下级没有该本地通道映射");
-        if (config.has("grants") && grant == null) throw V2Exception.notShared("当前上级无权访问所选下级通道");
-        String code = grant == null ? null : grant.path("gbId").asText(null);
-        if (code == null) {
-            JsonNode mapped = byId(binding.path("sharedChannels"), "channelId", channel);
-            if (mapped != null) code = mapped.path("gbId").asText(null);
+        JsonNode mapped = byId(binding.path("sharedChannels"), "channelId", pair.channel());
+        if (mapped == null) mapped = byId(binding.path("sharedChannels"), "gbId", pair.channel());
+        if (mapped != null) {
+            String channel = mapped.path("channelId").asText();
+            JsonNode source = byId(pair.managed().active().path("sharedSources"), "channelId", channel);
+            if (source == null) throw prerequisite("下级没有该本地通道映射");
+            String code = mapped.path("gbId").asText(null);
+            if (code == null || !code.matches("[0-9]{20}")) throw prerequisite("下级通道未分配有效共享编码");
+            return new Route(pair, channel, code, null, binding);
         }
-        if (code == null) throw prerequisite("下级通道未分配共享编码");
-        return new Route(pair, channel, code, null, binding);
+        // Not in this upper's sharedChannels: distinguish 403 NOT_SHARED from 422 PRECONDITION.
+        if (byId(pair.managed().active().path("sharedSources"), "channelId", pair.channel()) != null
+                || byId(pair.managed().active().path("sharedSources"), "gbId", pair.channel()) != null) {
+            throw V2Exception.notShared("当前上级无权访问所选下级通道");
+        }
+        for (JsonNode otherUp : pair.managed().active().path("uppers")) {
+            if (byId(otherUp.path("grants"), "gbId", pair.channel()) != null) {
+                throw V2Exception.notShared("当前上级无权访问所选下级通道");
+            }
+        }
+        throw prerequisite("下级没有该本地通道映射");
     }
 
     private Route catalogueRoute(Pair pair) {

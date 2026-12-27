@@ -121,14 +121,14 @@ class UpperRegistrationPolicyTest {
         assertThat(f.gateway.upperRegisteredCount("U1")).isZero();
     }
 
-    @ParameterizedTest @ValueSource(strings = {"NONE", "ALLOWLIST", "bogus-ref", "TCP", "missing-secret", "bad-realm"})
+    @ParameterizedTest @ValueSource(strings = {"NONE", "ALLOWLIST", "bogus-ref", "TLS", "missing-secret", "bad-realm"})
     void unsafeConfigurationCannotSilentlyDowngrade(String condition) {
         var config = config();
         switch (condition) {
             case "NONE" -> config.put("authMode", "NONE").put("credentialRef", "gb-local-default");
             case "ALLOWLIST" -> config.put("registrationPolicy", "ALLOWLIST").put("allowlistRef", "empty");
             case "bogus-ref" -> config.put("credentialRef", "unknown");
-            case "TCP" -> config.putObject("network").put("transport", "TCP");
+            case "TLS" -> config.putObject("network").put("transport", "TLS");
             case "bad-realm" -> config.put("realm", "test\r\nX-Synthetic: value");
         }
         assertThatThrownBy(() -> f.start(config,

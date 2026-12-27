@@ -136,6 +136,7 @@ public final class DeviceService {
     private volatile java.util.function.Consumer<AuthorityChange> authorityObserver = change -> {};
     private volatile RegistrationGuard registrationGuard = (scene, lab, device, peer) -> {};
     private volatile LocalChannelObserver localChannelObserver = (scene, device, channel) -> {};
+    private volatile BiFunction<String, String, String> upperTransportLookup = (scene, peerId) -> null;
 
     @FunctionalInterface
     public interface RegistrationGuard {
@@ -154,6 +155,10 @@ public final class DeviceService {
 
     public void setLocalChannelObserver(LocalChannelObserver observer) {
         localChannelObserver = observer == null ? (s, d, c) -> {} : observer;
+    }
+
+    public void setUpperTransportLookup(BiFunction<String, String, String> lookup) {
+        upperTransportLookup = lookup == null ? (s, p) -> null : lookup;
     }
 
     private static List<String> retiredLocalChannels(JsonNode beforeActive, JsonNode afterActive) {
@@ -576,7 +581,7 @@ public final class DeviceService {
         ObjectNode network = ov.has("network") ? (ObjectNode) ov.path("network").deepCopy()
                 : (ObjectNode) settings.activeSettings().path("network").deepCopy();
         ports.validateNetworkConfig(network, "/overrides/network");
-        if (hasGb) validateSipTransports(network, uppers);
+        if (hasGb) validateSipTransports(sceneId, network, uppers);
 
         ObjectNode identity;
         if (dryRun) {
@@ -684,7 +689,7 @@ public final class DeviceService {
         DeviceRecord rec = requireRecord(sceneId, deviceId);
         RevisionGuard.requireMatch(ifMatch, rec.revision, () -> configureConflictDiff(rec, body));
         ObjectNode patch = (ObjectNode) body.path("patch");
-        ObjectNode merged = applyDevicePatch(rec.saved, patch);
+        ObjectNode merged = applyDevicePatch(sceneId, rec.saved, patch);
         boolean checkChannels = patch.has("channels")
                 || (!containsText(rec.saved.path("protocols"), "GB28181") && containsText(merged.path("protocols"), "GB28181"));
         if (checkChannels) {
@@ -714,7 +719,7 @@ public final class DeviceService {
                 plans.verify(planId, "configureDevice", fingerprint, "cfgdev:" + sceneId + ":" + deviceId + ":"
                         + rec.revision + ":" + allSessionsForDevice(rec).stream().sorted().toList(), false);
                 ObjectNode patch = (ObjectNode) body.path("patch");
-                ObjectNode merged = applyDevicePatch(rec.saved, patch);
+                ObjectNode merged = applyDevicePatch(sceneId, rec.saved, patch);
                 boolean checkChannels = patch.has("channels")
                         || (!containsText(rec.saved.path("protocols"), "GB28181") && containsText(merged.path("protocols"), "GB28181"));
                 if (checkChannels) {
@@ -745,7 +750,7 @@ public final class DeviceService {
         JsonNode patch = body == null ? null : body.path("patch");
         if (patch != null && patch.isObject()) {
             try {
-                ObjectNode proposed = applyDevicePatch(rec.saved, (ObjectNode) patch);
+                ObjectNode proposed = applyDevicePatch(rec.sceneId, rec.saved, (ObjectNode) patch);
                 ArrayNode patchDiff = RevisionGuard.diff(rec.saved, proposed);
                 if (!patchDiff.isEmpty()) return patchDiff;
             } catch (RuntimeException ignored) {
@@ -758,7 +763,7 @@ public final class DeviceService {
     private synchronized OperationEngine.Outcome applyDeviceConfigureInternal(String sceneId, String deviceId,
                                                                               ObjectNode patch, String applyMode, ObjectNode target) {
         DeviceRecord rec = requireRecord(sceneId, deviceId);
-        ObjectNode next = applyDevicePatch(rec.saved, patch);
+        ObjectNode next = applyDevicePatch(sceneId, rec.saved, patch);
         boolean channelsChanged = (patch != null && patch.has("channels"))
                 || (!containsText(rec.saved.path("protocols"), "GB28181") && containsText(next.path("protocols"), "GB28181"));
         if (channelsChanged) {
@@ -785,7 +790,7 @@ public final class DeviceService {
         RevisionGuard.requireHeaderBodyRevisionMatch(ifMatch, body.path("revision").asLong(-1));
         RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
         if (!"DISCARD".equals(body.path("action").asText())) {
-            validateSipTransports(rec.saved);
+            validateSipTransports(sceneId, rec.saved);
             boolean checkCh = !rec.saved.path("channels").equals(rec.active.path("channels"))
                     || (!containsText(rec.active.path("protocols"), "GB28181") && containsText(rec.saved.path("protocols"), "GB28181"));
             if (checkCh) {
@@ -813,7 +818,7 @@ public final class DeviceService {
                 RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
                 plans.verify(planId, "applyDevice", fingerprint, "applydev:" + sceneId + ":" + deviceId + ":" + rec.revision, false);
                 if (!"DISCARD".equals(body.path("action").asText())) {
-                    validateSipTransports(rec.saved);
+                    validateSipTransports(sceneId, rec.saved);
                     boolean checkCh = !rec.saved.path("channels").equals(rec.active.path("channels"))
                             || (!containsText(rec.active.path("protocols"), "GB28181") && containsText(rec.saved.path("protocols"), "GB28181"));
                     if (checkCh) {
@@ -854,7 +859,7 @@ public final class DeviceService {
 
     private OperationEngine.Outcome applyActiveConfigOrRollback(DeviceRecord rec, ObjectNode previousActive,
                                                                 ObjectNode target, boolean channelsChanged) {
-        validateSipTransports(rec.saved);
+        validateSipTransports(rec.sceneId, rec.saved);
         Set<String> previousUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
         Map<String, ObjectNode> previousBindings = new LinkedHashMap<>();
         rec.bindingsByPeer.forEach((k, v) -> previousBindings.put(k, v.deepCopy()));
@@ -1031,7 +1036,7 @@ public final class DeviceService {
             synchronized (this) {
                 DeviceRecord rec = requireRecord(sceneId, deviceId);
                 if ("START".equals(action) || "RESTART".equals(action)) {
-                    validateSipTransports(rec.active);
+                    validateSipTransports(sceneId, rec.active);
                     String plFault = activePowerLossFaultFinder.apply(sceneId, deviceId);
                     if (plFault != null) {
                         throw V2Exception.busy("设备存在生效中的 POWER_LOSS 故障，请先调用 recoverFault 恢复",
@@ -1066,7 +1071,7 @@ public final class DeviceService {
                     throw V2Exception.unprocessable("UNSUPPORTED", "设备未启用协议 " + protocol, "请先在设备配置中启用该协议");
                 }
                 if (!"STOP".equals(action)) {
-                    if ("GB28181".equals(protocol)) validateSipTransports(rec.active);
+                    if ("GB28181".equals(protocol)) validateSipTransports(sceneId, rec.active);
                     checkActiveConflictsLocked(rec, rec.active, "/identity");
                 }
             }
@@ -1104,7 +1109,7 @@ public final class DeviceService {
                 ObjectNode binding = findBindingLocked(rec, bindingId);
                 registrationGuard.check(sceneId, body.path("labId").asText(null), deviceId, binding.path("peerId").asText());
                 if (Set.of("REGISTER", "RENEW").contains(body.path("action").asText())) {
-                    validateSipBinding(rec.active.path("network"), findUpperByPeer(rec.active, binding.path("peerId").asText()));
+                    validateSipBinding(sceneId, rec.active.path("network"), findUpperByPeer(rec.active, binding.path("peerId").asText()));
                 }
             }
         }, handle -> {
@@ -1129,7 +1134,7 @@ public final class DeviceService {
                 switch (action) {
                     case "REGISTER", "RENEW" -> {
                         ObjectNode upper = findUpperByPeer(rec.active, peerId);
-                        validateSipBinding(rec.active.path("network"), upper);
+                        validateSipBinding(sceneId, rec.active.path("network"), upper);
                         var ev = gateway.registerBindingDetailed(deviceId, bindingId, upper, rec.generation);
                         b.put("state", ev.state()).put("heartbeat", ev.heartbeat());
                         if (ev.issue() == null && "REGISTERED".equals(ev.state())) {
@@ -1427,7 +1432,7 @@ public final class DeviceService {
                 String tplType = tpl.path("value").path("type").asText();
                 if (!"FAULT".equals(tplType) || body.has("faultScope")) {
                     ObjectNode patch = buildApplyTemplatePatch(rec, tpl, body);
-                    ObjectNode proposed = applyDevicePatch(rec.saved, patch);
+                    ObjectNode proposed = applyDevicePatch(rec.sceneId, rec.saved, patch);
                     ArrayNode diff = RevisionGuard.diff(rec.saved, proposed);
                     if (!diff.isEmpty()) return diff;
                 }
@@ -1840,7 +1845,8 @@ public final class DeviceService {
 
     private static boolean listenersChanged(DeviceRecord rec, ObjectNode config) {
         return !rec.active.path("network").equals(config.path("network"))
-                || !rec.active.path("protocols").equals(config.path("protocols"));
+                || !rec.active.path("protocols").equals(config.path("protocols"))
+                || !listenerTransport(Listener.SIP, rec.active).equals(listenerTransport(Listener.SIP, config));
     }
 
     private enum Listener {
@@ -1859,6 +1865,26 @@ public final class DeviceService {
             if (this == ONVIF_SOAP) return ResourceRegistry.soapPort(network);
             return network.has(field) ? network.path(field).asInt() : null;
         }
+    }
+
+    private static String listenerTransport(Listener listener, JsonNode config) {
+        if (listener != Listener.SIP || config == null) return listener.transport;
+        JsonNode network = config.path("network");
+        if (network.has("transport")) {
+            return network.path("transport").asText("UDP");
+        }
+        JsonNode uppers = config.path("uppers");
+        if (uppers.isArray() && !uppers.isEmpty()) {
+            boolean allTcp = true;
+            for (JsonNode up : uppers) {
+                if (!"TCP".equals(up.path("transport").asText("UDP"))) {
+                    allTcp = false;
+                    break;
+                }
+            }
+            if (allTcp) return "TCP";
+        }
+        return "UDP";
     }
 
     private static EnumSet<Listener> listeners(boolean gb, boolean onvif) {
@@ -1904,7 +1930,7 @@ public final class DeviceService {
                     if (fixed != (requested != null)) continue;
                     boolean shared = "SHARED_LISTENER".equals(net.path("mode").asText())
                             && (listener == Listener.SIP || listener == Listener.ONVIF_SOAP);
-                    int port = ports.reserve(bindIp, requested, listener.transport, listener.name(), shared,
+                    int port = ports.reserve(bindIp, requested, listenerTransport(listener, config), listener.name(), shared,
                             shared ? net.path("listenerId").asText() : null, owner,
                             new ResourceRegistry.AutoPort(defaults, preferred.get(listener)));
                     result.put(listener, port);
@@ -1931,7 +1957,7 @@ public final class DeviceService {
                                 && listener.requested(requested) == null)
                         .findFirst().orElseThrow(() -> busy);
                 String ip = requested.path("bindIp").asText("127.0.0.1").strip();
-                int next = change.retryAutomatic(ip, busy.port, failed.transport);
+                int next = change.retryAutomatic(ip, busy.port, listenerTransport(failed, rec.active));
                 assigned.put(failed, next);
                 network.put(failed.field, next);
             }
@@ -1966,7 +1992,7 @@ public final class DeviceService {
     }
 
     private List<String> startListenersLocked(DeviceRecord rec, EnumSet<Listener> wanted, boolean powerOn) {
-        if (wanted.contains(Listener.SIP)) validateSipTransports(rec.active);
+        if (wanted.contains(Listener.SIP)) validateSipTransports(rec.sceneId, rec.active);
         Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
         List<String> claimedNow = ensureIdentitiesClaimedLocked(rec, rec.active, "/identity");
         long prevGen = rec.generation;
@@ -2068,6 +2094,7 @@ public final class DeviceService {
             keepPeers.add(peerId);
             String bindingId = rec.bindingIdByPeer.computeIfAbsent(peerId, k -> "B" + bindSeq.incrementAndGet());
             String identity = up.has("gbId") ? up.path("gbId").asText() : rec.active.path("identity").path("gbId").asText();
+            String transport = effectiveBindingTransport(rec.active.path("network"), up);
             ObjectNode b = rec.bindingsByPeer.get(peerId);
             if (b == null) {
                 b = StrictJson.obj()
@@ -2075,14 +2102,18 @@ public final class DeviceService {
                         .put("peerId", peerId)
                         .put("generation", rec.generation)
                         .put("gbId", identity)
+                        .put("transport", transport)
                         .put("state", "IDLE")
                         .put("heartbeat", "NONE");
                 rec.bindingsByPeer.put(peerId, b);
-            } else if (!identity.equals(b.path("gbId").asText())) {
-                // Keep the binding handle. The prior identity's registration and evidence cannot follow it.
-                b.put("gbId", identity).put("heartbeat", "NONE");
+            } else if (!identity.equals(b.path("gbId").asText())
+                    || !transport.equals(b.path("transport").asText("UDP"))) {
+                // Keep the binding handle. The prior identity or transport registration cannot follow it.
+                b.put("gbId", identity).put("transport", transport).put("heartbeat", "NONE");
                 if (!"MANUAL_OFF".equals(b.path("state").asText())) b.put("state", "IDLE");
                 b.remove(List.of("issue", "lastAckAt", "upperGeneration", "leaseId"));
+            } else if (!b.has("transport")) {
+                b.put("transport", transport);
             }
             ArrayNode shared = b.putArray("sharedChannels");
             if (up.has("grants")) {
@@ -2193,7 +2224,7 @@ public final class DeviceService {
         return List.copyOf(all);
     }
 
-    private ObjectNode applyDevicePatch(ObjectNode base, ObjectNode patch) {
+    private ObjectNode applyDevicePatch(String sceneId, ObjectNode base, ObjectNode patch) {
         ObjectNode next = base.deepCopy();
         if (patch.has("name")) {
             if (patch.path("name").asText("").isBlank()) throw V2Exception.invalidInput("设备名称不能为空白", "/patch/name");
@@ -2237,25 +2268,53 @@ public final class DeviceService {
         if (!containsText(next.path("protocols"), "GB28181") && !next.path("uppers").isEmpty()) {
             throw V2Exception.invalidInput("禁用国标时 uppers 必须为空", "/patch/uppers");
         }
-        validateSipTransports(next);
+        validateSipTransports(sceneId, next);
         return next;
     }
 
-    private static void validateSipTransports(JsonNode config) {
+    private static String effectiveBindingTransport(JsonNode network, JsonNode upper) {
+        String netTr = network == null ? "UDP" : network.path("transport").asText("UDP");
+        if (upper != null && upper.has("transport")) {
+            return upper.path("transport").asText(netTr);
+        }
+        return netTr;
+    }
+
+    private void validateSipTransports(String sceneId, JsonNode config) {
         if (containsText(config.path("protocols"), "GB28181")) {
-            validateSipTransports(config.path("network"), config.path("uppers"));
+            validateSipTransports(sceneId, config.path("network"), config.path("uppers"));
         }
     }
 
-    private static void validateSipTransports(JsonNode network, JsonNode uppers) {
-        if (uppers.isEmpty()) validateSipBinding(network, null);
-        for (JsonNode upper : uppers) validateSipBinding(network, upper);
+    private void validateSipTransports(String sceneId, JsonNode network, JsonNode uppers) {
+        if (uppers.isEmpty()) validateSipBinding(sceneId, network, null);
+        for (JsonNode upper : uppers) validateSipBinding(sceneId, network, upper);
     }
 
-    private static void validateSipBinding(JsonNode network, JsonNode upper) {
-        if (!"UDP".equals(network.path("transport").asText("UDP"))
-                || (upper != null && !"UDP".equals(upper.path("transport").asText("UDP")))) {
-            throw V2Exception.unprocessable("UNSUPPORTED", "当前国标设备仅支持 SIP UDP", "请核对设备监听和上级绑定的传输");
+    private void validateSipBinding(String sceneId, JsonNode network, JsonNode upper) {
+        boolean netHas = network != null && network.has("transport");
+        String netTr = network == null ? "UDP" : network.path("transport").asText("UDP");
+        if (!Set.of("UDP", "TCP").contains(netTr)) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "不支持的设备 SIP 传输: " + netTr, "请选择 UDP 或 TCP");
+        }
+        if (upper == null) return;
+        boolean bindHas = upper.has("transport");
+        String bindTr = upper.path("transport").asText(netTr);
+        if (!Set.of("UDP", "TCP").contains(bindTr)) {
+            throw V2Exception.unprocessable("UNSUPPORTED", "不支持的上级绑定 SIP 传输: " + bindTr, "请选择 UDP 或 TCP");
+        }
+        if (netHas && bindHas && !netTr.equals(bindTr)) {
+            throw V2Exception.unprocessable("UNSUPPORTED",
+                    "设备监听传输 (" + netTr + ") 与上级绑定传输 (" + bindTr + ") 不一致，不会静默降级",
+                    "请保持设备监听与上级绑定的 SIP 传输一致");
+        }
+        String effective = bindHas ? bindTr : netTr;
+        String peerId = upper.path("peerId").asText("");
+        String upperTr = peerId.isBlank() ? null : upperTransportLookup.apply(sceneId, peerId);
+        if (upperTr != null && !effective.equals(upperTr)) {
+            throw V2Exception.unprocessable("UNSUPPORTED",
+                    "设备 SIP 传输 (" + effective + ") 与目标上级传输 (" + upperTr + ") 不匹配，不会静默降级",
+                    "请将设备与目标上级的 SIP 传输配置为一致");
         }
     }
 

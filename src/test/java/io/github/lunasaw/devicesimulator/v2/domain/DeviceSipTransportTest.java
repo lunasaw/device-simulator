@@ -20,7 +20,7 @@ import static io.github.lunasaw.devicesimulator.v2.http.StrictJson.obj;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Phase 1 has only UDP signalling, including when loading previously saved configurations. */
+/** Phase 3 SIP transport isolation: UDP and TCP must strictly match without silent downgrade, while TCP pairs connect and register over real SIP TCP. */
 class DeviceSipTransportTest {
     private static final String SCENE = "S1";
     private V2Application app;
@@ -148,5 +148,47 @@ class DeviceSipTransportTest {
         var state = devices.getDevice(SCENE, id).path("status");
         assertThat(state.path("power").asText()).isEqualTo("OFF");
         assertThat(state.path("gb").asText()).isEqualTo("STOPPED");
+    }
+
+    @Test
+    void matchedSipTcpUpperAndDeviceRegisterOverRealTcpWithoutUdpDowngrade(@TempDir Path tcpDir) {
+        try (V2Application tcpApp = V2Application.withLoopbackAdapters(
+                tcpDir, "sip-tcp-real", "test", "page", false, new Properties())) {
+            ObjectNode tcpUpperCfg = obj().put("name", "TCP-Upper").put("source", "LOCAL").put("role", "GB_UPPER");
+            tcpUpperCfg.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1").put("transport", "TCP");
+            String tcpUpper = tcpApp.peers().createPeerDirectly(SCENE, tcpUpperCfg, true);
+            assertThat(tcpApp.peers().getPeer(SCENE, tcpUpper).at("/status/transport").asText()).isEqualTo("TCP");
+
+            // Mismatched UDP device binding to TCP upper MUST be rejected without silent downgrade/upgrade
+            ObjectNode udpBody = obj().put("templateId", "ptz").put("startNow", true);
+            udpBody.putObject("overrides").putArray("uppers").addObject().put("peerId", tcpUpper).put("transport", "UDP");
+            assertThatThrownBy(() -> tcpApp.devices().createDeviceDirectly(SCENE, udpBody, null))
+                    .isInstanceOf(V2Exception.class)
+                    .extracting("httpStatus", "code").containsExactly(422, "UNSUPPORTED");
+
+            // Matched TCP device registers over real SIP TCP without creating any UDP SIP listener
+            ObjectNode tcpBody = obj().put("templateId", "ptz").put("startNow", true);
+            ObjectNode ov = tcpBody.putObject("overrides");
+            ov.putArray("protocols").add("GB28181");
+            ov.putArray("uppers").addObject().put("peerId", tcpUpper).put("transport", "TCP");
+            ov.putObject("network").put("mode", "SHARED_IP").put("bindIp", "127.0.0.1").put("transport", "TCP");
+            String devId = tcpApp.devices().createDeviceDirectly(SCENE, tcpBody, null);
+
+            var devView = tcpApp.devices().getDevice(SCENE, devId);
+            assertThat(devView.at("/status/bindings/0/state").asText()).isEqualTo("REGISTERED");
+            assertThat(devView.at("/status/bindings/0/transport").asText()).isEqualTo("TCP");
+            assertThat(tcpApp.ports().listPorts("127.0.0.1", null, "UDP")).isEmpty();
+            assertThat(tcpApp.peers().registrations(SCENE, tcpUpper)).singleElement().satisfies(row -> {
+                assertThat(row.path("transport").asText()).isEqualTo("TCP");
+                assertThat(row.at("/state/state").asText()).isEqualTo("REGISTERED");
+                assertThat(row.path("authenticated").asBoolean()).isTrue();
+            });
+
+            var caps = new CapabilityCatalog(tcpApp.catalog(), tcpApp.labs()::checkCapability);
+            assertThat(caps.query(Map.of("sceneId", SCENE, "deviceId", devId, "peerId", tcpUpper,
+                    "channelId", "C1", "sipTransport", "TCP", "action", "play")).get(0).path("available").asBoolean()).isTrue();
+            assertThat(caps.query(Map.of("sceneId", SCENE, "deviceId", devId, "peerId", tcpUpper,
+                    "channelId", "C1", "sipTransport", "UDP", "action", "play")).get(0).path("code").asText()).isEqualTo("UNSUPPORTED");
+        }
     }
 }
