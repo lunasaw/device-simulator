@@ -11,10 +11,10 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 
 | 汇总项 | 数值 |
 | --- | --- |
-| 登记能力项 | 25 |
-| 去重 JUnit 方法数 | 443 |
-| JUnit 总调用次数 | 766 |
-| 当前状态分布 | 已实现，待独立 QA 25 |
+| 登记能力项 | 27 |
+| 去重 JUnit 方法数 | 456 |
+| JUnit 总调用次数 | 779 |
+| 当前状态分布 | 已实现，待独立 QA 27 |
 
 ## Phase 1
 
@@ -344,3 +344,31 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 - **反向拒绝**：未选角色禁止动态项入实验或保存；动态项锁定所属上级防跨上级复用；非法地址与互斥字段混填拦截；切标签/切通道迟到响应不覆盖当前视图
 - **适用边界**：OfflineSurefire XML 核对后端动态租约与入站会话 JUnit，前端 410 单测与 10 项双视口离线回放在 web/ 单独核验
 - **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#dynamicTargetRequiresExplicitRoleCannotSwitchUpperAndBrowsingDoesNotPersist` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#idempotentSaveOfDynamicRegistrationConflictExpiryHistoryAndCopyRestoreIsolation` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#zeroLabAndMultiLabExternalInboundInviteShareSingleFactWithoutArbitraryLabBinding` ×1；前端单测（独立 Vitest）：`web/tests/unit/web2-lab-adaptive.spec.ts`、`web/tests/unit/peer-lab-regression.spec.ts`、`web/tests/unit/lab-pairing-permissions.spec.ts`
+
+## Phase 2B
+
+<a id="tc-pl-026"></a>
+
+### TC-PL-026 · 可选 ZLM 媒体引擎 UDP/TCP 被动/TCP 主动协商与资源归属
+
+- **模块 / 阶段 / 状态**：`ZLM` · Phase 2B · 已实现，待独立 QA
+- **适用路径**：C1、C3、C4、C6
+- **rc.4 操作**：`play`、`stopSession`、`session`、`sessions`、`capabilities`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/ZlmMediaBridge.java`
+- **正向验收**：默认保持内置 UDP 引擎，显式配置 v2.media.engine=zlm 及获准 apiUrl/secret/mediaIp 后支持 UDP(tcp_mode=0)、TCP 被动(tcp_mode=1) 与 TCP 主动(tcp_mode=2) 收流协商；TCP 主动严格从应答 SDP 解析 c=/m= 并二次校验 DeploymentPolicy 后调用 connectRtpServer；按唯一 stream_id 元组关闭并验证释放，SIGNAL_ONLY 不分配端口
+- **反向拒绝**：配置缺失、未授权 mediaIp/apiUrl 或 ZLM 不可达拒绝且不静默回退 builtin；重复键 -300 不误关他人流；同向 SDP 冲突或越界应答目标拒绝且不调 connectRtpServer；旧代迟到 Hook 不关闭新会话；closeRtpServer 失败记 cleanup.remaining 并可幂等重试而不重发 BYE；v2.zlm.secret 全链路不泄漏
+- **适用边界**：使用进程内隔离 HTTP 桩与回环 SIP 替身验证，未启动真实 ZLM 容器或跨机外网流量
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#closeFailureRecordsRemainingAndRetryStopOnlyRetriesCloseWithoutResendingBye` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#conflictSetupAndUnauthorizedAnswerTargetRejectBeforeConnectAndCleanUpDialog` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#engineSwitchOnlyAffectsSubsequentSessionsAndExternalReceiverNeverUsesLocalZlm` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#matchingPassiveRtpServerTimeoutHookWakesWaitAndReleasesOnlyThatStream` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#openDuplicateNeverClosesForeignStreamAndConnectFailuresOrOfflineNeverClaimSuccess` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#staleGenerationLateHooksNeverCloseOrMutateCurrentGenerationSession` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#zlmBridgeClassifiesAllHttpAndZlmErrorCodesAndEnforcesConnectAndListGuards` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#zlmConfigMissingOrUnauthorizedIsRejectedWithoutFallingBackToBuiltin` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#zlmSecretNeverAppearsInUrlsTimelineSessionsErrorsExtractOrLogs` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#zlmTcpActiveConnectsToReauthorizedAnswerSdpNotSipSourceOrOfferPort` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#zlmTcpPassiveNormalAndNoConnectTimeoutNeverCallsConnectRtpServer` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#zlmUdpNegotiationAndSignalOnlyNeverCallConnectOrLeakLease` ×1
+
+<a id="tc-pl-027"></a>
+
+### TC-PL-027 · 诚实五阶段媒体证据、DEMUX 附加观测与解码/呈现防冒充
+
+- **模块 / 阶段 / 状态**：`MEDIA` · Phase 2B · 已实现，待独立 QA
+- **适用路径**：C1、C2、C3、C4、C5、C6
+- **rc.4 操作**：`play`、`session`、`timeline`、`evidence`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackMediaSessionGateway.java`
+- **正向验收**：沿用 SIGNAL/SEND/FIRST_PACKET/DECODE/PRESENT 五阶段枚举，以 Evidence.checkpoint=DEMUX 附加记录完整编码单元与轨道解析；仅真实解码观测器输出完整帧记 DECODE=SUCCEEDED，仅播放器匹配呈现记 PRESENT=SUCCEEDED，损坏帧解码报错记 DECODE=FAILED
+- **反向拒绝**：禁止以固定计数、连接存在、仅 getMediaInfo tracks 统计或非 IDR 切片冒充 DECODE/PRESENT 成功；仅有轨道统计时 DECODE/PRESENT 保持 UNCONFIRMED 且省略 decodedFrames；完整窗口确为零包记 FIRST_PACKET=TIMEOUT 且后续 NOT_STARTED
+- **适用边界**：隔离观测器与合成媒体单元验证，不含真实硬件解码或浏览器播放器实测
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.adapter.ZlmMediaEngineTest#tracksOnlyKeepsDecodeAndPresentUnconfirmedAndObserversDriveHonestDecodeAndPresent` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionEvidenceTest#completeEmptyWindowTimesOutOnlyOnTheReceiver` ×1

@@ -44,7 +44,12 @@ public final class V2AdapterBundle implements AutoCloseable {
     }
 
     public static V2AdapterBundle loopback(DeploymentPolicy policy, Properties props, LogRingBuffer logBuffer, Clock clock) {
-        LoopbackProtocolRegistry reg = new LoopbackProtocolRegistry(policy, props, logBuffer);
+        return loopback(policy, props, logBuffer, clock, null, null);
+    }
+
+    public static V2AdapterBundle loopback(DeploymentPolicy policy, Properties props, LogRingBuffer logBuffer,
+                                           Clock clock, String instanceId, String runId) {
+        LoopbackProtocolRegistry reg = new LoopbackProtocolRegistry(policy, props, logBuffer, instanceId, runId);
         return new V2AdapterBundle(Mode.LOOPBACK, reg,
                 new LoopbackDeviceProtocolGateway(reg),
                 new LoopbackPeerProtocolGateway(reg, clock == null ? Clock.systemUTC() : clock),

@@ -145,7 +145,7 @@ public final class V2Application implements AutoCloseable {
         this.adapterBundle = customBundle != null
                 ? customBundle
                 : (mode == V2AdapterBundle.Mode.LOOPBACK
-                ? V2AdapterBundle.loopback(policy, safeCfg, logBuffer, safeClock)
+                ? V2AdapterBundle.loopback(policy, safeCfg, logBuffer, safeClock, runtime.instanceId(), runtime.runId())
                 : V2AdapterBundle.mock());
 
         this.templates = new TemplateService(store, runtime, plans);
@@ -160,7 +160,7 @@ public final class V2Application implements AutoCloseable {
                 adapterBundle.peerGateway());
         this.timeline = new TimelineService(runtime.runId(), scenes);
         this.labs = new LabService(runtime, plans, scenes, devices, physical, peers, previews, timeline, files,
-                adapterBundle.mediaGateway(), safeClock);
+                adapterBundle.mediaGateway(), safeClock, policy);
         this.caps = new CapabilityCatalog(catalog, labs::checkCapability);
         this.recipes = new RecipeService(store, runtime, plans, scenes, templates, ids);
         this.testCenter = new TestCenterService(store, runtime, plans, settings, files, scenes, templates, groups,

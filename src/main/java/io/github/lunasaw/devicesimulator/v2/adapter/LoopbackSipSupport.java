@@ -336,38 +336,85 @@ final class LoopbackSipSupport {
     }
 
     /** Lightweight real SDP parser for loopback INVITE/200 OK exchanges. */
-    record SimpleSdp(String host, int port, int payloadType, long ssrc, String mediaType, String sessionName, String transport, int bandwidthKbps) {}
+    record SimpleSdp(
+            String host,
+            boolean hasConnectionHost,
+            int port,
+            int payloadType,
+            long ssrc,
+            boolean hasSsrc,
+            String mediaType,
+            String sessionName,
+            String mediaProto,
+            String transport,
+            String direction,
+            List<String> setups,
+            boolean connectionNew,
+            boolean rtpmapPs96,
+            int bandwidthKbps
+    ) {
+        String singleSetup() {
+            if (setups == null || setups.isEmpty()) return null;
+            return setups.size() == 1 ? setups.get(0) : "CONFLICT";
+        }
+    }
 
     static SimpleSdp parseSimpleSdp(String sdp) {
         if (sdp == null || sdp.isBlank()) throw new IllegalArgumentException("Empty SDP");
-        String host = "127.0.0.1";
+        String host = null;
+        boolean hasConnectionHost = false;
         int port = 0;
-        int pt = SyntheticMediaCodec.PS_PAYLOAD_TYPE;
-        long ssrc = 1000001L;
+        int pt = -1;
+        long ssrc = -1L;
+        boolean hasSsrc = false;
         String mediaType = "video";
         String sessionName = "Play";
+        String mediaProto = null;
         String transport = "UDP";
+        String direction = null;
+        List<String> setups = new ArrayList<>();
+        boolean connectionNew = false;
+        boolean rtpmapPs96 = false;
         int bandwidthKbps = 0;
         for (String rawLine : sdp.split("\\r?\\n")) {
             String line = rawLine.trim();
-            if (line.startsWith("c=IN IP4 ")) host = line.substring(9).trim();
-            else if (line.startsWith("s=")) sessionName = line.substring(2).trim();
-            else if (line.startsWith("b=AS:")) {
+            if (line.startsWith("c=IN IP4 ")) {
+                host = line.substring(9).trim();
+                hasConnectionHost = !host.isEmpty();
+            } else if (line.startsWith("s=")) {
+                sessionName = line.substring(2).trim();
+            } else if (line.startsWith("b=AS:")) {
                 try { bandwidthKbps = Integer.parseInt(line.substring(5).trim()); } catch (NumberFormatException ignored) {}
             } else if (line.startsWith("m=")) {
                 String[] parts = line.substring(2).trim().split("\\s+");
                 if (parts.length >= 4) {
                     mediaType = parts[0];
                     port = Integer.parseInt(parts[1]);
-                    if (parts[2].contains("TCP")) transport = "TCP";
+                    mediaProto = parts[2];
+                    transport = mediaProto.toUpperCase(Locale.ROOT).contains("TCP") ? "TCP" : "UDP";
                     pt = Integer.parseInt(parts[3]);
+                }
+            } else if (line.startsWith("a=setup:")) {
+                setups.add(line.substring(8).trim().toLowerCase(Locale.ROOT));
+            } else if ("a=connection:new".equalsIgnoreCase(line)) {
+                connectionNew = true;
+            } else if ("a=sendonly".equalsIgnoreCase(line) || "a=recvonly".equalsIgnoreCase(line)
+                    || "a=sendrecv".equalsIgnoreCase(line) || "a=inactive".equalsIgnoreCase(line)) {
+                direction = line.substring(2).toLowerCase(Locale.ROOT);
+            } else if (line.toLowerCase(Locale.ROOT).startsWith("a=rtpmap:96 ")) {
+                if ("ps/90000".equalsIgnoreCase(line.substring(12).trim())) {
+                    rtpmapPs96 = true;
                 }
             } else if (line.startsWith("y=")) {
                 String y = line.substring(2).trim();
-                if (!y.isEmpty()) ssrc = Long.parseLong(y);
+                if (!y.isEmpty()) {
+                    ssrc = Long.parseLong(y);
+                    hasSsrc = true;
+                }
             }
         }
-        return new SimpleSdp(host, port, pt, ssrc, mediaType, sessionName, transport, bandwidthKbps);
+        return new SimpleSdp(host, hasConnectionHost, port, pt, ssrc, hasSsrc, mediaType, sessionName,
+                mediaProto, transport, direction, List.copyOf(setups), connectionNew, rtpmapPs96, bandwidthKbps);
     }
 
     /** Live RTSP/1.0 client connection supporting TCP interleaved or UDP RTP receive and H.264 depacketization. */

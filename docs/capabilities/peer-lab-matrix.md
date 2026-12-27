@@ -2,25 +2,26 @@
 
 由 [capabilities.yaml](../capabilities/capabilities.yaml) 顶层 `peer_lab` 生成，修改源后请重新生成。本视图与原 204 条设备 Mock 归档、27 组设备矩阵相互独立，不代表协议联调或独立 QA 签收。
 
-当前共登记 **25** 项分阶段能力，关联 **443** 个去重 JUnit 测试方法（共 **766** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+当前共登记 **27** 项分阶段能力，关联 **456** 个去重 JUnit 测试方法（共 **779** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
 
 | 当前状态 | 条数 |
 | --- | --- |
-| 已实现，待独立 QA | 25 |
+| 已实现，待独立 QA | 27 |
 
 | 阶段 | 条数 |
 | --- | --- |
 | Phase 1 | 21 |
 | Phase 2A | 4 |
+| Phase 2B | 2 |
 
 | 路径 | 覆盖能力数 |
 | --- | --- |
-| C1 | 22 |
-| C2 | 17 |
-| C3 | 21 |
-| C4 | 20 |
-| C5 | 15 |
-| C6 | 21 |
+| C1 | 24 |
+| C2 | 18 |
+| C3 | 23 |
+| C4 | 22 |
+| C5 | 16 |
+| C6 | 23 |
 | C7a | 15 |
 | C7b | 14 |
 | C8 | 12 |
@@ -59,3 +60,10 @@
 | `PL-023` 多批 Catalog 汇集、租约目录缓存与 C3/C6 外部被管端控制 | LEASE | C3、C6 | `query`、`queryResult`、`remotePtz`、`remoteDevice`、`registrations` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-023](../acceptance/peer-lab-cases.md#tc-pl-023)（3 方法 / 3 次） |
 | `PL-024` 外部入站操作/会话归属、授权本地 UDP 收发与 §8.3 双向断言 | IN | C1、C2、C3、C6 | `play`、`stopSession`、`session`、`sessions`、`operation`、`byRequest`、`timeline`、`extract` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabService.java` | 已实现，待独立 QA | [TC-PL-024](../acceptance/peer-lab-cases.md#tc-pl-024)（9 方法 / 9 次） |
 | `PL-025` Web2 双栏自适应实验室、外部国标直连与动态注册交互 | WEB2 | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `createPeer`、`configurePeer`、`registrations`、`openLab`、`labView`、`session`、`sessions`、`previewLease`、`closeLab`、`stopSession` | `web/src/views/lab/ProtocolLabView.vue` | 已实现，待独立 QA | [TC-PL-025](../acceptance/peer-lab-cases.md#tc-pl-025)（3 方法 / 3 次） |
+
+## Phase 2B · 2 项
+
+| 编号与能力 | 模块 | 路径 | rc.4 操作 | 主要实现位置 | 状态 | 验收用例 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `PL-026` 可选 ZLM 媒体引擎 UDP/TCP 被动/TCP 主动协商与资源归属 | ZLM | C1、C3、C4、C6 | `play`、`stopSession`、`session`、`sessions`、`capabilities` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/ZlmMediaBridge.java` | 已实现，待独立 QA | [TC-PL-026](../acceptance/peer-lab-cases.md#tc-pl-026)（12 方法 / 12 次） |
+| `PL-027` 诚实五阶段媒体证据、DEMUX 附加观测与解码/呈现防冒充 | MEDIA | C1、C2、C3、C4、C5、C6 | `play`、`session`、`timeline`、`evidence` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackMediaSessionGateway.java` | 已实现，待独立 QA | [TC-PL-027](../acceptance/peer-lab-cases.md#tc-pl-027)（2 方法 / 2 次） |

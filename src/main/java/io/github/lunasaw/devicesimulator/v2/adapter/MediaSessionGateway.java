@@ -9,6 +9,43 @@ import java.util.List;
 /** Replaceable media session observation SPI enforcing honest 5-stage SIGNAL->SEND->FIRST_PACKET->DECODE->PRESENT evidence. */
 @FunctionalInterface
 public interface MediaSessionGateway {
+    /** Optional receiver-side decoder observer. Only explicit decoder output may confirm or fail DECODE. */
+    @FunctionalInterface
+    interface DecoderObserver {
+        record DecodeResult(boolean ok, long decodedFrames, String decoderName, String errorMessage) {
+            public static DecodeResult decoded(long frames, String decoderName) {
+                if (frames <= 0) throw new IllegalArgumentException("decodedFrames must be positive");
+                String name = (decoderName == null || decoderName.isBlank()) ? "decoder" : decoderName.strip();
+                return new DecodeResult(true, frames, name, null);
+            }
+
+            public static DecodeResult failed(String decoderName, String errorMessage) {
+                String name = (decoderName == null || decoderName.isBlank()) ? "decoder" : decoderName.strip();
+                String msg = (errorMessage == null || errorMessage.isBlank()) ? "解码器报错：视频帧损坏" : errorMessage.strip();
+                return new DecodeResult(false, 0, name, msg);
+            }
+        }
+
+        DecodeResult decode(String sessionId, String channelId, byte[] accessUnit);
+    }
+
+    /** Optional receiver-side player presentation observer. Only explicit player output confirms PRESENT. */
+    @FunctionalInterface
+    interface PlayerObserver {
+        record PresentResult(boolean presented, String playerName, String presentedAt) {
+            public static PresentResult presented(String playerName, String presentedAt) {
+                String name = (playerName == null || playerName.isBlank()) ? "player" : playerName.strip();
+                return new PresentResult(true, name, presentedAt);
+            }
+
+            public static PresentResult unconfirmed() {
+                return new PresentResult(false, null, null);
+            }
+        }
+
+        PresentResult observePresentation(String sessionId, String channelId, long decodedFrames);
+    }
+
     /** Real wire exchange step captured during a protocol media session (redacted; never fabricated). */
     record WireStep(
             String actorSide,
@@ -18,11 +55,18 @@ public interface MediaSessionGateway {
             String message,
             long elapsedMs,
             String rawRedacted,
-            String checkpoint
+            String checkpoint,
+            String decoder,
+            String phase
     ) {
         public WireStep(String actorSide, String recipientSide, String observation, String protocol,
                         String message, long elapsedMs, String rawRedacted) {
-            this(actorSide, recipientSide, observation, protocol, message, elapsedMs, rawRedacted, null);
+            this(actorSide, recipientSide, observation, protocol, message, elapsedMs, rawRedacted, null, null, null);
+        }
+
+        public WireStep(String actorSide, String recipientSide, String observation, String protocol,
+                        String message, long elapsedMs, String rawRedacted, String checkpoint) {
+            this(actorSide, recipientSide, observation, protocol, message, elapsedMs, rawRedacted, checkpoint, null, null);
         }
     }
 
@@ -32,8 +76,22 @@ public interface MediaSessionGateway {
             List<ObjectNode> stages,
             ObjectNode sender,
             ObjectNode receiver,
-            ObjectNode issue
+            ObjectNode issue,
+            ObjectNode cleanup,
+            String ssrc
     ) {
+        public Observation(String sessionState, String receiverObservation, List<ObjectNode> stages,
+                           ObjectNode sender, ObjectNode receiver, ObjectNode issue) {
+            this(sessionState, receiverObservation, stages, sender, receiver, issue, null, null);
+        }
+
+        public Observation withCleanup(ObjectNode cleanup) {
+            return new Observation(sessionState, receiverObservation, stages, sender, receiver, issue, cleanup, ssrc);
+        }
+
+        public Observation withSsrc(String ssrc) {
+            return new Observation(sessionState, receiverObservation, stages, sender, receiver, issue, cleanup, ssrc);
+        }
         /** Compatibility helper for injected one-second samples. Only a decoder may supply frames. */
         public static Observation decoded(long sentPkts, long sentBytes, long recvPkts, long recvBytes, long frames) {
             return decoded(sentPkts, sentBytes, recvPkts, recvBytes, frames, 1000);
@@ -124,6 +182,47 @@ public interface MediaSessionGateway {
             return received(null, counters(packets, bytes, sampleMs));
         }
 
+        static Observation receiverObserved(ObjectNode sender, ObjectNode receiver,
+                                            DecoderObserver.DecodeResult decodeResult,
+                                            PlayerObserver.PresentResult presentResult) {
+            if (receiver == null || receiver.path("bytes").asLong(0L) <= 0) {
+                return missingReceiver(sender);
+            }
+            ObjectNode safeReceiver = receiver.deepCopy();
+            safeReceiver.remove("decodedFrames");
+            safeReceiver.remove("firstFrameAt");
+            if (decodeResult == null) {
+                return received(sender, safeReceiver);
+            }
+            if (!decodeResult.ok()) {
+                ObjectNode issue = issue("UNSUPPORTED_MEDIA", decodeResult.errorMessage(), "DECODE", false,
+                        "检查媒体编码格式及码流完整性");
+                ObjectNode decodeStage = stage("DECODE", "FAILED").set("issue", issue.deepCopy());
+                return new Observation("FAILED", "OBSERVED", List.of(
+                        stage("SIGNAL", "SUCCEEDED"), sendStage(sender), stage("FIRST_PACKET", "SUCCEEDED"),
+                        decodeStage, stage("PRESENT", "NOT_STARTED")
+                ), sender, safeReceiver, issue);
+            }
+            safeReceiver.put("decodedFrames", decodeResult.decodedFrames());
+            boolean presented = presentResult != null && presentResult.presented();
+            return new Observation("ACTIVE", "OBSERVED", List.of(
+                    stage("SIGNAL", "SUCCEEDED"), sendStage(sender), stage("FIRST_PACKET", "SUCCEEDED"),
+                    stage("DECODE", "SUCCEEDED"), stage("PRESENT", presented ? "SUCCEEDED" : "UNCONFIRMED")
+            ), sender, safeReceiver, null);
+        }
+
+        static Observation connectFailed(String code, String message, long signalMs, ObjectNode cleanup) {
+            boolean timeout = "TIMEOUT".equals(code);
+            ObjectNode issue = issue(code, message, "FIRST_PACKET", timeout || "UNREACHABLE".equals(code),
+                    "核对被动端监听地址、端口授权与网络连通性");
+            ObjectNode signal = stage("SIGNAL", "SUCCEEDED").put("elapsedMs", Math.max(0L, signalMs));
+            ObjectNode firstPkt = stage("FIRST_PACKET", timeout ? "TIMEOUT" : "FAILED").set("issue", issue.deepCopy());
+            return new Observation("FAILED", "UNAVAILABLE", List.of(
+                    signal, stage("SEND", "UNCONFIRMED"), firstPkt,
+                    stage("DECODE", "NOT_STARTED"), stage("PRESENT", "NOT_STARTED")
+            ), null, null, issue, cleanup, null);
+        }
+
         private static ObjectNode senderCounters(long packets, long bytes, int sampleMs) {
             return packets > 0 && bytes > 0 ? counters(packets, bytes, sampleMs) : null;
         }
@@ -162,13 +261,27 @@ public interface MediaSessionGateway {
             boolean receiverObservable,
             String remoteGbId,
             String channelGbId,
-            String leaseId
+            String leaseId,
+            String mediaEngine,
+            String tcpMode,
+            String instanceId,
+            String runId,
+            long generation
     ) {
         public SessionContext(String sceneId, String labId, String sessionId, String protocol,
                               String deviceId, String channelId, String peerId, String transport,
                               ObjectNode mediaInput, int observationMs, boolean receiverObservable) {
             this(sceneId, labId, sessionId, protocol, deviceId, channelId, peerId, transport,
-                    mediaInput, observationMs, receiverObservable, null, null, null);
+                    mediaInput, observationMs, receiverObservable, null, null, null, null, null, null, null, 0L);
+        }
+
+        public SessionContext(String sceneId, String labId, String sessionId, String protocol,
+                              String deviceId, String channelId, String peerId, String transport,
+                              ObjectNode mediaInput, int observationMs, boolean receiverObservable,
+                              String remoteGbId, String channelGbId, String leaseId) {
+            this(sceneId, labId, sessionId, protocol, deviceId, channelId, peerId, transport,
+                    mediaInput, observationMs, receiverObservable, remoteGbId, channelGbId, leaseId,
+                    null, null, null, null, 0L);
         }
     }
 
