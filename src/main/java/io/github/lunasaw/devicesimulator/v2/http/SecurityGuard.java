@@ -10,7 +10,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Local-only security checks, opaque pagination cursors, and request/response context types. */
+/** Origin, page/instance credentials and run identity for the console. */
 public final class SecurityGuard {
     private final String runId;
     private final byte[] tokenBytes;
@@ -42,6 +42,37 @@ public final class SecurityGuard {
                 && MessageDigest.isEqual(suppliedBytes, pageToken.getBytes(StandardCharsets.UTF_8));
         if (!sameSite && (suppliedBytes == null || !MessageDigest.isEqual(suppliedBytes, tokenBytes))) {
             throw V2Exception.originDenied("缺少或无效的本机实例凭据 X-DS-Token");
+        }
+    }
+
+    /** Only used by the separately bound private IPv4 console, never the CLI or native load runner. */
+    public static boolean lanPageAllowed(HttpExchange exchange, int port) {
+        var local = exchange.getLocalAddress().getAddress();
+        var remote = exchange.getRemoteAddress().getAddress();
+        if (!(local instanceof java.net.Inet4Address) || !local.isSiteLocalAddress()
+                || !(remote instanceof java.net.Inet4Address) || !remote.isSiteLocalAddress()) return false;
+        String host = local.getHostAddress() + ":" + port;
+        String base = "http://" + host;
+        Headers h = exchange.getRequestHeaders();
+        String origin = h.getFirst("Origin");
+        String referrer = h.getFirst("Referer");
+        String site = h.getFirst("Sec-Fetch-Site");
+        return host.equals(h.getFirst("Host")) && (origin == null || base.equals(origin))
+                && (referrer == null || referrer.startsWith(base + "/"))
+                && (site == null || "same-origin".equals(site) || "none".equals(site));
+    }
+
+    void checkLanOriginAndAuth(HttpExchange exchange, int port) {
+        Headers h = exchange.getRequestHeaders();
+        // Private plain-HTTP origins can omit Fetch Metadata. Require matching Origin or Referer then.
+        String site = h.getFirst("Sec-Fetch-Site");
+        boolean sameOrigin = "same-origin".equals(site)
+                || (site == null && (h.getFirst("Origin") != null || h.getFirst("Referer") != null));
+        String supplied = h.getFirst("X-DS-Token");
+        if (!web || !lanPageAllowed(exchange, port) || !sameOrigin
+                || pageToken == null || pageToken.isBlank() || supplied == null
+                || !MessageDigest.isEqual(supplied.getBytes(StandardCharsets.UTF_8), pageToken.getBytes(StandardCharsets.UTF_8))) {
+            throw V2Exception.originDenied("内网控制台需要同源页面和有效的页面凭据");
         }
     }
 

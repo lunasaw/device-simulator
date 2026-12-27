@@ -20,6 +20,11 @@ public final class Main {
               --port <port>              HTTP console port (env: DS_HTTP_PORT, default: 18090)
               --state-dir <path>         State directory (env: DS_STATE_DIR, default: state)
               --v2 / --no-v2             Enable or disable DS2 v2 control plane (env: DS_V2_ENABLED=1)
+              DS_V2_ALLOW_PRIVATE        Allow private protocol addresses and wildcard listeners (true|1)
+              DS_V2_CONSOLE_IP          Also serve the V2 web console on this private IPv4 interface
+              DS_V2_LISTEN_PORT_RANGE    Local device and peer listeners, inclusive min-max
+              DS_V2_RTP_PORT_RANGE       Local GB28181 and RTSP RTP/UDP pairs, inclusive min-max
+              DS_V2_START_SCENES         Start listed scenes on launch, e.g. S2,S4 (default: none)
               --zlm / --no-zlm           Require or disable embedded ZLMediaKit MediaServer
                                          (enabled by default in AUTO mode when DS2 v2 is enabled;
                                          env: DS_ZLM_EMBEDDED=auto|1|0, DS_MEDIA_ENGINE=zlm|builtin)
@@ -209,7 +214,7 @@ public final class Main {
              var c = new Coordinator(Integer.parseInt(env.getOrDefault("DS_DEVICE_CAP", "50000")), gb, onvif, state.resolve("active-run.fence"));
              var n = new NativeRuns(state, state.resolve("active-run.fence"), NativeRuns.Config.fromEnvironment(env));
              var zlm = EmbeddedZlmServer.start(state, opts.zlmOptions());
-             var v2 = opts.v2Enabled() ? openV2(state.resolve("v2"), zlm, opts) : null;
+             var v2 = opts.v2Enabled() ? openV2(state.resolve("v2"), zlm, opts, env) : null;
              var http = new ConsoleServer(opts.httpPort(), c, n,
                      v2 == null ? null : v2.app().httpHandler(), v2 == null ? null : v2.pageToken())) {
             var end = new CountDownLatch(1);
@@ -221,6 +226,7 @@ public final class Main {
             }));
             try {
                 http.start();
+                http.startLanConsole(env.get("DS_V2_CONSOLE_IP"));
                 if (zlm.isRunning()) {
                     System.out.println("Embedded ZLM URL: " + zlm.apiUrl() + " (platform=" + zlm.platform().id()
                             + ", rtpPort=" + zlm.rtpPort() + ", pid=" + zlm.pid() + ")");
@@ -250,13 +256,19 @@ public final class Main {
     }
 
     static V2Mount openV2(Path dir) throws IOException {
-        return openV2(dir, null, null);
+        return openV2(dir, null, null, Map.of());
     }
 
-    static V2Mount openV2(Path dir, EmbeddedZlmServer zlm, LaunchOptions opts) throws IOException {
+    static V2Mount openV2(Path dir, EmbeddedZlmServer zlm, LaunchOptions opts, Map<String, String> env) throws IOException {
         Files.createDirectories(dir);
         var config = new Properties();
         config.setProperty("v2.adapters", "loopback");
+        String allowPrivate = env.get("DS_V2_ALLOW_PRIVATE");
+        config.setProperty("v2.allowPrivate", Boolean.toString("1".equals(allowPrivate) || Boolean.parseBoolean(allowPrivate)));
+        String range = env.get("DS_V2_LISTEN_PORT_RANGE");
+        if (range != null) config.setProperty("v2.listenPortRange", range);
+        String mediaRange = env.get("DS_V2_RTP_PORT_RANGE");
+        if (mediaRange != null) config.setProperty("v2.rtpPortRange", mediaRange);
         config.setProperty(io.github.lunasaw.devicesimulator.v2.adapter.FfmpegDecoderObserver.PROP_MEDIA_DECODER,
                 opts == null || opts.mediaDecoder() == null || opts.mediaDecoder().isBlank() ? "auto" : opts.mediaDecoder().strip());
         if (zlm != null && zlm.isRunning()) {
@@ -277,6 +289,42 @@ public final class Main {
         String pageToken = java.util.UUID.randomUUID().toString();
         var app = io.github.lunasaw.devicesimulator.v2.V2Application.withLoopbackAdapters(dir,
                 java.util.UUID.randomUUID().toString(), java.util.UUID.randomUUID().toString(), pageToken, true, config);
-        return new V2Mount(app, pageToken);
+        var mount = new V2Mount(app, pageToken);
+        try {
+            for (String scene : env.getOrDefault("DS_V2_START_SCENES", "").split(",")) {
+                if (!scene.isBlank()) startScene(mount, scene.strip());
+            }
+            return mount;
+        } catch (RuntimeException | IOException error) {
+            mount.close();
+            throw error;
+        }
+    }
+
+    /** Use the same identity, resource and revision checks as a manual scene start. */
+    private static void startScene(V2Mount mount, String sceneId) throws IOException {
+        var scenes = mount.app().scenes();
+        var ops = mount.app().operations();
+        if (!sceneId.matches("S[0-9]+")) throw new IOException("Invalid DS_V2_START_SCENES entry");
+        try {
+            var scene = scenes.getScene(sceneId);
+            if ("RUNNING".equals(scene.path("state").asText())) return;
+            long revision = scene.path("revision").asLong();
+            var body = io.github.lunasaw.devicesimulator.v2.http.StrictJson.obj().put("action", "START");
+            String request = java.util.UUID.randomUUID().toString();
+            String fingerprint = "start:" + sceneId + ":" + revision;
+            var plan = scenes.previewRunScene(sceneId, revision, body, fingerprint);
+            if (plan.path("executable").asBoolean()) {
+                var operation = scenes.executeRunScene(ops, request, fingerprint, sceneId, revision, plan.path("planId").asText(), body);
+                var result = ops.awaitTerminal(operation.path("operationId").asText(), 15000);
+                if ("SUCCEEDED".equals(result.path("state").asText())) return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Scene startup interrupted", e);
+        } catch (io.github.lunasaw.devicesimulator.v2.http.V2Exception unavailable) {
+            // Keep the console available so conflicts or a deleted scene can be corrected.
+        }
+        System.err.println("Scene " + sceneId + " could not start. Check scene and resource status.");
     }
 }

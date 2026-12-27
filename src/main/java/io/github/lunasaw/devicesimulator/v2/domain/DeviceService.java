@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /** Device lifecycle, saved/active split + rollback, multi-upper bindings, NVR hybrid channels, and template apply. */
@@ -2139,23 +2140,44 @@ public final class DeviceService {
             ObjectNode b = rec.bindingsByPeer.get(peerId);
             if (b == null || "MANUAL_OFF".equals(b.path("state").asText())) continue;
             if (previousConfig != null && up.equals(findUpperByPeer(previousConfig, peerId))) continue;
-            b.put("generation", rec.generation);
-            String bindingId = b.path("bindingId").asText();
-            boolean paused = "PAUSED".equals(b.path("heartbeat").asText());
-            var reg = gateway.registerBinding(rec.deviceId, bindingId, (ObjectNode) up, rec.generation);
-            b.put("state", reg.state()).put("heartbeat", reg.heartbeat());
-            if (paused && "REGISTERED".equals(reg.state())) {
-                gateway.setBindingHeartbeatPaused(rec.deviceId, bindingId, true, rec.generation);
-                b.put("heartbeat", "PAUSED");
-            }
-            if (reg.issue() != null) {
-                b.set("issue", reg.issue().deepCopy());
-            } else {
-                b.remove("issue");
-                if ("REGISTERED".equals(reg.state())) {
-                    b.put("lastAckAt", StrictJson.nowUtc());
-                }
-            }
+            registerAutoBindingLocked(rec, (ObjectNode) up, b);
+        }
+    }
+
+    public synchronized void retryRegistration(String deviceId, String peerId, long generation, BooleanSupplier pending) {
+        String scene = findSceneIdForDevice(deviceId);
+        if (scene == null || !pending.getAsBoolean()) return;
+        DeviceRecord rec = byScene.get(scene).get(deviceId);
+        if (rec.generation != generation || !"READY".equals(rec.gbState)) return;
+        ObjectNode binding = rec.bindingsByPeer.get(peerId);
+        if (binding == null || "MANUAL_OFF".equals(binding.path("state").asText())) return;
+        ObjectNode upper = findUpperByPeer(rec.active, peerId);
+        if (upper == null) return;
+        if (upper.path("reconnect").asBoolean(true)) {
+            registerAutoBindingLocked(rec, upper, binding);
+        } else {
+            binding.put("state", "IDLE").put("heartbeat", "NONE");
+        }
+        if (!"REGISTERED".equals(binding.path("state").asText())) {
+            authorityObserver.accept(AuthorityChange.binding(scene, deviceId, peerId));
+        }
+    }
+
+    private void registerAutoBindingLocked(DeviceRecord rec, ObjectNode upper, ObjectNode binding) {
+        binding.put("generation", rec.generation);
+        String bindingId = binding.path("bindingId").asText();
+        boolean paused = "PAUSED".equals(binding.path("heartbeat").asText());
+        var reg = gateway.registerBinding(rec.deviceId, bindingId, upper, rec.generation);
+        binding.put("state", reg.state()).put("heartbeat", reg.heartbeat());
+        if (paused && "REGISTERED".equals(reg.state())) {
+            gateway.setBindingHeartbeatPaused(rec.deviceId, bindingId, true, rec.generation);
+            binding.put("heartbeat", "PAUSED");
+        }
+        if (reg.issue() != null) {
+            binding.set("issue", reg.issue().deepCopy());
+        } else {
+            binding.remove("issue");
+            if ("REGISTERED".equals(reg.state())) binding.put("lastAckAt", StrictJson.nowUtc());
         }
     }
 

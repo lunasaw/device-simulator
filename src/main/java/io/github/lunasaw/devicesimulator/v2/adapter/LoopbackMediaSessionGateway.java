@@ -164,7 +164,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         boolean owned = false;
         try {
             if (!signalOnly) {
-                socket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName(rxBindIp), 0));
+                socket = RtpSockets.bind(InetAddress.getByName(rxBindIp), registry.policy());
                 registry.onSocketOpened();
                 socket.setSoTimeout(150);
                 socket.setReceiveBufferSize(256 * 1024);

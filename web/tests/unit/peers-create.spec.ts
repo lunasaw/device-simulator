@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PeersView from '@/views/peers/PeersView.vue';
+import { draftFor, writeConfig } from '@/views/peers/peerConfig';
 import { ds2Client } from '@/api/ds2';
 import type { DS2TransportRequest, DS2TransportResponse } from '@/api/client';
 import { useSceneStore } from '@/stores/scene';
@@ -64,6 +65,20 @@ function spyMessage(kind: 'warning' | 'error' | 'success') {
 }
 
 describe('Peers create flow, contract shapes & scene precondition', () => {
+  it('lets the deployment assign local SIP ports and supports explicit TCP uppers', () => {
+    const local = draftFor();
+    expect(local.network.sipPort).toBeUndefined();
+    local.name = '本地上级';
+    local.network.transport = 'TCP';
+    expect(writeConfig(local).network).toMatchObject({ transport: 'TCP' });
+    const remote = draftFor(undefined, 'EXTERNAL', 'GB_UPPER');
+    remote.name = '内网上级';
+    remote.targetMode = 'ADDRESS';
+    remote.address = { ip: '127.0.0.1', port: 19060 };
+    remote.transport = 'TCP';
+    expect(writeConfig(remote).transport).toBe('TCP');
+  });
+
   let warn: ReturnType<typeof spyMessage>;
   let err: ReturnType<typeof spyMessage>;
   let ok: ReturnType<typeof spyMessage>;
@@ -165,6 +180,11 @@ describe('Peers create flow, contract shapes & scene precondition', () => {
 
     await wrapper.find('[data-testid="create-peer-btn"]').trigger('click');
     await flushPromises();
+    const port = document.querySelector<HTMLInputElement>('input[data-testid="peer-sip-port"]')!;
+    expect(port.value).toBe('');
+    port.value = '20101';
+    port.dispatchEvent(new Event('input'));
+    await flushPromises();
     await fillNameAndSubmit('Skydive测试上级');
 
     const post = calls.find((c) => c.method === 'POST' && c.url === '/sim/v2/scenes/S1/peers');
@@ -173,13 +193,13 @@ describe('Peers create flow, contract shapes & scene precondition', () => {
       name: 'Skydive测试上级',
       source: 'LOCAL',
       role: 'GB_UPPER',
-      network: { mode: 'SHARED_IP', sipPort: 15061 },
+      network: { mode: 'SHARED_IP', sipPort: 20101 },
     });
     expect(post!.headers['Idempotency-Key']).toBeTruthy();
     expect(ok).toHaveBeenCalledWith(expect.stringContaining('Skydive测试上级'));
     expect(err).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('Skydive测试上级');
-    expect(wrapper.text()).toContain('127.0.0.1:15061');
+    expect(wrapper.text()).toContain('127.0.0.1:20101');
     expect(wrapper.text()).toContain('STOPPED');
     expect(calls.filter((c) => c.method === 'POST' && c.url === '/sim/v2/scenes/S1/peers')).toHaveLength(1);
 

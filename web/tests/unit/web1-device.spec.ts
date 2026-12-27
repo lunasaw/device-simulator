@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import Antd from 'ant-design-vue';
 import { ds2Client } from '@/api/ds2';
+import type { DS2Transport } from '@/api/client';
 import type { DS2Device, DS2Template } from '@/api/types';
 import { buildConfigureDeviceRequest, loadDeviceConfigDraft } from '@/components/deviceConfigContract';
 import { buildCreateDeviceRequest } from '@/components/deviceCreateContract';
@@ -57,16 +58,16 @@ describe('设备编辑按上级保留共享范围与国标身份', () => {
 
 enableAutoUnmount(afterEach);
 afterEach(() => { ds2Client.setTransport(null); });
-async function devices(url: string, stateOnly = false) {
+async function devices(url: string, stateOnly = false, transport?: DS2Transport) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useSceneStore();
   store.currentSceneId = 'S';
   store.scenes = [{ sceneId: 'S' } as never];
-  ds2Client.setTransport(async ({ operation: { operationId } }) => ({
+  ds2Client.setTransport(transport ?? (async ({ operation: { operationId } }) => ({
     status: 200, headers: {}, json: operationId === 'device' ? recorder('D2') : { items: operationId === 'devices'
       ? stateOnly ? [{ ...recorder('D2').status, name: 'D2' }] : [recorder('D1'), recorder('D2')] : [] },
-  }));
+  })));
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/devices', component: DevicesView }, { path: '/lab', component: { template: '<div />' } },
   ] });
@@ -77,6 +78,68 @@ async function devices(url: string, stateOnly = false) {
 }
 
 describe('设备入口保留用户选择', () => {
+  it('刷新选中设备的重连状态，不重发注册或切换通道', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const d = recorder('D2');
+      const binding = { peerId: 'A', bindingId: 'B1', generation: 2, state: 'REGISTERED' };
+      d.active.channels = [{ channelId: 'C2', enabled: true }] as DS2Device['active']['channels'];
+      Object.assign(d.status, { power: 'ON', gb: 'READY', network: 'UP', generation: 2, bindings: [binding] });
+      const upper = { name: '外部国标平台', source: 'EXTERNAL', role: 'GB_UPPER' };
+      const peer = { active: upper, saved: upper, status: { ...upper, peerId: 'A', sceneId: 'S' } };
+      const writes: string[] = [];
+      const { page } = await devices('/devices?deviceId=D2&channelId=C2', false, async ({ operation }) => {
+        if (operation.isWrite) writes.push(operation.operationId);
+        const items = operation.operationId === 'devices' ? [structuredClone(d)] : operation.operationId === 'peers' ? [peer] : [];
+        return { status: 200, headers: {}, json: operation.operationId === 'device' ? structuredClone(d) : { items } };
+      });
+      expect(page.text()).toContain('已注册');
+      binding.state = 'RECONNECTING';
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(page.text()).toContain('重连中');
+      binding.state = 'REGISTERED';
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(page.text()).toContain('已注册');
+      expect(page.text()).toContain('C2');
+      expect(writes).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])('sends registration from the device only when supported (%s)', async available => {
+    const d = recorder('D2');
+    const bound = { bindingId: 'B1', peerId: 'A', generation: 2, state: 'MANUAL_OFF', sharedChannels: [{ channelId: 'C2' }] };
+    d.active.channels = [{ channelId: 'C2', enabled: true }] as DS2Device['active']['channels'];
+    Object.assign(d.status, { power: 'ON', gb: 'READY', network: 'UP', generation: 2, bindings: [bound] });
+    const upper = { name: '外部国标平台', source: 'EXTERNAL', role: 'GB_UPPER' };
+    const peer = { active: upper, saved: upper, status: { ...upper, peerId: 'A', sceneId: 'S' } };
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const { page } = await devices('/devices?deviceId=D2', false, async ({ operation: { operationId }, url, bodyText }) => {
+      if (operationId === 'registration') {
+        writes.push({ url, body: JSON.parse(bodyText!) });
+        Object.assign(bound, { state: 'REGISTERED', lastAckAt: '2026-12-27T12:00:00Z', heartbeat: 'FRESH' });
+        return { status: 202, headers: {}, json: { operationId: 'Q1', state: 'ACCEPTED' } };
+      }
+      if (operationId === 'operation') return { status: 200, headers: {}, json: { operationId: 'Q1', state: 'SUCCEEDED' } };
+      const items = operationId === 'devices' ? [structuredClone(d)] : operationId === 'peers' ? [peer]
+        : operationId === 'capabilities' ? [{ action: 'registration', available }] : [];
+      return { status: 200, headers: {}, json: { items } };
+    });
+    expect(page.text()).toContain('外部国标平台');
+    expect(page.text()).toContain('未注册');
+    await page.findAll('button').find(b => b.text().includes('发送注册'))!.trigger('click');
+    await flushPromises();
+    expect(writes).toHaveLength(available ? 1 : 0);
+    if (available) {
+      expect(writes[0].url).toContain('/scenes/S/devices/D2/');
+      expect(writes[0].url).toContain('/B1/');
+      expect(writes[0].body).toEqual({ action: 'REGISTER' });
+      expect(page.text()).toContain('已注册');
+    } else {
+      expect(page.text()).toContain('未注册');
+    }
+  });
   it('明确链接保留设备、通道、协议和对端', async () => {
     const { page, router } = await devices('/devices?deviceId=D2&channelId=C2&protocol=GB28181&peerId=A&role=GB_DEVICE');
     await page.findAll('button').find(b => b.text().includes('协议调试'))!.trigger('click');

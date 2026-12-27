@@ -28,6 +28,8 @@ public final class DeploymentPolicy {
     private final Map<String, String> endpointCredentials = new HashMap<>();
     private final Map<String, Integer> endpointDiscoveryPorts = new HashMap<>();
     private final boolean allowPrivate;
+    private final ListenerRange listenerRange;
+    private final ListenerRange rtpRange;
     private final Boolean allowOpenRegistration;
     private final boolean allowNoAuth;
     private final Map<String, Set<String>> registrationLists = new HashMap<>();
@@ -35,6 +37,11 @@ public final class DeploymentPolicy {
 
     public DeploymentPolicy(Properties props) {
         this.allowPrivate = Boolean.parseBoolean(props.getProperty("v2.allowPrivate", "false"));
+        this.listenerRange = ListenerRange.parse(props.getProperty("v2.listenPortRange"));
+        this.rtpRange = ListenerRange.parse(props.getProperty("v2.rtpPortRange"));
+        if (rtpRange != null && rtpRange.firstEven() >= rtpRange.last()) {
+            throw new IllegalArgumentException("v2.rtpPortRange must contain an even RTP port and its RTCP neighbour");
+        }
         String open = props.getProperty("v2.allowOpenRegistration");
         this.allowOpenRegistration = open == null ? null : Boolean.parseBoolean(open);
         this.allowNoAuth = Boolean.parseBoolean(props.getProperty("v2.allowNoAuth", "false"));
@@ -462,6 +469,31 @@ public final class DeploymentPolicy {
         }
         return parsed;
     }
+
+    /** Bounds local device/peer listeners only. An upper's destination port is independent. */
+    public record ListenerRange(int first, int last) {
+        public ListenerRange {
+            if (first < 1 || first >= last || last > 65535) throw new IllegalArgumentException("Invalid listener port range");
+        }
+
+        static ListenerRange parse(String range) {
+            if (range == null) return null;
+            String[] parts = range.strip().split("-", -1);
+            if (parts.length != 2) throw new IllegalArgumentException("Expected listener port range min-max");
+            return new ListenerRange(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+        }
+
+        public int firstEven() { return first + first % 2; }
+
+        public void require(int port) {
+            if (port < first || port > last) {
+                throw V2Exception.invalidInput("本机监听端口须在 " + first + "-" + last + " 范围内", "/network/port");
+            }
+        }
+    }
+
+    public ListenerRange listenerRange() { return listenerRange; }
+    public ListenerRange rtpRange() { return rtpRange; }
 
     public boolean isHostAllowed(String ip) {
         // Only canonical dotted IPv4. Never use DNS to decide whether a target is local.

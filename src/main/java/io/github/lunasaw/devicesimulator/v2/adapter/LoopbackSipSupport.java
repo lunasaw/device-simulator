@@ -453,6 +453,7 @@ final class LoopbackSipSupport {
         private final DataOutputStream out;
         private final URI uri;
         private final boolean udp;
+        private final DeploymentPolicy policy;
         private DatagramSocket udpRx;
         private int serverRtpPort;
         private String sessionId;
@@ -467,6 +468,7 @@ final class LoopbackSipSupport {
             }
             this.uri = uri;
             this.udp = udp;
+            this.policy = policy;
             this.socket = new Socket();
             try {
                 this.socket.connect(new InetSocketAddress(uri.getHost(), uri.getPort() < 0 ? 554 : uri.getPort()), connectTimeoutMs);
@@ -495,7 +497,7 @@ final class LoopbackSipSupport {
             }
             URI track = URI.create(uri.toASCIIString().replaceFirst("/$", "") + "/trackID=0");
             if (udp) {
-                this.udpRx = new DatagramSocket(new InetSocketAddress(socket.getLocalAddress(), 0));
+                this.udpRx = RtpSockets.bind(socket.getLocalAddress(), policy);
                 int p = this.udpRx.getLocalPort();
                 request("SETUP", track, "Transport: RTP/AVP/UDP;unicast;client_port=" + p + "-" + (p + 1) + "\r\n");
             } else {

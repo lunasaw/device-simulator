@@ -5,8 +5,11 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.lunasaw.devicesimulator.core.Coordinator;
 import io.github.lunasaw.devicesimulator.gb.SingleGbWeb;
+import io.github.lunasaw.devicesimulator.v2.Ipv4Literal;
+import io.github.lunasaw.devicesimulator.v2.http.SecurityGuard;
 import io.github.lunasaw.devicesimulator.v2.http.V2HttpHandler;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class ConsoleServer implements AutoCloseable {
     private final HttpServer server;
+    private HttpServer lan;
     private final SingleGbWeb manual;
     private final Coordinator coordinator;
     private final NativeRuns nativeRuns;
@@ -50,6 +54,30 @@ public final class ConsoleServer implements AutoCloseable {
     }
     public void start() { server.start(); }
     public int port() { return server.getAddress().getPort(); }
+
+    /** A second interface on the same port, with only the V2 SPA and V2 API mounted. */
+    void startLanConsole(String ip) throws IOException {
+        if (ip == null || ip.isBlank()) return;
+        if (v2Handler == null || pageToken.isBlank() || server.getAddress().getAddress().isAnyLocalAddress()
+                || !Ipv4Literal.matches(ip) || !InetAddress.getByName(ip).isSiteLocalAddress()) {
+            throw new IllegalArgumentException("DS_V2_CONSOLE_IP requires V2, a private IPv4 address and a loopback console");
+        }
+        lan = HttpServer.create(new InetSocketAddress(ip, port()), 32);
+        lan.setExecutor(workers);
+        lan.createContext("/", request -> {
+            try (request) {
+                String path = request.getRequestURI().getRawPath();
+                if (path != null && path.startsWith(ControlServer.V2_ROOT)) {
+                    v2Handler.handleLanPage(request, port());
+                } else if (!SecurityGuard.lanPageAllowed(request, port())) {
+                    reply(request, 403, Map.of("error", "ORIGIN_REJECTED"));
+                } else if (!WebAppAssets.tryServe(request, path, pageToken, "v2")) {
+                    reply(request, 404, Map.of("error", "NOT_FOUND"));
+                }
+            }
+        });
+        lan.start();
+    }
 
     private void exchange(HttpExchange request) throws IOException {
         String rawPath=request.getRequestURI().getRawPath();
@@ -192,6 +220,7 @@ public final class ConsoleServer implements AutoCloseable {
         request.sendResponseHeaders(code,bytes.length);
         try(var out=request.getResponseBody()){out.write(bytes);}
     }
-    @Override public void close() { if(manual!=null) manual.close();
+    @Override public void close() { if(lan!=null) lan.stop(0);
+        if(manual!=null) manual.close();
         server.stop(0); workers.shutdownNow(); }
 }

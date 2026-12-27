@@ -7,7 +7,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { DS2ApiError } from '@/api/client';
 import { ds2Api, ds2Client } from '@/api/ds2';
 import { createOfflineMockTransport } from '@/api/mock-transport';
-import type { DS2Device, DS2Template } from '@/api/types';
+import type { DS2Device, DS2Peer, DS2Template } from '@/api/types';
 import ApplyTemplateModal from '@/components/ApplyTemplateModal.vue';
 import DeviceConfigDrawer from '@/components/DeviceConfigDrawer.vue';
 import RevisionConflictModal from '@/components/RevisionConflictModal.vue';
@@ -75,6 +75,23 @@ function makeContractDevice(extra: Partial<DS2Device['saved']> = {}): DS2Device 
 }
 
 describe('deviceConfigContract & template edit/fault contracts (pure)', () => {
+  it('matches changed SIP transport without resetting channel grants or unrelated uppers', () => {
+    const dev = makeContractDevice({ uppers: [
+      { peerId: 'P1', version: '2016', grants: [{ channelId: 'C1' }] },
+      { peerId: 'P2', transport: 'TCP', version: '2016' },
+    ] });
+    const peers: DS2Peer[] = [{ revision: 1, activeRevision: 1, applyState: 'ACTIVE', status: { peerId: 'P1' },
+      saved: { transport: 'TCP' }, active: { transport: 'TCP' } }];
+    const result = buildConfigureDeviceRequest(loadDeviceConfigDraft(dev), dev, 'NOW', false, peers);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.body.patch.uppers).toMatchObject([
+        { peerId: 'P1', transport: 'TCP', grants: [{ channelId: 'C1' }] },
+        { peerId: 'P2', transport: 'TCP' },
+      ]);
+    }
+  });
+
   it('builds minimal DS2ConfigureDeviceInput without legacy keys and rejects no-op patches', () => {
     const dev = makeContractDevice();
     const draft = loadDeviceConfigDraft(dev);

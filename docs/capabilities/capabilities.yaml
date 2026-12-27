@@ -166,7 +166,7 @@ groups:
     business: 国标上级或 ONVIF 客户端
     status: "已实现且已验证"
     sdk: 沿用现有入口
-    implementation: "device.html、device.js、Devices"
+    implementation: "device.html、device.js、Devices、V2 ConsoleServer、SecurityGuard、DevicesView"
     evidence: "两轮 Mock · CoreContracts · TC-CORE-API-005"
     gap: "CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证"
     module: 本地 Web 与配置
@@ -256,7 +256,7 @@ groups:
     business: 设备上线
     status: "已实现且已验证"
     sdk: SipRequestBuilderFactory
-    implementation: "GbBinding、GbEngine.manualRegister"
+    implementation: "GbBinding、GbEngine.manualRegister、V2 设备页注册与绑定选择"
     evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-001"
     gap: "模拟注册上级、传输与时钟"
     module: 绑定管理
@@ -376,7 +376,7 @@ groups:
     business: 持久连接
     status: "已实现且已验证"
     sdk: JAIN NIO
-    implementation: "GbTcp、GbEngine.acceptFrame"
+    implementation: "GbTcp、GbEngine.acceptFrame、V2 SipTcpTransport、单外部上级固定源端口与断线重注册"
     evidence: "两轮 Mock · GbRegistrationContracts · TC-GB-REG-009"
     gap: "持久连接按绑定管理，模拟分段与重连"
     module: TCP 传输
@@ -1294,7 +1294,7 @@ groups:
     business: 媒体节点
     status: "已实现且已验证"
     sdk: SDP 解析器
-    implementation: "GbSettings、GbEngine.acceptFrame"
+    implementation: "GbSettings、GbEngine.acceptFrame、V2 DeploymentPolicy、ResourceRegistry、RtpSockets"
     evidence: "两轮 Mock · GbDialogContracts · TC-GB-LIVE-006"
     gap: "信令和 PS/RTP 使用内存对端，编码器输出合成访问单元"
     module: 网络策略
@@ -1648,7 +1648,7 @@ groups:
     business: playback/records
     status: "已实现且已验证"
     sdk: DeviceRecordQuery、DeviceRecord
-    implementation: "GbCommands.query、DeviceMedia.query"
+    implementation: "GbCommands.query、DeviceMedia.query、V2 GbRecordingWindow、按设备时区查询"
     evidence: "两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-001"
     gap: "预置跨日片段、模拟时钟与内存接收端"
     module: 录像查询
@@ -2439,7 +2439,7 @@ groups:
     business: ptz/control
     status: "已实现且已验证"
     sdk: PTZInstructionFormat
-    implementation: "GbPtz.decode、CameraHead.tick"
+    implementation: "GbPtz.decode、CameraHead.tick、V2 LoopbackDeviceProtocolGateway、设备地址与通道编码校验"
     evidence: "两轮 Mock · GbControlContracts · TC-GB-PTZ-001"
     gap: "内存云台、镜头和预置配置"
     module: 云台状态
@@ -3782,10 +3782,13 @@ peer_lab:
   - remoteDevice
   - configureDevice
   status: 已实现，待独立 QA
-  positive: 设备级查询在无通道时按绑定设备编码寻址；通道级录像/预置位查询、云台控制与重启仅通过当前有效绑定的共享别名触达对应物理通道，数字预置位指令保留动作与槽位
+  positive: 设备级查询在无通道时按绑定设备编码寻址；通道级录像/预置位查询、云台控制与重启仅通过当前有效绑定的共享别名触达对应物理通道，数字预置位指令保留动作与槽位。Voglander 使用设备地址并在 XML 指定通道时，仅路由到唯一已授权通道。无偏移的录像检索按设备时区转换。
   negative: 缺映射、重复编码、重复通道、未授权/已撤权、未注册绑定、变更别名、错误来源上级以及无法单指令编码的 GOTO/CRUISE/非法预置位均在派发前拒绝且不误发 STOP 或改写设备状态
   limit: 仅验证隔离回环网关下的国标通道与指令校验，多上级级联媒体转发在 Phase 3 交付
   tests:
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#platformCanAddressTheDeviceAndControlAnExplicitlyGrantedChannel: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#deviceAddressCannotSelectAnUnsharedChannel: 4
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#platformQueriesRecordsInDeviceLocalTimeViaItsRegisteredAddress: 1
     io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#onlyTheGrantedChannelCanSupplyQueryResults: 2
     io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#deviceQueriesStillWorkWithoutAChannel: 3
     io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#noQueryIsSentWithoutAUniqueCurrentChannel: 5
@@ -3881,10 +3884,16 @@ peer_lab:
   - applySettings
   - runScene
   status: 已实现，待独立 QA
-  positive: 列表与详情仅在运行态暴露有效监听；自动端口预留并在繁忙时安全重选，凭据轮换复用原监听；停机优先保留上次端口，系统设置重绑或回滚恢复对应监听；场景启停与删除区分已绑定设备和本地下级引用
+  positive: 列表与详情仅在运行态暴露有效监听；自动端口预留并在繁忙时安全重选，凭据轮换复用原监听；停机优先保留上次端口，系统设置重绑或回滚恢复对应监听；场景启停与删除区分已绑定设备和本地下级引用。可设置部署端口上下限。固定和自动端口都受限，直接 RTP 单独分配偶数端口并为 RTCP 留位。
   negative: 手工固定端口冲突或重启失败保留原有效监听并脱敏错误；停机应用、重启或版本变动使旧配置/删除计划失效；被保存或生效下级引用的上级禁止删除；场景启动冲突或单端失败回滚本次新占资源而不破坏已有运行实例
   limit: 使用隔离资源台账与内存网关验证，未执行真实跨机网卡绑定与长稳重启
   tests:
+    io.github.lunasaw.devicesimulator.web.GbLabDeploymentTest#bothFixedAndAutomaticListenersRespectTheDeploymentRange: 1
+    io.github.lunasaw.devicesimulator.web.GbLabDeploymentTest#rejectsInvalidDeploymentRanges: 5
+    io.github.lunasaw.devicesimulator.web.GbLabDeploymentTest#existingDeploymentsKeepTheirFixedPortsAndLoopbackDefault: 1
+    io.github.lunasaw.devicesimulator.web.GbLabDeploymentTest#explicitLabSettingsApplyToTheUnifiedConsole: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.RtpPortRangeTest#usesEvenPortsAndFailsClosedUntilOneIsReleased: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.RtpPortRangeTest#requiresRoomForTheRtcpPortInTheSameRange: 1
     ? io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#listContainsStatesAndDetailsExposeEffectiveListenerOnlyWhileRunning
     : 1
     io.github.lunasaw.devicesimulator.v2.peer.PeerLifecycleTest#autoPortIsReservedBeforeLaunchAndReusedOnCredentialRotation: 1
@@ -4467,10 +4476,13 @@ peer_lab:
   - configureDevice
   - configureSettings
   status: 已实现，待独立 QA
-  positive: 测试端页按本地 3 角色/外部 5 角色筛选创建，编辑抽屉支持只写口令保留/替换/清除、LATER 待生效预览确认、删除影响二次确认与 advertisedIp 统一编辑；上级详情提供注册客户端与入站 Case 双页签回读
+  positive: 测试端页按本地 3 角色/外部 5 角色筛选创建，编辑抽屉支持只写口令保留/替换/清除、LATER 待生效预览确认、删除影响二次确认与 advertisedIp 统一编辑；上级详情提供注册客户端与入站 Case 双页签回读。创建上级默认自动分配端口。设备创建和配置按对应上级当前生效的 SIP 传输写入绑定。
   negative: 禁止更换已建对象来源与角色、禁止提交掩码密码或通配通告地址、无效别名或引用冲突阻止保存与删除；失败保留编辑草稿并禁止重用旧计划
   limit: OfflineSurefire XML 仅核对关联后端契约与投影 JUnit；前端 Vitest 与双视口离线回放须在 web/ 单独验收且独立 QA 尚未签收
   web_tests:
+  - web/tests/unit/peers-create.spec.ts
+  - web/tests/unit/device-create-contract.spec.ts
+  - web/tests/unit/device-config-contract.spec.ts
   - web/tests/unit/web1-peers.spec.ts
   - web/tests/unit/web1-device.spec.ts
   - web/tests/unit/mock-peer-phase1.spec.ts
@@ -4509,7 +4521,7 @@ peer_lab:
   - previewLease
   - noteManualStep
   status: 已实现，待独立 QA
-  positive: 从设备、下级、上级或客户端进入实验室时按实际角色预填双栏，唯一合法关联直接打开，多候选或无候选时显式弹窗选择；本地设备注册动作以本地设备为执行主体并区分外部只读观察
+  positive: 从设备、下级、上级或客户端进入实验室时按实际角色预填双栏，唯一合法关联直接打开，多候选或无候选时显式弹窗选择；本地设备注册动作以本地设备为执行主体并区分外部只读观察。设备页支持直接发送注册。进入实验室带上场景、设备、上级和有效通道。专用内网入口仅提供 V2 页面与同源接口。
   negative: 显式链接不存在、多本地控制端并存或缺少通道时不回退演示球机、不擅自选首台设备或 C1；仅存在于 pending 配置的协议、外部控制端主动动作或离开授权实验室后的故障计划均被拦截
   limit: OfflineSurefire XML 仅核对后端注册主体与配对预检 JUnit；前端 Vitest 与浏览器离线回放须单独验收且独立 QA 尚未签收
   web_tests:
@@ -4517,6 +4529,8 @@ peer_lab:
   - web/tests/unit/peer-lab-regression.spec.ts
   - web/tests/unit/peer-lab-offline.spec.ts
   tests:
+    io.github.lunasaw.devicesimulator.v2.http.LanConsoleOriginTest#onlyExplicitLanListenerAcceptsSameOriginPageRequests: 1
+    io.github.lunasaw.devicesimulator.v2.http.LanConsoleOriginTest#rejectsWrongOriginHostAndNonPrivateSource: 1
     io.github.lunasaw.devicesimulator.v2.lab.RegistrationActorTest#webRegistrationUsesTheLocalDeviceAsActorAndTheUpperAsPeer: 2
     ? io.github.lunasaw.devicesimulator.v2.lab.RelationFilterTest#unboundQuickPairRequiresExplicitChoiceAndUsesTheContractConflictCode
     : 1
@@ -4890,7 +4904,7 @@ peer_lab:
   - play
   - stopSession
   status: 已实现，待独立 QA
-  positive: 按 RFC 3261 Content-Length 严格按字节切分粘包/半包/UTF-8 包体与 CRLF 保活；本地 TCP 上级与设备完整闭环注册、目录、PTZ、点播与停播且同连接回包，支持与独立 UDP 媒体共存及同端口 UDP/TCP 并存；支持断线检测、显式重连分配新 connectionId 及外部 TCP 上级直连
+  positive: 按 RFC 3261 Content-Length 严格按字节切分粘包、半包、UTF-8 包体与 CRLF 保活。本地 TCP 上级与设备完成注册、目录、PTZ、点播与停播并在同一连接回包，支持独立 UDP 媒体和同端口 UDP/TCP 并存。支持断线检测及显式重连。外部 TCP 上级临时不可达时自动退避重注册，手动注销后取消重试。单个外部上级重连保留设备 SIP 源端口并更换连接标识。
   negative: 拒绝缺失/负数/重复/超长/畸形 Content-Length 并关闭异常连接；TCP 客户端出站强制校验 DeploymentPolicy；UDP 与 TCP 传输混配在控制面与协议层均拒绝且禁止静默降级；上级重启或客户端重连后旧代与旧连接回调严格丢弃
   limit: 进程内回环 TCP 套接字与隔离外部 TCP 上级替身验证，不含真实广域网 NAT/防火墙长连接实测
   tests:

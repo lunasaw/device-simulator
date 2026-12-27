@@ -137,7 +137,7 @@ public final class V2Application implements AutoCloseable {
         this.plans = new PlanEngine(runtime.runId());
         this.cursors = new CursorCodec();
         this.policy = new DeploymentPolicy(safeCfg);
-        this.settings = new SettingsService(store, runtime, plans, c -> {});
+        this.settings = new SettingsService(store, runtime, plans, c -> {}, policy.listenerRange());
         this.files = new StagedFileStore(store, safeClock);
         this.ids = new IdentityAllocator();
         this.ports = new ResourceRegistry(settings, policy);
@@ -214,6 +214,12 @@ public final class V2Application implements AutoCloseable {
             @Override
             public ObjectNode deviceView(String deviceId) {
                 return devices.deviceViewById(deviceId);
+            }
+
+            @Override
+            public void retryRegistration(String deviceId, String peerId, long generation,
+                                          java.util.function.BooleanSupplier pending) {
+                devices.retryRegistration(deviceId, peerId, generation, pending);
             }
 
             @Override

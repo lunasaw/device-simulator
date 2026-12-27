@@ -61,6 +61,7 @@ class LocalGbChannelRoutingTest {
         device.attachStateBridge(bridge);
         ObjectNode config = obj();
         config.putObject("identity").put("gbId", DEVICE);
+        config.putObject("clock").put("timeZone", "Asia/Shanghai");
         config.putArray("channels").add(grant("C1", PRIVATE)).add(grant("C2", LOCAL));
         // The same code means C1 on another binding. A global reverse lookup would return C1.
         var uppers = config.putArray("uppers");
@@ -229,6 +230,37 @@ class LocalGbChannelRoutingTest {
         var req = request(SERVER, SHARED, manscdp("Control", "DeviceControl", "8", SHARED, STOP));
         assertThat(wire.reply(req, UPPER).getStatusCode()).isEqualTo(200);
         verify(bridge).applyProtocolPtz("D1", "C2", obj().put("action", "STOP"));
+    }
+
+    @Test void platformCanAddressTheDeviceAndControlAnExplicitlyGrantedChannel() throws Exception {
+        bind();
+        var req = request(SERVER, DEVICE, manscdp("Control", "DeviceControl", "20", SHARED, STOP));
+        assertThat(wire.reply(req, UPPER).getStatusCode()).isEqualTo(200);
+        verify(bridge).applyProtocolPtz("D1", "C2", obj().put("action", "STOP"));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {PRIVATE, LOCAL, OTHER, DEVICE})
+    void deviceAddressCannotSelectAnUnsharedChannel(String target) throws Exception {
+        bind();
+        var req = request(SERVER, DEVICE, manscdp("Control", "DeviceControl", "21", target, STOP));
+        assertThat(wire.reply(req, UPPER).getStatusCode()).isEqualTo(403);
+        verify(bridge, never()).applyProtocolPtz(any(), any(), any());
+    }
+
+    @Test void platformQueriesRecordsInDeviceLocalTimeViaItsRegisteredAddress() throws Exception {
+        bind();
+        var segment = obj().put("segmentId", "clip");
+        segment.putObject("window").put("start", START).put("end", END);
+        when(bridge.archiveSegments("D1", "C2", START, END)).thenReturn(List.of(segment));
+        String start = "<StartTime>2026-12-26T08:00:00</StartTime>";
+        String end = "<EndTime>2026-12-26T09:00:00</EndTime>";
+        var req = request(SERVER, DEVICE, manscdp("Query", "RecordInfo", "22", SHARED, start + end));
+        assertThat(wire.reply(req, UPPER).getStatusCode()).isEqualTo(200);
+        var result = (Request) wire.next(UPPER);
+        wire.receive(SipRequestUtils.createResponse(200, result), UPPER);
+        assertThat(new String(result.getRawContent(), java.nio.charset.StandardCharsets.UTF_8))
+                .contains("<DeviceID>" + SHARED + "</DeviceID>", "<SumNum>1</SumNum>", start, end);
+        verify(bridge).archiveSegments("D1", "C2", START, END);
     }
 
     @Test void validRebootIsAddressedToTheBoundDevice() throws Exception {

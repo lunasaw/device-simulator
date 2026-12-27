@@ -114,6 +114,20 @@ async function waitForAsyncOp() {
 }
 
 describe('deviceCreateContract (pure OpenAPI alignment)', () => {
+  it('matches the active SIP transport of each selected upper', () => {
+    const current = { revision: 1, activeRevision: 1, applyState: 'ACTIVE' };
+    const peers: DS2Peer[] = [
+      { ...current, status: { peerId: 'remote' }, active: { transport: 'TCP' }, saved: { transport: 'TCP' } },
+      { ...current, status: { peerId: 'local' }, active: { network: { transport: 'TCP' } }, saved: {} },
+      { ...current, status: { peerId: 'udp' }, active: { transport: 'UDP' }, saved: { transport: 'TCP' }, revision: 2 },
+    ];
+    const result = buildCreateDeviceRequest(baseForm({ peerIds: ['remote', 'local', 'udp'] }), makeTpl('ptz', 'IPC'), peers);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.body.overrides?.uppers?.map(u => u.transport)).toEqual(['TCP', 'TCP', undefined]);
+    }
+  });
+
   it('filters DEVICE templates strictly by value.type and reads defaults & status.peerId', () => {
     const ptz = makeTpl('ptz', 'IPC');
     const mobile = makeTpl('mobile', 'IPC', 1, true, ['PTZ', 'POSITION']);

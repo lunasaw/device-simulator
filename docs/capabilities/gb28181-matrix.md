@@ -22,7 +22,7 @@
 
 | 编号 / 操作 | 归属 · 阶段 | 使用场景 | 实现位置 | 状态 / 证据 | 缺口或适用边界 | 验收用例与断言 |
 | --- | --- | --- | --- | --- | --- | --- |
-| GB-REG-001 UDP 注册 · REGISTER | 设备 · 1 | 设备上线 | GbBinding、GbEngine.manualRegister | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-001 | 模拟注册上级、传输与时钟 | TC-GB-REG-001 Mock 契约核对UDP 注册核对 Contact、租期、事务完成与唯一在线身份。可选专项观察为对端确认 D7 Contact 和正租期且仅一条绑定 |
+| GB-REG-001 UDP 注册 · REGISTER | 设备 · 1 | 设备上线 | GbBinding、GbEngine.manualRegister、V2 设备页注册与绑定选择 | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-001 | 模拟注册上级、传输与时钟 | TC-GB-REG-001 Mock 契约核对UDP 注册核对 Contact、租期、事务完成与唯一在线身份。可选专项观察为对端确认 D7 Contact 和正租期且仅一条绑定 |
 | GB-REG-002 摘要认证 · 401 Digest | 设备 · 1 | 设备注册 | GbEngine.authorization | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-002 | 模拟注册上级、传输与时钟 | TC-GB-REG-002 Mock 契约核对两设备独立挑战与认证，拒绝不污染已注册设备。可选专项观察为双设备独立挑战及凭据，拒绝后不上线 |
 | GB-REG-003 续期 · REGISTER refresh | 设备 · 1 | 设备保活 | GbBinding.maintain、GbEngine.untilRenewalNanos | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-003 | 模拟注册上级、传输与时钟 | TC-GB-REG-003 Mock 契约核对心跳不推迟协商续期点，续期新事务完成后重新计算截止时间。可选专项观察为短租前发新事务，心跳不推迟续期 |
 | GB-REG-004 心跳 · MESSAGE Keepalive | 设备 · 1 | 在线时间 | GbBinding.pauseHeartbeat、GbEngine.tick | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-004 | 模拟注册上级、传输与时钟 | TC-GB-REG-004 Mock 契约核对三次心跳的身份、状态、递增序号和逐笔成功回执。可选专项观察为对端连续匹配至少三次身份和状态 |
@@ -30,7 +30,7 @@
 | GB-REG-006 过期离线 · 租期与保活计时 | 设备 · 1 | 设备离线 | GbEngine.registered、GbService.withdraw | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-REG-006 | 模拟注册上级、传输与时钟 | TC-GB-REG-006 Mock 契约核对模拟租期到期使身份离线并清退原有媒体租约。可选专项观察为租期后查询不报在线，旧媒体停止 |
 | GB-REG-007 网络恢复重连 · REGISTER | 设备 · 1 | 恢复在线 | GbBinding.lost、GbBinding.maintain | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-007 | 模拟注册上级、传输与时钟 | TC-GB-REG-007 Mock 契约核对断线重连，显式注销后取消重试，再次注册分配新连接。可选专项观察为恢复后新注册，注销取消重试 |
 | GB-REG-008 重复注册 · REGISTER CSeq | 设备 · 1 | 去重 | GbBinding.register、Devices.uniqueGb | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-008 | 模拟注册上级、传输与时钟 | TC-GB-REG-008 Mock 契约核对并行重复注册、旧 CSeq 和重复成功响应不产生第二绑定。可选专项观察为重放旧 CSeq 不生成第二绑定 |
-| GB-REG-009 TCP 信令 · REGISTER over TCP | 设备 · 1 | 持久连接 | GbTcp、GbEngine.acceptFrame | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-009 | 持久连接按绑定管理，模拟分段与重连 | TC-GB-REG-009 Mock 契约核对TCP 分段、粘包、截断和重复长度校验，断线回收旧连接后重新注册。可选专项观察为分段信令正确重组，断线重注册旧连接回收 |
+| GB-REG-009 TCP 信令 · REGISTER over TCP | 设备 · 1 | 持久连接 | GbTcp、GbEngine.acceptFrame、V2 SipTcpTransport、单外部上级固定源端口与断线重注册 | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-009 | 持久连接按绑定管理，模拟分段与重连 | TC-GB-REG-009 Mock 契约核对TCP 分段、粘包、截断和重复长度校验，断线回收旧连接后重新注册。可选专项观察为分段信令正确重组，断线重注册旧连接回收 |
 | GB-REG-010 版本互认 · X-GB-Ver | 设备 · 1 | 设备兼容 | GbEngine.registrationRequest、GbEngine.acceptFrame | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-010 | 按配置选择版本，不自动降级 | TC-GB-REG-010 Mock 契约核对区分挑战和最终版本，缺失时保持 unknown。可选专项观察为401 和成功响应分别记录，缺失不猜 |
 | GB-REG-011 中文信令 · GB18030 或 GB2312 | 设备 · 1 | 中文设备名 | GbXml.read、GbEngine.encodeXml | 已实现且已验证 · 两轮 Mock · GbRegistrationContracts · TC-GB-REG-011 | 模拟注册上级、传输与时钟 | TC-GB-REG-011 Mock 契约核对2016 和 2022 中文消息按字节计长并由接收端解析还原。可选专项观察为中文名跨包读回，长度按字节 |
 
@@ -69,7 +69,7 @@
 | GB-LIVE-003 主动停播 · BYE | 设备 · 2 | live/stop | GbDialogs.remove、Stream.finish | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-003 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-003 Mock 契约核对BYE 后会话与输出端口释放、发送速率清零。可选专项观察为停流静默且源端口可重绑 |
 | GB-LIVE-004 早期取消 · CANCEL | 设备 · 2 | 撤销点播 | GbDialogs.reserve、GbDialogs.fail | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-004 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-004 Mock 契约核对预留期间 CANCEL 返回 200 和 487，迟到的端口分配立即回收。可选专项观察为预留中撤销返回 200 与 INVITE 487，迟到分配回收 |
 | GB-LIVE-005 媒体标识 · SDP y= SSRC | 设备 · 2 | ZLM 收流 | GbOffer.parse、DeviceMedia.open | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-005 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-005 Mock 契约核对RTP 包头 SSRC 与十进制协商值一致，零值、错位、错误历史位拒绝。可选专项观察为包头 SSRC 等于协商数值且拒绝异常值 |
-| GB-LIVE-006 动态端口和分端口 · SDP m=、Via | 设备 · 2 | 媒体节点 | GbSettings、GbEngine.acceptFrame | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-006 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-006 Mock 契约核对动态端口严格限制目标地址与范围，注册事务拒绝独立命令端口回执。可选专项观察为范围外拒绝，命令端口不能确认注册 |
+| GB-LIVE-006 动态端口和分端口 · SDP m=、Via | 设备 · 2 | 媒体节点 | GbSettings、GbEngine.acceptFrame、V2 DeploymentPolicy、ResourceRegistry、RtpSockets | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-006 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-006 Mock 契约核对动态端口严格限制目标地址与范围，注册事务拒绝独立命令端口回执。可选专项观察为范围外拒绝，命令端口不能确认注册 |
 | GB-LIVE-007 UDP 直播 · PS/90000 H.264 | 设备 · 2 | 实时预览 | GbOffer、Transport.Udp | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-007 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-007 Mock 契约核对UDP 模拟接收端重组跨编码块的 PS 帧，序号与 90 kHz 时钟连续。可选专项观察为跨循环顺序和钟连续，独立解码变化帧 |
 | GB-LIVE-008 设备主动 TCP · setup:active | 设备 · 2 | TCP 收流 | GbOffer、Transport.Tcp | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-008 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-008 Mock 契约核对上级 passive 对应设备主动 TCP，核对目标、媒体帧和释放。可选专项观察为设备连接获准被动端并解码 |
 | GB-LIVE-009 设备被动 TCP · setup:passive | 设备 · 2 | TCP 收流 | GbOffer、Transport.Tcp | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-LIVE-009 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 | TC-GB-LIVE-009 Mock 契约核对上级 active 对应设备被动 TCP，核对 SDP、媒体帧和释放。可选专项观察为上级主动连接授权端口，结束可重绑 |
@@ -87,7 +87,7 @@
 
 | 编号 / 操作 | 归属 · 阶段 | 使用场景 | 实现位置 | 状态 / 证据 | 缺口或适用边界 | 验收用例与断言 |
 | --- | --- | --- | --- | --- | --- | --- |
-| GB-PLAYBACK-001 录像检索 · RecordInfo | 设备 · 2 | playback/records | GbCommands.query、DeviceMedia.query | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-001 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-001 Mock 契约核对通道地址校验，同 SN 返回时间窗内相交的两段录像。可选专项观察为按通道和时间交集回同 SN |
+| GB-PLAYBACK-001 录像检索 · RecordInfo | 设备 · 2 | playback/records | GbCommands.query、DeviceMedia.query、V2 GbRecordingWindow、按设备时区查询 | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-001 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-001 Mock 契约核对通道地址校验，同 SN 返回时间窗内相交的两段录像。可选专项观察为按通道和时间交集回同 SN |
 | GB-PLAYBACK-002 录像分页 · RecordList Num | 设备 · 2 | 录像列表 | GbCommands.pages、GbService.batch | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-002 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-002 Mock 契约核对逐页核对总数、条数、顺序和重传一致性，失败回执中断后续分页并计数。可选专项观察为核同 SN、总数及各批条目，重传内容一致，缺批或超时留未完成结果 |
 | GB-PLAYBACK-003 空洞与跨日 · RecordInfo 时间窗 | 设备 · 2 | 录像时间轴 | GbCommands.millis、Archive.select | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-003 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-003 Mock 契约核对跨 UTC 日期区间可检索，紧邻末段右边界的空窗返回零条。可选专项观察为空窗 SumNum=0，跨日两段内容正确 |
 | GB-PLAYBACK-004 录像回放 · INVITE Playback | 设备 · 2 | playback/start | GbOffer、GbDialogs、Archive.retain | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-004 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-004 Mock 契约核对核对回放时间窗、每帧 PS 结构、时钟、末帧内容时间。可选专项观察为指定窗口解码时间标记正确 |
@@ -124,7 +124,7 @@
 
 | 编号 / 操作 | 归属 · 阶段 | 使用场景 | 实现位置 | 状态 / 证据 | 缺口或适用边界 | 验收用例与断言 |
 | --- | --- | --- | --- | --- | --- | --- |
-| GB-PTZ-001 基础方向 · PTZCmd 01/02/04/08 | 设备 · 3 | ptz/control | GbPtz.decode、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-001 | 内存云台、镜头和预置配置 | TC-GB-PTZ-001 Mock 契约核对四方向真实指令驱动云台至限位，另一轴和其他通道不动，坏校验被拒绝。可选专项观察为四方向分别改变目标轴并受限位保护 |
+| GB-PTZ-001 基础方向 · PTZCmd 01/02/04/08 | 设备 · 3 | ptz/control | GbPtz.decode、CameraHead.tick、V2 LoopbackDeviceProtocolGateway、设备地址与通道编码校验 | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-001 | 内存云台、镜头和预置配置 | TC-GB-PTZ-001 Mock 契约核对四方向真实指令驱动云台至限位，另一轴和其他通道不动，坏校验被拒绝。可选专项观察为四方向分别改变目标轴并受限位保护 |
 | GB-PTZ-002 组合方向 · PTZCmd 方向位组合 | 设备 · 3 | ptz/control | GbPtz.decode、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-002 | 内存云台、镜头和预置配置 | TC-GB-PTZ-002 Mock 契约核对斜向向量按不同速度移动两轴，左右和上下冲突均拒绝。可选专项观察为斜向同时改变两轴，反向冲突拒绝 |
 | GB-PTZ-003 变倍 · PTZCmd 10/20 | 设备 · 3 | ptz/control | GbPtz.decode、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-003 | 内存云台、镜头和预置配置 | TC-GB-PTZ-003 Mock 契约核对变倍按高四位速度单调放大和缩小，双向限位及冲突命令均生效。可选专项观察为放大缩小单调且不越界 |
 | GB-PTZ-004 聚焦 · PTZCmd 41/42 | 设备 · 3 | 独立对端 | GbPtz.decode、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-004 | 内存云台、镜头和预置配置 | TC-GB-PTZ-004 Mock 契约核对聚焦正反向改变焦点，FI 停止后保持，拒绝双向冲突。可选专项观察为方向反转后焦点反向，40 停止 |

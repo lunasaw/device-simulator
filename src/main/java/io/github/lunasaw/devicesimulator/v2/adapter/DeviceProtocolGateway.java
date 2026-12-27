@@ -5,6 +5,7 @@ import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
 import java.net.BindException;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /** Replaceable protocol gateway SPI isolating real GB28181/ONVIF sockets during in-process contract tests. */
 public interface DeviceProtocolGateway {
@@ -224,6 +225,8 @@ public interface DeviceProtocolGateway {
         List<ObjectNode> archiveSegments(String deviceId, String channelId, String fromIso, String toIso);
         boolean isFaultActive(String deviceId, String channelId, String faultType);
 
+        /** Re-check the pending retry under the device lifecycle lock, after any manual operations. */
+        default void retryRegistration(String deviceId, String peerId, long generation, BooleanSupplier pending) {}
         default void onInboundInvite(InboundInviteEvent event) {}
         default void onInboundAck(InboundAckEvent event) {}
         default void onInboundSenderProgress(InboundSenderStats stats) {}

@@ -396,7 +396,8 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         // overlaps the old listener, which Linux rejects with EADDRINUSE).
         if (current != null && current.gbId.equals(gbId)
                 && (current.socket != null) == nextNeedsUdp
-                && (!nextNeedsUdp || port == current.localPort || (port == 0 && !current.activeConfig.path("network").has("sipPort")))) {
+                && (nextNeedsUdp || current.bindIp.equals(bindIp))
+                && (port == current.localPort || (port == 0 && !current.activeConfig.path("network").has("sipPort")))) {
             current.updateConfig(activeConfig, generation, bindIp);
             return;
         }
@@ -713,6 +714,9 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             volatile boolean manualOff;
             volatile boolean heartbeatPaused;
             volatile ScheduledFuture<?> keepaliveTask;
+            private ScheduledFuture<?> retryTask;
+            private volatile long retryTicket;
+            private int retryDelay = 1;
 
             BindingSession(String bindingId, String peerId, boolean external, String transport, String remoteHost, int remotePort,
                            String serverId, String realm, String targetRef, String credentialRef) {
@@ -729,8 +733,11 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 this.credentialRef = credentialRef;
                 var local = external ? null : registry.peer(peerId);
                 this.upperGeneration = local == null ? -1 : local.generation();
+                // One external upper can use the device's reserved SIP port as its stable TCP source.
+                // Multiple bindings need separate connections and must not compete for that endpoint.
+                int sourcePort = external && activeConfig.path("uppers").size() == 1 ? localPort : 0;
                 this.tcpClient = "TCP".equals(this.transport)
-                        ? new SipTcpTransport.SipTcpClient(deviceId + "-" + bindingId, bindIp, remoteHost, remotePort,
+                        ? new SipTcpTransport.SipTcpClient(deviceId + "-" + bindingId, bindIp, sourcePort, remoteHost, remotePort,
                                 GbDeviceRuntime.this.generation, registry, SipTcpTransport.DEFAULT_MAX_FRAME_BYTES,
                                 SIP_TX_TIMEOUT_MS,
                                 (conn, frame) -> onTcpFrame(this, conn, frame),
@@ -754,6 +761,33 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (f != null) f.cancel(false);
             }
 
+            private boolean pending(long ticket) {
+                return retryTicket == ticket && !rtClosed.get() && !manualOff && !registered
+                        && gbRuntimes.get(deviceId) == GbDeviceRuntime.this && bindings.get(bindingId) == this;
+            }
+
+            synchronized void scheduleReconnect() {
+                if (!external || !tcp() || !pending(retryTicket) || scheduler.isShutdown()) return;
+                if (retryTask != null) retryTask.cancel(false);
+                long ticket = ++retryTicket;
+                long gen = generation;
+                retryTask = scheduler.schedule(() -> {
+                    var bridge = registry.stateBridge();
+                    if (bridge != null && pending(ticket)) {
+                        // Resolve the current binding and credentials again through the normal registration path.
+                        bridge.retryRegistration(deviceId, peerId, gen, () -> pending(ticket));
+                    }
+                }, retryDelay, TimeUnit.SECONDS);
+                retryDelay = Math.min(15, retryDelay * 2);
+            }
+
+            synchronized void cancelReconnect() {
+                ++retryTicket;
+                if (retryTask != null) retryTask.cancel(false);
+                retryTask = null;
+                retryDelay = 1;
+            }
+
             void disconnectTcp() {
                 InetSocketAddress prevAddr = activeTcpLocalAddress;
                 activeConnectionId = null;
@@ -767,6 +801,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
 
             void closeTransport() {
+                cancelReconnect();
                 cancelKeepalive();
                 InetSocketAddress prevAddr = activeTcpLocalAddress;
                 activeConnectionId = null;
@@ -1017,6 +1052,8 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
         RegistrationEvidence registerBindingDetailed(String bindingId, ObjectNode upper, long gen) {
             if (rtClosed.get() || registry.isNetworkDown(deviceId)) {
+                BindingSession interrupted = bindings.get(bindingId);
+                if (interrupted != null) interrupted.scheduleReconnect();
                 return new RegistrationEvidence("RECONNECTING", "NONE",
                         StrictJson.obj().put("code", "UNREACHABLE").put("message", "设备断网或已停止")
                                 .put("phase", "SIGNAL").put("retryable", true).put("next", "恢复网络后重试"),
@@ -1044,7 +1081,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             resolved.manualOff = false;
             bindings.put(bindingId, resolved);
-            return performRegisterDetailed(resolved, 3600, password);
+            var result = performRegisterDetailed(resolved, 3600, password);
+            if ("RECONNECTING".equals(result.state())) resolved.scheduleReconnect();
+            else if ("REJECTED".equals(result.state())) resolved.cancelReconnect();
+            return result;
         }
 
         void unregisterBinding(String bindingId, long gen) {
@@ -1057,6 +1097,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 return new RegistrationEvidence("MANUAL_OFF", "NONE", null, "LOCAL", null, 0, null, null);
             }
             bs.manualOff = true;
+            bs.cancelReconnect();
             bs.cancelKeepalive();
             stopDialogsForBinding(bindingId, "UNREGISTER");
             if (bs.registered && !rtClosed.get()) {
@@ -1265,14 +1306,15 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
         private boolean ensureTcpReadyForRegister(BindingSession bs) throws IOException {
             SipTcpTransport.TcpConnection conn = bs.tcpClient.ensureConnected();
-            boolean changed = !conn.connectionId().equals(bs.activeConnectionId);
-            if (changed) {
+            synchronized (bs) {
+                if (conn != bs.tcpClient.currentConnection()) throw new IOException("SIP TCP connection retired");
+                if (conn.connectionId().equals(bs.activeConnectionId)) return false;
                 bs.activeConnectionId = conn.connectionId();
                 bs.activeTcpLocalAddress = conn.localAddress();
                 bs.regCallId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
                 registry.registerGbDeviceTcpSource(deviceId, bs.peerId, this.generation, conn.localAddress());
+                return true;
             }
-            return changed;
         }
 
         private RegistrationEvidence performRegisterDetailed(BindingSession bs, int expires, String password) {
@@ -1347,8 +1389,14 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                         return new RegistrationEvidence("MANUAL_OFF", "NONE", null,
                                 "CONFIRMED", code, 0, upperObserved, capTranscript(transcript));
                     }
-                    bs.registered = true;
-                    scheduleKeepalive(bs);
+                    synchronized (bs) {
+                        if (bs.tcp() && bs.tcpClient.currentConnection() == null) {
+                            throw new IOException("SIP TCP connection closed during registration");
+                        }
+                        bs.cancelReconnect();
+                        bs.registered = true;
+                        scheduleKeepalive(bs);
+                    }
                     return new RegistrationEvidence("REGISTERED", bs.heartbeatPaused ? "PAUSED" : "FRESH", null,
                             "CONFIRMED", code, expires, upperObserved, capTranscript(transcript));
                 }
@@ -1528,19 +1576,22 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     || bindings.get(bs.bindingId) != bs) {
                 return;
             }
-            // Ignore stale disconnect callbacks if this binding already moved to a newer connection.
-            if (bs.activeConnectionId != null && !bs.activeConnectionId.equals(conn.connectionId())) {
-                return;
+            boolean wasRegistered;
+            synchronized (bs) {
+                // A late close for the previous connection must not cancel a successful retry.
+                if (!conn.connectionId().equals(bs.activeConnectionId)) return;
+                wasRegistered = bs.registered;
+                bs.registered = false;
+                bs.cancelKeepalive();
+                bs.activeConnectionId = null;
+                bs.activeTcpLocalAddress = null;
+                registry.unregisterGbDeviceTcpSource(deviceId, bs.peerId, this.generation, conn.localAddress());
             }
-            bs.registered = false;
-            bs.cancelKeepalive();
-            bs.activeConnectionId = null;
-            bs.activeTcpLocalAddress = null;
-            registry.unregisterGbDeviceTcpSource(deviceId, bs.peerId, this.generation, conn.localAddress());
             pending.values().forEach(tx -> {
                 if (conn.connectionId().equals(tx.connectionId())) tx.future().complete(null);
             });
             stopDialogsForBinding(bs.bindingId, "TCP_DISCONNECTED");
+            if (wasRegistered) bs.scheduleReconnect();
         }
 
         private void receiveLoop() {
@@ -1659,9 +1710,14 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             LoopbackSipSupport.ParsedXml xml = LoopbackSipSupport.parseManscdpXml(req.getRawContent());
             boolean query = "Query".equals(xml.root());
             boolean control = "Control".equals(xml.root()) && "DeviceControl".equals(xml.cmdType());
+            boolean ptz = control && xml.fields().containsKey("PTZCmd");
+            boolean channelQuery = query && ("PresetQuery".equals(xml.cmdType()) || "RecordInfo".equals(xml.cmdType()));
             String target = xml.deviceId();
-            if (bs == null || bridge == null || !target.equals(LoopbackSipSupport.requestUser(req))
-                    || !target.equals(LoopbackSipSupport.toUser(req))) {
+            String recipient = LoopbackSipSupport.requestUser(req);
+            // Some uppers route a channel MESSAGE to its registered device. Both SIP addresses
+            // must agree, and the XML channel still needs a unique grant on this binding.
+            if (bs == null || bridge == null || !Objects.equals(recipient, LoopbackSipSupport.toUser(req))
+                    || !(target.equals(recipient) || ((ptz || channelQuery) && bs.registeredId.equals(recipient)))) {
                 sendReply(SipRequestUtils.createResponse(403, req), src, conn);
                 return;
             }
@@ -1670,8 +1726,6 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 return;
             }
 
-            boolean ptz = control && xml.fields().containsKey("PTZCmd");
-            boolean channelQuery = query && ("PresetQuery".equals(xml.cmdType()) || "RecordInfo".equals(xml.cmdType()));
             String channelId = null;
             if (channelQuery || ptz) {
                 var grant = PeerProtocolGateway.ChannelGrant.resolve(bridge.grantedChannels(deviceId, bs.peerId), bs.registeredId, null, target);
@@ -1687,12 +1741,21 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
             String redactedReq = LoopbackSipSupport.redactSipMessage(req);
             if (query) {
+                GbRecordingWindow recording = null;
+                if ("RecordInfo".equals(xml.cmdType())) {
+                    try {
+                        recording = GbRecordingWindow.parse(xml.fields(), activeConfig.at("/clock/timeZone").asText("UTC"));
+                    } catch (java.time.DateTimeException invalidTime) {
+                        sendReply(SipRequestUtils.createResponse(400, req), src, conn);
+                        return;
+                    }
+                }
                 bridge.onInboundMessage(new InboundMessageEvent(
                         deviceId, bs.bindingId, bs.peerId, this.generation, bs.external,
                         xml.root(), xml.cmdType(), xml.sn(), target, channelId, 200,
                         src.getAddress().getHostAddress(), src.getPort(), redactedReq));
                 sendReply(SipRequestUtils.createResponse(200, req), src, conn);
-                String respXml = buildQueryResponseXml(xml, bs, bridge, channelId);
+                String respXml = buildQueryResponseXml(xml, bs, bridge, channelId, recording);
                 scheduler.execute(() -> sendMessageAndAwait(bs, respXml));
                 return;
             }
@@ -1722,7 +1785,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         }
 
         private String buildQueryResponseXml(LoopbackSipSupport.ParsedXml xml, BindingSession bs,
-                                             DeviceStateBridge bridge, String channelId) {
+                                             DeviceStateBridge bridge, String channelId, GbRecordingWindow recording) {
             String sn = xml.sn();
             String targetId = xml.deviceId();
             return switch (xml.cmdType()) {
@@ -1800,16 +1863,14 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     yield LoopbackSipSupport.manscdp("Response", "MobilePosition", sn, targetId, inner);
                 }
                 case "RecordInfo" -> {
-                    String start = xml.fields().getOrDefault("StartTime", Instant.now().minusSeconds(3600).toString());
-                    String end = xml.fields().getOrDefault("EndTime", Instant.now().toString());
-                    List<ObjectNode> segs = bridge.archiveSegments(deviceId, channelId, start, end);
+                    List<ObjectNode> segs = bridge.archiveSegments(deviceId, channelId, recording.start(), recording.end());
                     StringBuilder items = new StringBuilder();
                     for (ObjectNode s : segs) {
                         items.append("<Item>")
                                 .append(LoopbackSipSupport.xmlTag("DeviceID", targetId))
                                 .append(LoopbackSipSupport.xmlTag("Name", s.path("segmentId").asText()))
-                                .append(LoopbackSipSupport.xmlTag("StartTime", s.path("window").path("start").asText()))
-                                .append(LoopbackSipSupport.xmlTag("EndTime", s.path("window").path("end").asText()))
+                                .append(LoopbackSipSupport.xmlTag("StartTime", recording.format(s.at("/window/start").asText())))
+                                .append(LoopbackSipSupport.xmlTag("EndTime", recording.format(s.at("/window/end").asText())))
                                 .append("</Item>");
                     }
                     yield LoopbackSipSupport.manscdp("Response", "RecordInfo", sn, targetId,
@@ -1919,7 +1980,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             int localRtpPort = 0;
             if (!signalOnly) {
                 try {
-                    rtpSock = new DatagramSocket(new InetSocketAddress(InetAddress.getByName(rtpBindIp), 0));
+                    rtpSock = RtpSockets.bind(InetAddress.getByName(rtpBindIp), registry.policy());
                     rtpSock.connect(new InetSocketAddress(InetAddress.getByName(offer.host()), offer.port()));
                     registry.onSocketOpened();
                     localRtpPort = rtpSock.getLocalPort();

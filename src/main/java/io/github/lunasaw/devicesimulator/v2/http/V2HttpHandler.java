@@ -31,6 +31,14 @@ public final class V2HttpHandler {
     }
 
     public void handle(HttpExchange exchange, int port) throws IOException {
+        handle(exchange, port, false);
+    }
+
+    public void handleLanPage(HttpExchange exchange, int port) throws IOException {
+        handle(exchange, port, true);
+    }
+
+    private void handle(HttpExchange exchange, int port, boolean lanPage) throws IOException {
         Headers respHeaders = exchange.getResponseHeaders();
         respHeaders.set("Cache-Control", "no-store");
         respHeaders.set("X-Content-Type-Options", "nosniff");
@@ -43,7 +51,8 @@ public final class V2HttpHandler {
                 ? suppliedIdem : "err-" + UUID.randomUUID().toString().substring(0, 12);
 
         try {
-            security.checkLocalOriginAndAuth(exchange, port);
+            if (lanPage) security.checkLanOriginAndAuth(exchange, port);
+            else security.checkLocalOriginAndAuth(exchange, port);
             boolean isInstanceGet = "GET".equals(method) && "/sim/v2/instance".equals(rawPath);
             security.checkRunId(exchange, !isInstanceGet);
 

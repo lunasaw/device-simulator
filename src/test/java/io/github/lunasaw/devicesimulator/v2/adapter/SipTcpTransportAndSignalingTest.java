@@ -642,13 +642,16 @@ class SipTcpTransportAndSignalingTest {
                 }, null)) {
             srvRef.set(server);
             server.start();
+            int fixedPort = findFreePort();
             try (SipTcpTransport.SipTcpClient client = new SipTcpTransport.SipTcpClient(
-                    "iso-cli", "127.0.0.1", "127.0.0.1", server.localPort(), 1L, unitReg,
+                    "iso-cli", "127.0.0.1", fixedPort, "127.0.0.1", server.localPort(), 1L, unitReg,
                     SipTcpTransport.DEFAULT_MAX_FRAME_BYTES, 1500,
                     (conn, frame) -> clientFrames.add(conn.connectionId()),
                     conn -> disconnectCalls.incrementAndGet())) {
                 SipTcpTransport.TcpConnection c1 = client.ensureConnected();
                 SipTcpTransport.TcpConnection c2 = client.reconnect();
+                assertThat(c1.localAddress().getPort()).isEqualTo(fixedPort);
+                assertThat(c2.localAddress()).isEqualTo(c1.localAddress());
                 assertThat(c2.connectionId()).isNotEqualTo(c1.connectionId());
                 assertThat(c2.epoch()).isGreaterThan(c1.epoch());
                 // Closing c1 (already retired) must NOT trigger disconnect on c2 or close c2!
@@ -670,6 +673,10 @@ class SipTcpTransportAndSignalingTest {
             appReg = app.adapterBundle().registry();
             var extSrvRef = new java.util.concurrent.atomic.AtomicReference<SipTcpTransport.SipTcpServer>();
             AtomicInteger extAuthSteps = new AtomicInteger();
+            AtomicInteger registeredPort = new AtomicInteger();
+            var restarting = new java.util.concurrent.atomic.AtomicBoolean();
+            var duringRestart = new CountDownLatch(1);
+            var afterManualOff = new CountDownLatch(1);
             try (SipTcpTransport.SipTcpServer fakeExtUpper = new SipTcpTransport.SipTcpServer(
                     "ext-upper-tcp", "127.0.0.1", 0, 1L, new LoopbackProtocolRegistry(new DeploymentPolicy(props), props, null),
                     SipTcpTransport.DEFAULT_MAX_FRAME_BYTES,
@@ -677,6 +684,13 @@ class SipTcpTransportAndSignalingTest {
                         try {
                             SIPMessage msg = LoopbackSipSupport.parseSip(frame, frame.length);
                             if (msg instanceof Request req && Request.REGISTER.equals(req.getMethod())) {
+                                if (restarting.get()) {
+                                    duringRestart.countDown();
+                                    conn.close();
+                                    return;
+                                }
+                                if (extAuthSteps.get() >= 4) afterManualOff.countDown();
+                                registeredPort.set(conn.remoteAddress().getPort());
                                 ViaHeader via = (ViaHeader) req.getHeader(ViaHeader.NAME);
                                 assertThat(via.getTransport()).isEqualToIgnoringCase("TCP");
                                 assertThat(((SipURI) req.getRequestURI()).getTransportParam()).isEqualToIgnoringCase("tcp");
@@ -708,13 +722,49 @@ class SipTcpTransportAndSignalingTest {
                 ObjectNode devReq = obj().put("templateId", "fixed").put("startNow", true);
                 devReq.putObject("overrides").putArray("protocols").add("GB28181");
                 devReq.withObject("/overrides").putArray("uppers").addObject().put("peerId", extUpperId).put("transport", "TCP");
+                int sipPort = findFreePort();
+                devReq.withObject("/overrides").putObject("network").put("mode", "SHARED_IP").put("sipPort", sipPort);
                 String devId = app.devices().createDeviceDirectly(SCENE, devReq, null);
 
                 ObjectNode devView = app.devices().getDevice(SCENE, devId);
                 assertThat(devView.at("/status/bindings/0/state").asText()).isEqualTo("REGISTERED");
                 assertThat(devView.at("/status/bindings/0/transport").asText()).isEqualTo("TCP");
                 assertThat(extAuthSteps.get()).isEqualTo(2); // 401 challenge + 200 OK over real SIP TCP
+                assertThat(registeredPort.get()).isEqualTo(sipPort);
                 assertThat(app.ports().listPorts("127.0.0.1", null, "UDP")).isEmpty();
+
+                String bindingId = devView.at("/status/bindings/0/bindingId").asText();
+                var gateway = (LoopbackDeviceProtocolGateway) app.adapterBundle().deviceGateway();
+                String original = gateway.activeTcpConnectionId(devId, bindingId);
+                restarting.set(true);
+                fakeExtUpper.closeAllConnections();
+                assertThat(duringRestart.await(4, TimeUnit.SECONDS)).isTrue();
+                awaitCondition(() -> app.devices().getDevice(SCENE, devId)
+                        .at("/status/bindings/0/state").asText().equals("RECONNECTING"), 4000);
+                restarting.set(false);
+                awaitCondition(() -> extAuthSteps.get() == 4 && app.devices().getDevice(SCENE, devId)
+                        .at("/status/bindings/0/state").asText().equals("REGISTERED"), 6000);
+                assertThat(registeredPort.get()).isEqualTo(sipPort);
+                assertThat(gateway.activeTcpConnectionId(devId, bindingId)).isNotBlank().isNotEqualTo(original);
+
+                fakeExtUpper.closeAllConnections();
+                awaitCondition(() -> !gateway.isTcpConnected(devId, bindingId), 3000);
+                var off = awaitOp(app, app.devices().registration(app.operations(), "external-off", "external-off-fp",
+                        SCENE, devId, bindingId, obj().put("action", "UNREGISTER")));
+                assertThat(off.path("state").asText()).isEqualTo("SUCCEEDED");
+                assertThat(afterManualOff.await(1500, TimeUnit.MILLISECONDS)).isFalse();
+                assertThat(app.devices().getDevice(SCENE, devId).at("/status/bindings/0/state").asText()).isEqualTo("MANUAL_OFF");
+
+                ObjectNode optOut = devReq.deepCopy();
+                ((ObjectNode) optOut.at("/overrides/uppers/0")).put("reconnect", false);
+                optOut.withObject("/overrides/network").remove("sipPort");
+                String another = app.devices().createDeviceDirectly(SCENE, optOut, null);
+                assertThat(app.devices().getDevice(SCENE, another).at("/status/bindings/0/state").asText()).isEqualTo("REGISTERED");
+                int beforeDrop = extAuthSteps.get();
+                fakeExtUpper.closeAllConnections();
+                awaitCondition(() -> app.devices().getDevice(SCENE, another)
+                        .at("/status/bindings/0/state").asText().equals("IDLE"), 3500);
+                assertThat(extAuthSteps.get()).isEqualTo(beforeDrop);
             }
         }
         assertThat(appReg.openSocketCount()).isZero();

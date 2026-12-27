@@ -525,6 +525,7 @@ final class SipTcpTransport {
     static final class SipTcpClient implements AutoCloseable {
         private final String ownerId;
         private final String bindIp;
+        private final int sourcePort;
         private final String remoteHost;
         private final int remotePort;
         private final long ownerGeneration;
@@ -543,7 +544,16 @@ final class SipTcpTransport {
                      LoopbackProtocolRegistry registry, int maxFrameBytes, int connectTimeoutMs,
                      BiConsumer<TcpConnection, byte[]> onFrame,
                      Consumer<TcpConnection> onDisconnect) {
+            this(ownerId, bindIp, 0, remoteHost, remotePort, ownerGeneration, registry, maxFrameBytes,
+                    connectTimeoutMs, onFrame, onDisconnect);
+        }
+
+        SipTcpClient(String ownerId, String bindIp, int sourcePort, String remoteHost, int remotePort, long ownerGeneration,
+                     LoopbackProtocolRegistry registry, int maxFrameBytes, int connectTimeoutMs,
+                     BiConsumer<TcpConnection, byte[]> onFrame,
+                     Consumer<TcpConnection> onDisconnect) {
             this.ownerId = Objects.requireNonNull(ownerId);
+            this.sourcePort = sourcePort;
             this.bindIp = (bindIp == null || bindIp.isBlank()) ? "127.0.0.1" : bindIp.strip();
             this.remoteHost = Objects.requireNonNull(remoteHost).strip();
             this.remotePort = remotePort;
@@ -579,7 +589,14 @@ final class SipTcpTransport {
 
                 Socket sock = new Socket();
                 try {
-                    if (shouldBindLocal(bindIp, remoteHost)) {
+                    if (sourcePort > 0) {
+                        // A simulator with one fixed outbound endpoint reuses the same four-tuple after
+                        // unregister/restart. Retire the old connection without leaving it in TIME_WAIT.
+                        sock.setReuseAddress(true);
+                        sock.setSoLinger(true, 0);
+                        InetAddress source = shouldBindLocal(bindIp, remoteHost) ? InetAddress.getByName(bindIp) : null;
+                        sock.bind(new InetSocketAddress(source, sourcePort));
+                    } else if (shouldBindLocal(bindIp, remoteHost)) {
                         sock.bind(new InetSocketAddress(InetAddress.getByName(bindIp), 0));
                     }
                     sock.setTcpNoDelay(true);

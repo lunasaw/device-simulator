@@ -3063,7 +3063,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             int localRtpPort = 0;
             if (!signalOnly) {
                 try {
-                    rtpSock = new DatagramSocket(new InetSocketAddress(InetAddress.getByName(rtpBindIp), 0));
+                    rtpSock = RtpSockets.bind(InetAddress.getByName(rtpBindIp), registry.policy());
                     rtpSock.connect(new InetSocketAddress(InetAddress.getByName(offer.host()), offer.port()));
                     registry.onSocketOpened();
                     localRtpPort = rtpSock.getLocalPort();

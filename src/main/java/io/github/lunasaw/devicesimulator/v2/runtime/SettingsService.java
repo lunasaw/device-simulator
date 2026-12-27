@@ -20,6 +20,7 @@ public final class SettingsService {
     private final Path file;
     private final InstanceRuntime runtime;
     private final PlanEngine plans;
+    private final DeploymentPolicy.ListenerRange listenerRange;
     private final Consumer<ObjectNode> runtimeApplier;
     private volatile Consumer<ObjectNode> dynamicRuntimeApplier;
     private volatile java.util.function.Function<ObjectNode, List<ObjectNode>> settingsValidator;
@@ -31,6 +32,12 @@ public final class SettingsService {
 
     public SettingsService(V2FileStore store, InstanceRuntime runtime, PlanEngine plans,
                            Consumer<ObjectNode> runtimeApplier) {
+        this(store, runtime, plans, runtimeApplier, null);
+    }
+
+    public SettingsService(V2FileStore store, InstanceRuntime runtime, PlanEngine plans,
+                           Consumer<ObjectNode> runtimeApplier, DeploymentPolicy.ListenerRange listenerRange) {
+        this.listenerRange = listenerRange;
         this.store = store;
         this.file = store.resolve("settings.json");
         this.runtime = runtime;
@@ -43,6 +50,9 @@ public final class SettingsService {
         ObjectNode persisted = store.readObject(file);
         if (persisted == null) {
             ObjectNode defaults = defaultSettings();
+            if (listenerRange != null) {
+                defaults.put("portFirst", listenerRange.first()).put("portLast", listenerRange.last());
+            }
             this.active = defaults.deepCopy();
             this.saved = defaults.deepCopy();
             this.revision = 1L;
@@ -285,6 +295,10 @@ public final class SettingsService {
         List<ObjectNode> issues = new ArrayList<>();
         int p1 = cfg.path("portFirst").asInt();
         int p2 = cfg.path("portLast").asInt();
+        if (listenerRange != null && (p1 < listenerRange.first() || p2 > listenerRange.last())) {
+            issues.add(V2Exception.invalidInput("端口池须在部署监听范围 " + listenerRange.first()
+                    + "-" + listenerRange.last() + " 内", "/config/portFirst").toIssueNode());
+        }
         if (p1 >= p2) {
             issues.add(V2Exception.invalidInput("portFirst 必须小于 portLast", "/config/portFirst").toIssueNode());
         }
