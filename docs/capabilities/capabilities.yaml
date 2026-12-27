@@ -3782,11 +3782,19 @@ peer_lab:
   - remoteDevice
   - configureDevice
   status: 已实现，待独立 QA
-  positive: 设备级查询在无通道时按绑定设备编码寻址；通道级录像/预置位查询、云台控制与重启仅通过当前有效绑定的共享别名触达对应物理通道，数字预置位指令保留动作与槽位。Voglander 使用设备地址并在 XML 指定通道时，仅路由到唯一已授权通道。无偏移的录像检索按设备时区转换。
+  positive: 设备级查询在无通道时按绑定设备编码寻址；通道级录像/预置位查询、云台控制与重启仅通过当前有效绑定的共享别名触达对应物理通道，数字预置位指令保留动作与槽位。Voglander 使用设备地址并在 XML 指定通道时，仅路由到唯一已授权通道。无偏移的录像检索按设备时区转换。单通道球机支持按设备编码查询预置位、录像与报警，支持 BASIC、VIDEO、AUDIO 分项读取、控制应答、三类订阅同对话续订和撤销。复位后按原报警时间查询。
   negative: 缺映射、重复编码、重复通道、未授权/已撤权、未注册绑定、变更别名、错误来源上级以及无法单指令编码的 GOTO/CRUISE/非法预置位均在派发前拒绝且不误发 STOP 或改写设备状态
-  limit: 仅验证隔离回环网关下的国标通道与指令校验，多上级级联媒体转发在 Phase 3 交付
+  limit: 设备编码不能替多通道设备选路。手动录像为模拟器进程内的时段索引，位置使用已配置的模拟轨迹。
   tests:
     io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#platformCanAddressTheDeviceAndControlAnExplicitlyGrantedChannel: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#deviceScopedCameraQueriesReadOnlyItsSingleGrantedChannel: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#configDownloadsCarryTheRequestedSectionOrAnExplicitError: 4
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#externalSubscriptionRenewsTheSameDialogAndCancelsItsTask: 3
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#alarmHistoryUsesOriginalEventTimeAfterReset: 1
+    io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#cameraRecordAndResetAffectOnlyTheGrantedChannel: 1
+    io.github.lunasaw.devicesimulator.v2.domain.DeviceDetailPhysicalTest#recordingStartsOnceEndsOnceAndIsQueryableWithinItsOwnWindow: 1
+    io.github.lunasaw.devicesimulator.v2.domain.DeviceDetailPhysicalTest#resetPreservesHistoryAndDoesNotClearUnselectedAlarms: 1
+    io.github.lunasaw.devicesimulator.v2.domain.DeviceDetailPhysicalTest#physicalStateIdentifiesDiagonalTravelAndZoom: 1
     io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#deviceAddressCannotSelectAnUnsharedChannel: 4
     io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#platformQueriesRecordsInDeviceLocalTimeViaItsRegisteredAddress: 1
     io.github.lunasaw.devicesimulator.v2.adapter.LocalGbChannelRoutingTest#onlyTheGrantedChannelCanSupplyQueryResults: 2
@@ -4740,12 +4748,14 @@ peer_lab:
   - timeline
   - extract
   status: 已实现，待独立 QA
-  positive: 外部入站 INVITE 创建 EXTERNAL_INBOUND 系统操作与会话，零/多视图共享同一事实且省略任意 labId 绑定；重传幂等去重、ACK 前静默、ACK 后 ACTIVE 实报发送统计并标记外部接收 receiverObservation=UNAVAILABLE 与 extract(PLATFORM/EXTERNAL)；C3/C6 本地接收端按上级获准 bindIp 实收 PS/RTP 与 DEMUX 且不伪造解码
+  positive: 外部入站 INVITE 创建 EXTERNAL_INBOUND 系统操作与会话，零/多视图共享同一事实且省略任意 labId 绑定；重传幂等去重、ACK 前静默、ACK 后 ACTIVE 实报发送统计并标记外部接收 receiverObservation=UNAVAILABLE 与 extract(PLATFORM/EXTERNAL)；C3/C6 本地接收端按上级获准 bindIp 实收 PS/RTP 与 DEMUX。外部上级的 Broadcast 由设备反向呼叫，Talk 按方向收发。仅将实收并解码的 PCMA 计为接收证据
   negative: 外部上级视图主动 play 返回 422 ROLE_MISMATCH；早期 CANCEL 与 ACK 超时释放预留，已成立对话忽略迟到 CANCEL；未获准 SDP 目标、错源/未注册/未授权/旧代请求一律拒绝；BYE、撤权与停机幂等释放
-  limit: 内置 UDP 隔离回环与内存统计验证，不含 ZLM 引擎或真实浏览器解码呈现
+  limit: 内置 UDP 与内存统计，PCMA 验证到媒体接收及解码，不含实体扬声器、麦克风或浏览器呈现
   tests:
     io.github.lunasaw.devicesimulator.v2.adapter.V2LoopbackProtocolClosedLoopTest#externalUpperRoleMismatchAndRealInboundInviteAckBye: 1
     io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#ackTimeoutEndsNegotiatingReservationAndReleasesSocket: 1
+    io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#externalAudioCountsOnlyReceivedPcmaAndHonoursDirection: 1
+    io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#broadcastRequiresBoundSourceAndAnswersWithReversePcma: 1
     io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#c3ExternalRegisteredDeviceMediaUsesUpperBindIpAndRecordsRealFirstPacketAndDemuxWithoutFakeDecode: 1
     io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#earlyCancelReleasesReservationWhileLateCancelAfterAckNeverStopsActiveSession: 1
     io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#inviteRetransmissionIsIdempotentAndNeverCreatesDuplicateOperationOrSession: 1

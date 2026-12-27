@@ -48,6 +48,19 @@ public final class DeviceService {
         final List<String> activeFaultIds = new ArrayList<>();
         final Set<String> activeSessionIds = new LinkedHashSet<>();
         final Map<String, List<ObjectNode>> alarmsByChannel = new LinkedHashMap<>();
+        // Manual simulated footage is per physical channel, independent of archive template windows.
+        final Map<String, Instant> recordingStarts = new LinkedHashMap<>();
+        final Map<String, List<ManualClip>> recordings = new LinkedHashMap<>();
+        record ManualClip(Instant start, Instant end) {}
+
+        void finishRecording(String channelId, Instant now) {
+            Instant start = recordingStarts.remove(channelId);
+            if (start != null && now.isAfter(start)) {
+                recordings.computeIfAbsent(channelId, key -> new ArrayList<>()).add(new ManualClip(start, now));
+            }
+            channels.get(channelId).put("recording", false);
+        }
+
         ObjectNode position;
         ObjectNode trajectory;
         ObjectNode lastIssue;
@@ -81,7 +94,7 @@ public final class DeviceService {
                         .put("channelId", cid)
                         .put("online", "ON".equals(power) && ch.path("enabled").asBoolean(true))
                         .put("activeStreams", existing == null ? 0 : existing.path("activeStreams").asInt(0))
-                        .put("recording", false);
+                        .put("recording", recordingStarts.containsKey(cid));
                 st.set("source", ch.path("source").deepCopy());
                 ArrayNode caps = st.putArray("capabilities");
                 ch.path("capabilities").forEach(caps::add);
@@ -99,6 +112,8 @@ public final class DeviceService {
                 }
                 channels.put(cid, st);
             }
+            recordingStarts.keySet().retainAll(channels.keySet());
+            recordings.keySet().retainAll(channels.keySet());
             if (active.has("track") && active.path("track").path("points").size() > 0) {
                 JsonNode p0 = active.path("track").path("points").get(0);
                 if (position == null) position = (ObjectNode) p0.deepCopy();
@@ -2062,6 +2077,7 @@ public final class DeviceService {
             rec.onvifState = "STOPPED";
             authorityObserver.accept(AuthorityChange.protocol(rec.sceneId, "ONVIF", rec.deviceId));
         }
+        for (String id : List.copyOf(rec.recordingStarts.keySet())) rec.finishRecording(id, Instant.now());
         rec.power = "OFF";
         rec.listenerPorts.clear();
         for (ObjectNode st : rec.channels.values()) st.put("online", false);

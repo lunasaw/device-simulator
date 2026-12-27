@@ -2,7 +2,7 @@
 
 由 [capabilities.yaml](../capabilities/capabilities.yaml) 顶层 `peer_lab` 生成，修改源后请重新生成。本视图与原 204 条设备 Mock 归档、27 组设备矩阵相互独立，不代表协议联调或独立 QA 签收。
 
-当前共登记 **31** 项分阶段能力，关联 **489** 个去重 JUnit 测试方法（共 **819** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+当前共登记 **31** 项分阶段能力，关联 **499** 个去重 JUnit 测试方法（共 **834** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
 
 | 当前状态 | 条数 |
 | --- | --- |
@@ -37,7 +37,7 @@
 | `PL-003` 关系方向投影、多维过滤与显式配对冲突 | PAIR | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `relations`、`labs`、`sessions`、`subscriptions`、`quickPair` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/RelationIndex.java` | 已实现，待独立 QA | [TC-PL-003](../acceptance/peer-lab-cases.md#tc-pl-003)（6 方法 / 14 次） |
 | `PL-004` 去除协议无应答与无路由伪造成功 | HONESTY | C1、C2、C3、C4、C5、C6、C7a、C7b | `query`、`queryResult`、`remotePtz`、`remoteDevice`、`play`、`stopSession`、`timeline`、`extract` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-004](../acceptance/peer-lab-cases.md#tc-pl-004)（12 方法 / 20 次） |
 | `PL-005` 去除媒体与回放伪造计数并保留真实观测边界 | HONESTY | C1、C2、C3、C4、C6、C7a、C7b、C8 | `play`、`session`、`playbackControl`、`stopSession`、`localPlayback`、`exportHistory` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackMediaSessionGateway.java` | 已实现，待独立 QA | [TC-PL-005](../acceptance/peer-lab-cases.md#tc-pl-005)（42 方法 / 66 次） |
-| `PL-006` 本地国标通道授权路由与指令严格校验 | HONESTY | C1、C4 | `query`、`queryResult`、`remotePtz`、`remoteDevice`、`configureDevice` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackDeviceProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-006](../acceptance/peer-lab-cases.md#tc-pl-006)（22 方法 / 74 次） |
+| `PL-006` 本地国标通道授权路由与指令严格校验 | HONESTY | C1、C4 | `query`、`queryResult`、`remotePtz`、`remoteDevice`、`configureDevice` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackDeviceProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-006](../acceptance/peer-lab-cases.md#tc-pl-006)（30 方法 / 87 次） |
 | `PL-007` 目标能力预检、版本/Profile 约束与无探测隔离 | CAP | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `capabilities`、`openLab`、`quickPair`、`play`、`query`、`peerPower`、`discover` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/TargetCapabilities.java` | 已实现，待独立 QA | [TC-PL-007](../acceptance/peer-lab-cases.md#tc-pl-007)（20 方法 / 36 次） |
 | `PL-008` 本地 GB_UPPER 配置、监听端口分配与失败回滚 | UPPER | C1、C3、C4、C6 | `createPeer`、`configurePeer`、`applyPeer`、`deletePeer`、`peerPower`、`peer`、`peers`、`configureSettings`、`applySettings`、`runScene` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerService.java` | 已实现，待独立 QA | [TC-PL-008](../acceptance/peer-lab-cases.md#tc-pl-008)（42 方法 / 51 次） |
 | `PL-009` 本地 GB_UPPER 鉴权模式、准入清单与应答策略 | UPPER | C1、C3、C4、C6 | `createPeer`、`configurePeer`、`applyPeer`、`peerPower`、`credentials` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerConfiguration.java` | 已实现，待独立 QA | [TC-PL-009](../acceptance/peer-lab-cases.md#tc-pl-009)（18 方法 / 28 次） |
@@ -60,7 +60,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `PL-022` 动态外部注册生命周期、三互斥国标直连与幂等保存 | LEASE | C2、C3、C5、C6 | `createPeer`、`configurePeer`、`deletePeer`、`registrations`、`openLab`、`registration` | `src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerService.java` | 已实现，待独立 QA | [TC-PL-022](../acceptance/peer-lab-cases.md#tc-pl-022)（7 方法 / 7 次） |
 | `PL-023` 多批 Catalog 汇集、租约目录缓存与 C3/C6 外部被管端控制 | LEASE | C3、C6 | `query`、`queryResult`、`remotePtz`、`remoteDevice`、`registrations` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-023](../acceptance/peer-lab-cases.md#tc-pl-023)（3 方法 / 3 次） |
-| `PL-024` 外部入站操作/会话归属、授权本地 UDP 收发与 §8.3 双向断言 | IN | C1、C2、C3、C6 | `play`、`stopSession`、`session`、`sessions`、`operation`、`byRequest`、`timeline`、`extract` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabService.java` | 已实现，待独立 QA | [TC-PL-024](../acceptance/peer-lab-cases.md#tc-pl-024)（9 方法 / 9 次） |
+| `PL-024` 外部入站操作/会话归属、授权本地 UDP 收发与 §8.3 双向断言 | IN | C1、C2、C3、C6 | `play`、`stopSession`、`session`、`sessions`、`operation`、`byRequest`、`timeline`、`extract` | `src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabService.java` | 已实现，待独立 QA | [TC-PL-024](../acceptance/peer-lab-cases.md#tc-pl-024)（11 方法 / 11 次） |
 | `PL-025` Web2 双栏自适应实验室、外部国标直连与动态注册交互 | WEB2 | C1、C2、C3、C4、C5、C6、C7a、C7b、C8 | `createPeer`、`configurePeer`、`registrations`、`openLab`、`labView`、`session`、`sessions`、`previewLease`、`closeLab`、`stopSession` | `web/src/views/lab/ProtocolLabView.vue` | 已实现，待独立 QA | [TC-PL-025](../acceptance/peer-lab-cases.md#tc-pl-025)（3 方法 / 3 次） |
 
 ## Phase 2B · 2 项

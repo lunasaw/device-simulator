@@ -239,6 +239,26 @@ public final class V2Application implements AutoCloseable {
             }
 
             @Override
+            public boolean applyProtocolRecording(String deviceId, String channelId, boolean start) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                return sid != null && physical.record(sid, deviceId, channelId, start);
+            }
+
+            @Override
+            public List<ObjectNode> channelAlarms(String deviceId, String channelId) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                return sid == null ? List.of() : physical.alarmHistory(sid, deviceId, channelId);
+            }
+
+            @Override
+            public boolean resetAlarms(String deviceId, String channelId, java.util.Set<String> ids) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                if (sid == null) return false;
+                physical.resetAlarms(sid, deviceId, channelId, ids);
+                return true;
+            }
+
+            @Override
             public void applyProtocolClock(String deviceId, String isoUtc) {
                 // Device clock offset mutation kept isolated to device active clock
             }
@@ -282,6 +302,11 @@ public final class V2Application implements AutoCloseable {
             @Override
             public void onInboundSenderProgress(DeviceProtocolGateway.InboundSenderStats stats) {
                 labs.onInboundSenderProgress(stats, ops);
+            }
+
+            @Override
+            public void onInboundAudio(DeviceProtocolGateway.InboundAudioStats stats) {
+                labs.onInboundAudio(stats, ops);
             }
 
             @Override

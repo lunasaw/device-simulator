@@ -82,6 +82,7 @@ public final class LabService {
             long deviceGeneration,
             String uniqueLabId,
             boolean signalOnly,
+            boolean reverse,
             String mediaType,
             String stream,
             String correlation,
@@ -1816,7 +1817,7 @@ public final class LabService {
         InboundDialogState state = new InboundDialogState(
                 sessionId, opId, reqId, sceneId, managedKind, event.deviceId(), event.peerId(), event.bindingId(),
                 event.channelId(), event.channelGbId(), event.dialogKey(), event.deviceGeneration(),
-                uniqueLabId, event.signalOnly(), event.mediaType(), event.stream(), correlation, evIds);
+                uniqueLabId, event.signalOnly(), event.reverse(), event.mediaType(), event.stream(), correlation, evIds);
 
         var scope = new ProtocolOwnership.Scope(sceneId, "GB28181", event.deviceId(), event.peerId(),
                 event.channelId(), null, event.bindingId(), event.deviceGeneration(), 0L, event.channelGbId());
@@ -1830,7 +1831,7 @@ public final class LabService {
         fields.add(StrictJson.obj().put("key", "mediaType").put("value", event.mediaType()));
         fields.add(StrictJson.obj().put("key", "ssrc").put("value", String.format("%010d", event.ssrc())));
         String evId = timeline.append(sceneId, actor, target, "RECEIVED", "SIP",
-                "Inbound INVITE (" + event.mediaType() + (event.stream() != null ? " " + event.stream() : "") + ")",
+                (event.reverse() ? "200 OK for reverse INVITE (" : "Inbound INVITE (") + event.mediaType() + (event.stream() != null ? " " + event.stream() : "") + ")",
                 "SIGNAL", opId, uniqueLabId, sessionId, event.bindingId(), null, null,
                 correlation, event.rawRedacted(), 0L, fields,
                 new TimelineService.Context(null, null, event.deviceGeneration(), 0L, null,
@@ -1904,8 +1905,9 @@ public final class LabService {
 
         ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
         ObjectNode target = dlg.channelTarget();
-        String evId = timeline.append(dlg.sceneId(), actor, target, "RECEIVED", "SIP",
-                "Inbound ACK -> ACTIVE", "SIGNAL", dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(),
+        String evId = timeline.append(dlg.sceneId(), dlg.reverse() ? target : actor, dlg.reverse() ? actor : target,
+                dlg.reverse() ? "SENT" : "RECEIVED", "SIP",
+                dlg.reverse() ? "Reverse ACK -> ACTIVE" : "Inbound ACK -> ACTIVE", "SIGNAL", dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(),
                 dlg.bindingId(), null, null, dlg.correlation(), event.rawRedacted(), 0L, List.of(),
                 new TimelineService.Context(null, null, dlg.deviceGeneration(), 0L, null,
                         "EXTERNAL_INBOUND", null, null));
@@ -1915,6 +1917,48 @@ public final class LabService {
         res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", dlg.sessionId()).put("sceneId", dlg.sceneId()));
         ops.updateInboundOperation(dlg.operationId(), opState, "APPLIED", stages, List.of(res),
                 opIssue, opIssue == null, null, Map.of());
+    }
+
+    public void onInboundAudio(DeviceProtocolGateway.InboundAudioStats stats, OperationEngine ops) {
+        if (stats == null || stats.packets() <= 0 || stats.bytes() <= 0) return;
+        InboundDialogState dlg = inboundByDialog.get(stats.dialogKey());
+        if (dlg == null || dlg.deviceGeneration() != stats.deviceGeneration() || !dlg.deviceId().equals(stats.deviceId())
+                || !("BROADCAST".equals(dlg.mediaType()) || "TALK".equals(dlg.mediaType()))) return;
+        ObjectNode sess = sessions.get(dlg.sessionId());
+        if (sess == null) return;
+        synchronized (sess) {
+            if (!"ACTIVE".equals(sess.path("state").asText())) return;
+            boolean first = !sess.has("receiver");
+            ObjectNode receiver = first ? sess.putObject("receiver") : (ObjectNode) sess.get("receiver");
+            receiver.put("packets", stats.packets()).put("bytes", stats.bytes())
+                    .put("kbps", (long) (stats.bytes() * 8.0 / Math.max(20L, stats.elapsedMs() + 20L)))
+                    .put("decodedFrames", stats.packets()).put("levelDbfs", stats.levelDbfs());
+            if (!first) return;
+            String now = StrictJson.nowUtc();
+            receiver.put("firstPacketAt", now).put("firstFrameAt", now);
+            sess.put("receiverObservation", "OBSERVED");
+            sess.remove("issue");
+            // A simulated speaker consumes PCMA without playing it on the host.
+            List<ObjectNode> stages = List.of(
+                    StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED"),
+                    StrictJson.obj().put("phase", "SEND").put("state", "SUCCEEDED"),
+                    StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SUCCEEDED"),
+                    StrictJson.obj().put("phase", "DECODE").put("state", "SUCCEEDED"),
+                    StrictJson.obj().put("phase", "PRESENT").put("state", "SKIPPED"));
+            ArrayNode stageList = sess.putArray("stages");
+            stages.forEach(s -> stageList.add(s.deepCopy()));
+            ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
+            res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", dlg.sessionId()).put("sceneId", dlg.sceneId()));
+            ops.updateInboundOperation(dlg.operationId(), "SUCCEEDED", "APPLIED", stages, List.of(res),
+                    null, true, null, Map.of());
+        }
+        ObjectNode actor = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
+        String evId = timeline.append(dlg.sceneId(), actor, dlg.channelTarget(), "RECEIVED", "RTP",
+                "PCMA/8000 decoded", "DECODE", dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(), dlg.bindingId(),
+                null, null, dlg.correlation(), null, stats.elapsedMs(), List.of(
+                        StrictJson.obj().put("key", "levelDbfs").put("value", String.valueOf(stats.levelDbfs()))),
+                new TimelineService.Context(null, null, dlg.deviceGeneration(), 0L, null, "EXTERNAL_INBOUND", null, null));
+        synchronized (dlg.evidenceIds()) { dlg.evidenceIds().add(evId); }
     }
 
     public void onInboundSenderProgress(DeviceProtocolGateway.InboundSenderStats stats, OperationEngine ops) {
@@ -1935,7 +1979,7 @@ public final class LabService {
                     .put("packets", stats.sentPackets())
                     .put("bytes", stats.sentBytes())
                     .put("kbps", kbps));
-            sess.remove("receiver");
+            if (sess.has("receiver")) return;
             sess.put("receiverObservation", "UNAVAILABLE");
             if (firstSend) {
                 opIssue = StrictJson.obj().put("code", "OBSERVATION_MISSING")
@@ -1951,7 +1995,7 @@ public final class LabService {
             ObjectNode target = dlg.channelTarget();
             ObjectNode peer = StrictJson.obj().put("kind", "PEER").put("id", dlg.peerId()).put("sceneId", dlg.sceneId());
             String evId = timeline.append(dlg.sceneId(), target, peer, "SENT", "RTP",
-                    "Outbound PS/RTP (" + stats.sentPackets() + " packets)", "SEND",
+                    ("TALK".equals(dlg.mediaType()) ? "Outbound PCMA/RTP (" : "Outbound PS/RTP (") + stats.sentPackets() + " packets)", "SEND",
                     dlg.operationId(), dlg.uniqueLabId(), dlg.sessionId(), dlg.bindingId(), null, null,
                     dlg.correlation(), null, stats.elapsedMs(),
                     List.of(StrictJson.obj().put("key", "packets").put("value", String.valueOf(stats.sentPackets())),
@@ -1962,8 +2006,12 @@ public final class LabService {
 
             ObjectNode res = StrictJson.obj().put("state", "UNCONFIRMED").put("effect", "APPLIED");
             res.set("target", StrictJson.obj().put("kind", "SESSION").put("id", dlg.sessionId()).put("sceneId", dlg.sceneId()));
-            ops.updateInboundOperation(dlg.operationId(), "UNCONFIRMED", "APPLIED", stages, List.of(res),
-                    opIssue, false, null, Map.of());
+            synchronized (sess) {
+                if (!sess.has("receiver") && "ACTIVE".equals(sess.path("state").asText())) {
+                    ops.updateInboundOperation(dlg.operationId(), "UNCONFIRMED", "APPLIED", stages, List.of(res),
+                            opIssue, false, null, Map.of());
+                }
+            }
         }
     }
 

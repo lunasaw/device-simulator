@@ -44,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -68,6 +69,7 @@ import java.util.function.Consumer;
  */
 public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGateway {
     private static final int SIP_TX_TIMEOUT_MS = 2000;
+    private static final int REGISTRATION_SECONDS = 3600;
     private static final int KEEPALIVE_PERIOD_MS = 3000;
 
     private final LoopbackProtocolRegistry registry;
@@ -714,6 +716,19 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             volatile boolean manualOff;
             volatile boolean heartbeatPaused;
             volatile ScheduledFuture<?> keepaliveTask;
+            final AtomicBoolean broadcastPending = new AtomicBoolean();
+            final Map<String, GbDeviceSubscription> subscriptions = new ConcurrentHashMap<>();
+
+            void releaseSubscriptions() {
+                subscriptions.values().forEach(GbDeviceSubscription::cancel);
+                subscriptions.clear();
+            }
+
+            GbDeviceSubscription alarmSubscription(String channelCode) {
+                return subscriptions.values().stream().filter(sub -> "Alarm".equals(sub.kind) && sub.active(System.nanoTime())
+                        && (registeredId.equals(sub.target) || channelCode.equals(sub.target))).findFirst().orElse(null);
+            }
+
             private ScheduledFuture<?> retryTask;
             private volatile long retryTicket;
             private int retryDelay = 1;
@@ -789,6 +804,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
 
             void disconnectTcp() {
+                releaseSubscriptions();
                 InetSocketAddress prevAddr = activeTcpLocalAddress;
                 activeConnectionId = null;
                 activeTcpLocalAddress = null;
@@ -801,6 +817,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
 
             void closeTransport() {
+                releaseSubscriptions();
                 cancelReconnect();
                 cancelKeepalive();
                 InetSocketAddress prevAddr = activeTcpLocalAddress;
@@ -824,7 +841,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             final InviteTxScope inviteTxScope;
             final String callId;
             final String fromTag;
-            final String toTag = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            final String toTag;
             final String sipRemoteHost;
             final int sipRemotePort;
             final String sipConnectionId;
@@ -836,6 +853,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             final int payloadType;
             final long ssrc;
             final boolean audioOnly;
+            final String answerDirection;
             final boolean signalOnly;
             final String streamProfile;
             final DatagramSocket rtpSocket;
@@ -853,10 +871,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             volatile ScheduledFuture<?> ackTimeoutTask;
 
             ActiveMediaDialog(String dialogKey, String bindingId, String peerId, boolean external, long deviceGeneration,
-                              InviteTxScope inviteTxScope, String callId, String fromTag,
+                              InviteTxScope inviteTxScope, String callId, String fromTag, String toTag,
                               String sipRemoteHost, int sipRemotePort, String sipConnectionId, String channelId, String channelGbId,
                               String mediaType, String remoteHost, int remoteRtpPort, int payloadType, long ssrc,
-                              boolean audioOnly, boolean signalOnly, String streamProfile, DatagramSocket rtpSocket) {
+                              boolean audioOnly, String answerDirection, boolean signalOnly, String streamProfile, DatagramSocket rtpSocket) {
                 this.dialogKey = dialogKey;
                 this.bindingId = bindingId;
                 this.peerId = peerId;
@@ -865,6 +883,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 this.inviteTxScope = inviteTxScope;
                 this.callId = callId;
                 this.fromTag = fromTag;
+                this.toTag = toTag;
                 this.sipRemoteHost = sipRemoteHost;
                 this.sipRemotePort = sipRemotePort;
                 this.sipConnectionId = sipConnectionId;
@@ -876,6 +895,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 this.payloadType = payloadType;
                 this.ssrc = ssrc;
                 this.audioOnly = audioOnly;
+                this.answerDirection = answerDirection;
                 this.signalOnly = signalOnly;
                 this.streamProfile = (streamProfile == null || streamProfile.isBlank()) ? "MAIN" : streamProfile;
                 this.rtpSocket = rtpSocket;
@@ -906,8 +926,57 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 return started == 0L ? 0L : Math.max(1L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
             }
 
+            // The connected socket accepts packets only from the negotiated media endpoint.
+            // Closing it on BYE / revoke / runtime shutdown also releases this blocking reader.
+            void receiveAudio() {
+                byte[] raw = new byte[2048];
+                DatagramPacket packet = new DatagramPacket(raw, raw.length);
+                long packets = 0, bytes = 0, start = 0;
+                Integer stream = null;
+                try {
+                    // Also release a reverse leg if the upper disappears before sending BYE.
+                    if ("recvonly".equals(answerDirection)) rtpSocket.setSoTimeout(15_000);
+                    while (!stopped.get() && !rtClosed.get()) {
+                        packet.setLength(raw.length);
+                        rtpSocket.receive(packet);
+                        int length = packet.getLength();
+                        var header = SyntheticMediaCodec.parseRtpHeader(raw, length);
+                        if (header == null || header.payloadType() != SyntheticMediaCodec.PCMA_PAYLOAD_TYPE
+                                || (stream != null && stream != header.ssrc())
+                                || (ssrc > 0 && ssrc != Integer.toUnsignedLong(header.ssrc()))) continue;
+                        int padding = (raw[0] & 0x20) == 0 ? 0 : Byte.toUnsignedInt(raw[length - 1]);
+                        int end = length - padding;
+                        if (end <= header.payloadOffset() || (padding == 0 && (raw[0] & 0x20) != 0)) continue;
+                        double level = SyntheticMediaCodec.computeDbfs(Arrays.copyOfRange(raw, header.payloadOffset(), end));
+                        stream = header.ssrc();
+                        if (packets++ == 0) start = System.nanoTime();
+                        bytes += length;
+                        var bridge = registry.stateBridge();
+                        if (bridge != null && !stopped.get()) {
+                            long elapsed = Math.max(1, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+                            bridge.onInboundAudio(new InboundAudioStats(deviceId, dialogKey, deviceGeneration,
+                                    packets, bytes, elapsed, level));
+                        }
+                    }
+                } catch (IOException closed) {
+                    if (!stopped.get() && stopInboundDialog(dialogKey)) {
+                        var bridge = registry.stateBridge();
+                        if (bridge != null) bridge.onInboundBye(new InboundByeEvent(
+                                deviceId, bindingId, peerId, deviceGeneration, external, dialogKey, callId, false,
+                                closed instanceof java.net.SocketTimeoutException ? "MEDIA_TIMEOUT" : "MEDIA_CLOSED",
+                                sentPackets.get(), sentBytes.get(), elapsedSendMs(), null));
+                    }
+                }
+            }
+
             void startSending() {
                 if (stopped.get() || signalOnly || rtpSocket == null || sendTask != null) return;
+                if (external && audioOnly && !"sendonly".equals(answerDirection)) {
+                    Thread reader = new Thread(this::receiveAudio, "v2-pcma-" + dialogKey);
+                    reader.setDaemon(true);
+                    reader.start();
+                }
+                if ("recvonly".equals(answerDirection)) return;
                 sendTask = scheduler.scheduleAtFixedRate(() -> {
                     if (rtClosed.get() || stopped.get() || paused || rtpSocket.isClosed()) return;
                     if (registry.isStreamLossActive(deviceId, channelId)) return;
@@ -945,7 +1014,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     } catch (IOException ignored) {
                         stop();
                     }
-                }, 0, 40, TimeUnit.MILLISECONDS);
+                }, 0, audioOnly ? 20 : 40, TimeUnit.MILLISECONDS);
             }
 
             void stop() {
@@ -1081,7 +1150,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
             resolved.manualOff = false;
             bindings.put(bindingId, resolved);
-            var result = performRegisterDetailed(resolved, 3600, password);
+            var result = performRegisterDetailed(resolved, REGISTRATION_SECONDS, password);
             if ("RECONNECTING".equals(result.state())) resolved.scheduleReconnect();
             else if ("REJECTED".equals(result.state())) resolved.cancelReconnect();
             return result;
@@ -1172,14 +1241,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             StringBuilder transcript = new StringBuilder(1024);
             AtomicReference<String> sentAt = new AtomicReference<>();
             try {
-                FromDevice from = FromDevice.getInstance(bs.registeredId, advertisedIp, bs.localSipPort(), bs.transport);
-                ToDevice to = ToDevice.getInstance(bs.serverId, bs.remoteHost, bs.remotePort, bs.transport);
-                Request req = SipRequestBuilderFactory.createMessageRequest(from, to, xml,
-                        UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp);
-                req.setContent(xml.getBytes(StandardCharsets.UTF_8),
-                        SipRequestUtils.createContentTypeHeader("Application", "MANSCDP+xml"));
-                LoopbackSipSupport.assignSequenceAndBranch(req, cseqCounter.incrementAndGet());
-                LoopbackSipSupport.applyTransport(req, bs.transport);
+                Request req = reportRequest(bs, xml, bs.alarmSubscription(grant.sharedCode()));
                 Response reply = sendAndAwaitStrict(bs, req, sentAt);
                 long elapsedMs = TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - startNs));
                 appendTranscript(transcript, ">>> " + bs.remoteHost + ":" + bs.remotePort, LoopbackSipSupport.redactSipMessage(req));
@@ -1384,6 +1446,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (code >= 200 && code < 300) {
                     if (expires == 0) {
                         bs.registered = false;
+                        bs.releaseSubscriptions();
                         bs.cancelKeepalive();
                         if (bs.tcp()) bs.disconnectTcp();
                         return new RegistrationEvidence("MANUAL_OFF", "NONE", null,
@@ -1459,17 +1522,23 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }, 500, KEEPALIVE_PERIOD_MS, TimeUnit.MILLISECONDS);
         }
 
+        private Request reportRequest(BindingSession bs, String xml, GbDeviceSubscription subscription) throws Exception {
+            FromDevice from = FromDevice.getInstance(bs.registeredId, advertisedIp, bs.localSipPort(), bs.transport);
+            ToDevice to = ToDevice.getInstance(bs.serverId, bs.remoteHost, bs.remotePort, bs.transport);
+            Request req = subscription == null
+                    ? SipRequestBuilderFactory.createMessageRequest(from, to, xml, UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp)
+                    : SipRequestBuilderFactory.createNotifyRequest(from, to, xml, subscription.callId);
+            req.setContent(xml.getBytes(StandardCharsets.UTF_8),
+                    SipRequestUtils.createContentTypeHeader("Application", "MANSCDP+xml"));
+            LoopbackSipSupport.assignSequenceAndBranch(req, cseqCounter.incrementAndGet());
+            LoopbackSipSupport.applyTransport(req, bs.transport);
+            if (subscription != null) subscription.apply(req, System.nanoTime());
+            return req;
+        }
+
         private Response sendMessageAndAwait(BindingSession bs, String xml) {
             try {
-                FromDevice from = FromDevice.getInstance(bs.registeredId, advertisedIp, bs.localSipPort(), bs.transport);
-                ToDevice to = ToDevice.getInstance(bs.serverId, bs.remoteHost, bs.remotePort, bs.transport);
-                Request req = SipRequestBuilderFactory.createMessageRequest(from, to, xml,
-                        UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp);
-                req.setContent(xml.getBytes(StandardCharsets.UTF_8),
-                        SipRequestUtils.createContentTypeHeader("Application", "MANSCDP+xml"));
-                LoopbackSipSupport.assignSequenceAndBranch(req, cseqCounter.incrementAndGet());
-                LoopbackSipSupport.applyTransport(req, bs.transport);
-                return sendAndAwait(bs, req);
+                return sendAndAwait(bs, reportRequest(bs, xml, null));
             } catch (Exception ex) {
                 return null;
             }
@@ -1581,6 +1650,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 // A late close for the previous connection must not cancel a successful retry.
                 if (!conn.connectionId().equals(bs.activeConnectionId)) return;
                 wasRegistered = bs.registered;
+                bs.releaseSubscriptions();
                 bs.registered = false;
                 bs.cancelKeepalive();
                 bs.activeConnectionId = null;
@@ -1697,11 +1767,89 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             String eventType = evHdr == null ? "Catalog" : evHdr.toString().replaceFirst("(?i)^Event\\s*:\\s*", "").strip();
             Response ok = SipRequestUtils.createResponse(200, req);
             ok.setHeader(SipRequestUtils.createExpiresHeader(expires));
+            GbDeviceSubscription next = null;
+            if (bs.external) {
+                String id = LoopbackSipSupport.callId(req);
+                var previous = bs.subscriptions.get(id);
+                try {
+                    next = new GbDeviceSubscription(req, previous, expires, System.nanoTime());
+                    next.accept(ok);
+                    ok.setHeader(LoopbackSipSupport.createContactHeader(target, advertisedIp + ":" + bs.localSipPort(), bs.transport));
+                } catch (Exception invalid) {
+                    sendReply(SipRequestUtils.createResponse(400, req), src, conn);
+                    return;
+                }
+                if (previous != null && bs.subscriptions.remove(id, previous)) previous.cancel();
+                if (expires > 0) bs.subscriptions.put(id, next);
+            }
             bridge.onInboundSubscribe(new InboundSubscribeEvent(
                     deviceId, bs.bindingId, bs.peerId, this.generation, bs.external,
                     LoopbackSipSupport.callId(req), eventType, expires, 200,
                     src.getAddress().getHostAddress(), src.getPort(), LoopbackSipSupport.redactSipMessage(req)));
             sendReply(ok, src, conn);
+            if (next != null && expires > 0) {
+                var sub = next;
+                if ("Alarm".equals(sub.kind)) {
+                    sub.schedule(scheduler.schedule(() -> bs.subscriptions.remove(sub.callId, sub), expires, TimeUnit.SECONDS));
+                } else {
+                    int period = "Catalog".equals(sub.kind) ? 1 : Math.min(expires, sub.interval);
+                    sub.schedule(scheduler.scheduleWithFixedDelay(() -> notifySubscriber(bs, sub), 0, period, TimeUnit.SECONDS));
+                }
+            }
+        }
+
+        private void notifySubscriber(BindingSession bs, GbDeviceSubscription sub) {
+            if (rtClosed.get() || !bs.registered || bs.manualOff || bindings.get(bs.bindingId) != bs
+                    || bs.subscriptions.get(sub.callId) != sub || !sub.active(System.nanoTime())) {
+                bs.subscriptions.remove(sub.callId, sub);
+                sub.cancel();
+                return;
+            }
+            if (registry.isNetworkDown(deviceId)) return;
+            var bridge = registry.stateBridge();
+            if (bridge == null) return;
+            try {
+                var grants = bridge.grantedChannels(deviceId, bs.peerId);
+                if (!bs.registeredId.equals(sub.target)
+                        && PeerProtocolGateway.ChannelGrant.resolve(grants, bs.registeredId, null, sub.target) == null) return;
+                String body;
+                if ("Catalog".equals(sub.kind)) {
+                    StringBuilder rows = new StringBuilder();
+                    int total = 0;
+                    for (var channel : grants) {
+                        String code = channel.path("gbId").asText();
+                        if (!bs.registeredId.equals(sub.target) && !code.equals(sub.target)) continue;
+                        if (!bridge.isChannelGranted(deviceId, bs.peerId, channel.path("channelId").asText())) continue;
+                        rows.append("<Item>").append(LoopbackSipSupport.xmlTag("DeviceID", code))
+                                .append(LoopbackSipSupport.xmlTag("Event", channel.path("online").asBoolean() ? "ON" : "OFF"))
+                                .append("</Item>");
+                        total++;
+                    }
+                    body = LoopbackSipSupport.xmlTag("SumNum", total)
+                            + "<DeviceList Num=\"" + total + "\">" + rows + "</DeviceList>";
+                    if (!sub.changed(body)) return;
+                } else {
+                    body = positionBody(bridge);
+                    if (body == null) return;
+                }
+                String xml = LoopbackSipSupport.manscdp("Notify", sub.kind, String.valueOf(snCounter.incrementAndGet()), sub.target, body);
+                if (bs.subscriptions.get(sub.callId) != sub || !sub.active(System.nanoTime())) return;
+                Response response = sendAndAwait(bs, reportRequest(bs, xml, sub));
+                if (response != null && response.getStatusCode() == 200) sub.delivered(body);
+            } catch (Exception ignored) {
+                // A transient failure must not cancel the scheduled subscription before expiry.
+            }
+        }
+
+        private String positionBody(DeviceStateBridge bridge) {
+            ObjectNode view = bridge.deviceView(deviceId);
+            JsonNode pos = view == null ? null : view.at("/status/position");
+            if (pos == null || !pos.has("longitude") || !pos.has("latitude")) return null;
+            String body = LoopbackSipSupport.xmlTag("Time", view.at("/status/deviceTime").asText(Instant.now().toString()))
+                    + LoopbackSipSupport.xmlTag("Longitude", pos.path("longitude").asDouble())
+                    + LoopbackSipSupport.xmlTag("Latitude", pos.path("latitude").asDouble());
+            if (pos.has("altitudeM")) body += LoopbackSipSupport.xmlTag("Altitude", pos.path("altitudeM").asDouble());
+            return body;
         }
 
         private void handleInboundMessage(Request req, InetSocketAddress src, SipTcpTransport.TcpConnection conn) throws Exception {
@@ -1709,26 +1857,50 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             BindingSession bs = messageBinding(LoopbackSipSupport.fromUser(req), src, conn);
             LoopbackSipSupport.ParsedXml xml = LoopbackSipSupport.parseManscdpXml(req.getRawContent());
             boolean query = "Query".equals(xml.root());
+            boolean broadcast = "Notify".equals(xml.root()) && "Broadcast".equals(xml.cmdType());
             boolean control = "Control".equals(xml.root()) && "DeviceControl".equals(xml.cmdType());
             boolean ptz = control && xml.fields().containsKey("PTZCmd");
-            boolean channelQuery = query && ("PresetQuery".equals(xml.cmdType()) || "RecordInfo".equals(xml.cmdType()));
+            boolean reboot = control && xml.fields().containsKey("TeleBoot");
+            boolean record = control && xml.fields().containsKey("RecordCmd");
+            boolean reset = control && xml.fields().containsKey("AlarmCmd");
+            boolean channelQuery = query && ("PresetQuery".equals(xml.cmdType()) || "RecordInfo".equals(xml.cmdType())
+                    || "Alarm".equals(xml.cmdType()));
+            boolean channelScoped = channelQuery || record || reset || ptz || broadcast;
             String target = xml.deviceId();
             String recipient = LoopbackSipSupport.requestUser(req);
             // Some uppers route a channel MESSAGE to its registered device. Both SIP addresses
             // must agree, and the XML channel still needs a unique grant on this binding.
             if (bs == null || bridge == null || !Objects.equals(recipient, LoopbackSipSupport.toUser(req))
-                    || !(target.equals(recipient) || ((ptz || channelQuery) && bs.registeredId.equals(recipient)))) {
+                    || !(target.equals(recipient) || (channelScoped && bs.registeredId.equals(recipient)))) {
                 sendReply(SipRequestUtils.createResponse(403, req), src, conn);
                 return;
             }
-            if (!query && !control) {
+            if (broadcast && (!bs.external || !bs.serverId.equals(xml.fields().get("SourceID"))
+                    || !bs.registeredId.equals(target) || xml.fields().getOrDefault("TargetID", "").isBlank())) {
+                sendReply(SipRequestUtils.createResponse(403, req), src, conn);
+                return;
+            }
+            if (!query && !control && !broadcast) {
                 sendReply(SipRequestUtils.createResponse(200, req), src, conn);
                 return;
             }
 
+            if (control && ((ptz ? 1 : 0) + (reboot ? 1 : 0) + (record ? 1 : 0) + (reset ? 1 : 0) != 1)) {
+                sendReply(SipRequestUtils.createResponse(400, req), src, conn);
+                return;
+            }
             String channelId = null;
-            if (channelQuery || ptz) {
-                var grant = PeerProtocolGateway.ChannelGrant.resolve(bridge.grantedChannels(deviceId, bs.peerId), bs.registeredId, null, target);
+            String channelCode = broadcast ? xml.fields().get("TargetID") : target;
+            if (channelScoped) {
+                List<ObjectNode> grants = bridge.grantedChannels(deviceId, bs.peerId);
+                // A device-only command can identify a channel only on a single-channel camera.
+                // Never pick a first channel on NVRs or translate a device-scoped PTZ request.
+                if (!ptz && bs.registeredId.equals(channelCode) && grants.size() == 1
+                        && activeConfig.path("channels").size() == 1
+                        && activeConfig.at("/channels/0/channelId").asText().equals(grants.get(0).path("channelId").asText())) {
+                    channelCode = grants.get(0).path("gbId").asText();
+                }
+                var grant = PeerProtocolGateway.ChannelGrant.resolve(grants, bs.registeredId, null, channelCode);
                 if (grant == null || !bridge.isChannelGranted(deviceId, bs.peerId, grant.channelId())) {
                     sendReply(SipRequestUtils.createResponse(403, req), src, conn);
                     return;
@@ -1740,9 +1912,32 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             }
 
             String redactedReq = LoopbackSipSupport.redactSipMessage(req);
+            if (broadcast) {
+                boolean available = dialogs.values().stream().noneMatch(d -> d.bindingId.equals(bs.bindingId)
+                        && d.audioOnly && !d.stopped.get()) && bs.broadcastPending.compareAndSet(false, true);
+                bridge.onInboundMessage(new InboundMessageEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
+                        xml.root(), xml.cmdType(), xml.sn(), target, channelId, 200,
+                        src.getAddress().getHostAddress(), src.getPort(), redactedReq));
+                sendReply(SipRequestUtils.createResponse(200, req), src, conn);
+                String response = LoopbackSipSupport.manscdp("Response", "Broadcast", xml.sn(), target,
+                        LoopbackSipSupport.xmlTag("Result", available ? "OK" : "ERROR"));
+                String granted = channelId;
+                String code = channelCode;
+                scheduler.execute(() -> {
+                    try {
+                        Response ok = sendMessageAndAwait(bs, response);
+                        if (available && ok != null && ok.getStatusCode() == 200) {
+                            reverseBroadcast(bs, granted, code, src, conn);
+                        }
+                    } finally {
+                        if (available) bs.broadcastPending.set(false);
+                    }
+                });
+                return;
+            }
             if (query) {
                 GbRecordingWindow recording = null;
-                if ("RecordInfo".equals(xml.cmdType())) {
+                if ("RecordInfo".equals(xml.cmdType()) || "Alarm".equals(xml.cmdType())) {
                     try {
                         recording = GbRecordingWindow.parse(xml.fields(), activeConfig.at("/clock/timeZone").asText("UTC"));
                     } catch (java.time.DateTimeException invalidTime) {
@@ -1755,11 +1950,12 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                         xml.root(), xml.cmdType(), xml.sn(), target, channelId, 200,
                         src.getAddress().getHostAddress(), src.getPort(), redactedReq));
                 sendReply(SipRequestUtils.createResponse(200, req), src, conn);
-                String respXml = buildQueryResponseXml(xml, bs, bridge, channelId, recording);
+                String respXml = buildQueryResponseXml(xml, bs, bridge, channelId, channelCode, recording);
                 scheduler.execute(() -> sendMessageAndAwait(bs, respXml));
                 return;
             }
-            if (ptz && !xml.fields().containsKey("TeleBoot")) {
+            boolean applied = true;
+            if (ptz) {
                 ObjectNode command;
                 try {
                     command = LoopbackSipSupport.decodeGbPtzHex(xml.fields().get("PTZCmd"));
@@ -1768,9 +1964,12 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     return;
                 }
                 bridge.applyProtocolPtz(deviceId, channelId, command);
-            } else if (!ptz && "Boot".equals(xml.fields().get("TeleBoot"))) {
-                bridge.applyProtocolReboot(deviceId);
-            } else {
+            } else if (record && ("Record".equals(xml.fields().get("RecordCmd")) || "StopRecord".equals(xml.fields().get("RecordCmd")))) {
+                applied = bridge.applyProtocolRecording(deviceId, channelId, "Record".equals(xml.fields().get("RecordCmd")));
+            } else if (reset && "ResetAlarm".equals(xml.fields().get("AlarmCmd"))) {
+                var ids = GbDeviceDetails.resetTargets(bridge.channelAlarms(deviceId, channelId), xml.fields());
+                applied = bridge.resetAlarms(deviceId, channelId, ids);
+            } else if (!reboot || !"Boot".equals(xml.fields().get("TeleBoot"))) {
                 sendReply(SipRequestUtils.createResponse(400, req), src, conn);
                 return;
             }
@@ -1780,12 +1979,22 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     src.getAddress().getHostAddress(), src.getPort(), redactedReq));
             sendReply(SipRequestUtils.createResponse(200, req), src, conn);
             String ackXml = LoopbackSipSupport.manscdp("Response", "DeviceControl", xml.sn(), target,
-                    LoopbackSipSupport.xmlTag("Result", "OK"));
-            scheduler.execute(() -> sendMessageAndAwait(bs, ackXml));
+                    LoopbackSipSupport.xmlTag("Result", applied ? "OK" : "ERROR")
+                            + LoopbackSipSupport.xmlTag("ControlType", ptz ? "PTZCmd" : record ? xml.fields().get("RecordCmd")
+                                    : reset ? "ResetAlarm" : "TeleBoot"));
+            // Unregister / re-register needs the very socket reader that delivered this MESSAGE.
+            // Finish the transaction on that connection before the power cycle.
+            scheduler.execute(() -> {
+                sendMessageAndAwait(bs, ackXml);
+                if (reboot && !rtClosed.get() && gbRuntimes.get(deviceId) == this && bindings.get(bs.bindingId) == bs) {
+                    bridge.applyProtocolReboot(deviceId);
+                }
+            });
         }
 
         private String buildQueryResponseXml(LoopbackSipSupport.ParsedXml xml, BindingSession bs,
-                                             DeviceStateBridge bridge, String channelId, GbRecordingWindow recording) {
+                                             DeviceStateBridge bridge, String channelId, String channelCode,
+                                             GbRecordingWindow recording) {
             String sn = xml.sn();
             String targetId = xml.deviceId();
             return switch (xml.cmdType()) {
@@ -1849,25 +2058,22 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                                     + "<PresetList Num=\"" + count + "\">" + items + "</PresetList>");
                 }
                 case "MobilePosition" -> {
-                    ObjectNode view = bridge.deviceView(deviceId);
-                    JsonNode pos = view == null ? null : view.path("status").path("position");
-                    if (pos == null || pos.isMissingNode() || !pos.has("longitude") || !pos.has("latitude")) {
-                        yield LoopbackSipSupport.manscdp("Response", "MobilePosition", sn, targetId,
-                                LoopbackSipSupport.xmlTag("Result", "ERROR"));
-                    }
-                    String inner = LoopbackSipSupport.xmlTag("Result", "OK")
-                            + LoopbackSipSupport.xmlTag("Time", Instant.now().toString())
-                            + LoopbackSipSupport.xmlTag("Longitude", pos.path("longitude").asDouble())
-                            + LoopbackSipSupport.xmlTag("Latitude", pos.path("latitude").asDouble());
-                    if (pos.has("altitudeM")) inner += LoopbackSipSupport.xmlTag("Altitude", pos.path("altitudeM").asDouble());
-                    yield LoopbackSipSupport.manscdp("Response", "MobilePosition", sn, targetId, inner);
+                    String body = positionBody(bridge);
+                    yield LoopbackSipSupport.manscdp("Response", "MobilePosition", sn, targetId,
+                            body == null ? LoopbackSipSupport.xmlTag("Result", "ERROR")
+                                    : LoopbackSipSupport.xmlTag("Result", "OK") + body);
                 }
+                case "ConfigDownload" -> LoopbackSipSupport.manscdp("Response", "ConfigDownload", sn, targetId,
+                        GbDeviceDetails.config(activeConfig, xml.fields().getOrDefault("ConfigType", ""),
+                                REGISTRATION_SECONDS, KEEPALIVE_PERIOD_MS / 1000));
+                case "Alarm" -> LoopbackSipSupport.manscdp("Response", "Alarm", sn, targetId,
+                        GbDeviceDetails.alarmHistory(bridge.channelAlarms(deviceId, channelId), xml.fields(), channelCode, recording));
                 case "RecordInfo" -> {
                     List<ObjectNode> segs = bridge.archiveSegments(deviceId, channelId, recording.start(), recording.end());
                     StringBuilder items = new StringBuilder();
                     for (ObjectNode s : segs) {
                         items.append("<Item>")
-                                .append(LoopbackSipSupport.xmlTag("DeviceID", targetId))
+                                .append(LoopbackSipSupport.xmlTag("DeviceID", channelCode))
                                 .append(LoopbackSipSupport.xmlTag("Name", s.path("segmentId").asText()))
                                 .append(LoopbackSipSupport.xmlTag("StartTime", recording.format(s.at("/window/start").asText())))
                                 .append(LoopbackSipSupport.xmlTag("EndTime", recording.format(s.at("/window/end").asText())))
@@ -1880,6 +2086,65 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 default -> LoopbackSipSupport.manscdp("Response", xml.cmdType(), sn, targetId,
                         LoopbackSipSupport.xmlTag("Result", "OK"));
             };
+        }
+
+        private void reverseBroadcast(BindingSession bs, String channelId, String channelCode, InetSocketAddress src,
+                                      SipTcpTransport.TcpConnection conn) {
+            var bridge = registry.stateBridge();
+            DatagramSocket rtp = null;
+            ActiveMediaDialog dlg = null;
+            try {
+                if (rtClosed.get() || bridge == null || bs != messageBinding(bs.serverId, src, conn)
+                        || !bridge.isChannelGranted(deviceId, bs.peerId, channelId)) return;
+                String mediaBind = resolveMediaBindIp(bs.remoteHost);
+                rtp = RtpSockets.bind(InetAddress.getByName(mediaBind), registry.policy());
+                registry.onSocketOpened();
+                long seq = cseqCounter.incrementAndGet();
+                long ssrc = java.util.concurrent.ThreadLocalRandom.current().nextLong(100000000L, 1000000000L);
+                var camera = FromDevice.getInstance(bs.registeredId, advertisedIp, bs.localSipPort(), bs.transport);
+                var upper = ToDevice.getInstance(bs.serverId, bs.remoteHost, bs.remotePort, bs.transport);
+                Request invite = GbBroadcastDialog.invite(camera, upper, channelCode, bs.transport,
+                        resolveMediaAnswerIp(bs.remoteHost, mediaBind), rtp.getLocalPort(), ssrc, seq);
+                Response reply = sendAndAwaitStrict(bs, invite, null);
+                if (reply == null || bs != messageBinding(bs.serverId, src, conn)) return;
+                Request ack = GbBroadcastDialog.ack(invite, reply);
+                byte[] wire = LoopbackSipSupport.encodeSip(ack);
+                if (conn != null) conn.send(wire);
+                else socket.send(new DatagramPacket(wire, wire.length, src));
+                var answer = GbBroadcastDialog.answer(reply, bs.remoteHost, ssrc);
+                if (answer == null || toTag(reply) == null || !registry.policy().isHostAllowed(answer.host())
+                        || !bridge.isChannelGranted(deviceId, bs.peerId, channelId)) return;
+                rtp.connect(new InetSocketAddress(InetAddress.getByName(answer.host()), answer.port()));
+                String call = LoopbackSipSupport.callId(invite);
+                String key = "DLG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                var tx = new InviteTxScope(bs.bindingId, generation, call, seq, Request.INVITE,
+                        ((ViaHeader) invite.getHeader(ViaHeader.NAME)).getBranch());
+                // Store tags in the order of future requests from the upper (e.g. BYE).
+                dlg = new ActiveMediaDialog(key, bs.bindingId, bs.peerId, true, generation, tx,
+                        call, toTag(reply), fromTag(invite), src.getAddress().getHostAddress(), src.getPort(),
+                        conn == null ? null : conn.connectionId(), channelId, channelCode, "BROADCAST",
+                        answer.host(), answer.port(), 8, ssrc, true, "recvonly", false, null, rtp);
+                synchronized (dialogLock) {
+                    if (rtClosed.get() || !bs.registered || bs != bindings.get(bs.bindingId)) return;
+                    dialogs.put(key, dlg);
+                    rtp = null; // now owned by the dialog
+                }
+                bridge.onInboundInvite(new InboundInviteEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
+                        key, call, dlg.fromTag, dlg.toTag, channelId, channelCode, "BROADCAST", null, "UDP", false,
+                        ssrc, dlg.sipRemoteHost, src.getPort(), answer.host(), answer.port(), true,
+                        LoopbackSipSupport.redactSipMessage(reply)));
+                if (!dlg.markAcknowledged()) return;
+                bridge.onInboundAck(new InboundAckEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
+                        key, call, dlg.fromTag, dlg.toTag, channelId, LoopbackSipSupport.redactSipMessage(ack)));
+                dlg.startSending();
+            } catch (Exception failure) {
+                if (dlg != null && rtp == null) stopInboundDialog(dlg.dialogKey);
+            } finally {
+                if (rtp != null) {
+                    rtp.close();
+                    registry.onSocketClosed();
+                }
+            }
         }
 
         private void handleInboundInvite(Request req, InetSocketAddress src, SipTcpTransport.TcpConnection conn) throws Exception {
@@ -1972,7 +2237,14 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             boolean audio = "audio".equalsIgnoreCase(offer.mediaType())
                     || "Talk".equalsIgnoreCase(offer.sessionName())
                     || "Broadcast".equalsIgnoreCase(offer.sessionName());
-            String mediaType = mediaTypeFromSessionName(offer.sessionName(), audio);
+            if (audio && !GbBroadcastDialog.pcma(offer, sdpText)) {
+                sendReply(SipRequestUtils.createResponse(488, req), src, conn);
+                return;
+            }
+            String answerDirection = !audio || "recvonly".equals(offer.direction()) ? "sendonly"
+                    : "sendonly".equals(offer.direction()) ? "recvonly" : "sendrecv";
+            String mediaType = "recvonly".equals(answerDirection) ? "BROADCAST"
+                    : mediaTypeFromSessionName(offer.sessionName(), audio);
             String rtpBindIp = resolveMediaBindIp(offer.host());
             String answerIp = resolveMediaAnswerIp(offer.host(), rtpBindIp);
 
@@ -1993,9 +2265,10 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             String streamProfile = audio ? null : ((offer.bandwidthKbps() > 0 && offer.bandwidthKbps() <= 768) ? "SUB" : "MAIN");
             String dialogKey = "DLG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
             ActiveMediaDialog dlg = new ActiveMediaDialog(dialogKey, bs.bindingId, bs.peerId, bs.external,
-                    this.generation, txScope, callId, fromTag, src.getAddress().getHostAddress(), src.getPort(), connId,
+                    this.generation, txScope, callId, fromTag, UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                    src.getAddress().getHostAddress(), src.getPort(), connId,
                     chId, targetGb, mediaType, offer.host(), offer.port(), offer.payloadType(), offer.ssrc(),
-                    audio, signalOnly, streamProfile, rtpSock);
+                    audio, answerDirection, signalOnly, streamProfile, rtpSock);
 
             String answerSdp = "v=0\r\n"
                     + "o=" + targetGb + " 0 0 IN IP4 " + answerIp + "\r\n"
@@ -2004,7 +2277,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     + "b=AS:" + ("SUB".equals(streamProfile) ? 512 : 1500) + "\r\n"
                     + "t=0 0\r\n"
                     + "m=" + (audio ? "audio " : "video ") + localRtpPort + " RTP/AVP " + offer.payloadType() + "\r\n"
-                    + "a=" + (audio ? "sendrecv" : "sendonly") + "\r\n"
+                    + "a=" + answerDirection + "\r\n"
                     + "a=rtpmap:" + offer.payloadType() + (audio ? " PCMA/8000" : " PS/90000") + "\r\n"
                     + "y=" + String.format("%010d", offer.ssrc()) + "\r\n";
 
@@ -2027,7 +2300,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     deviceId, bs.bindingId, bs.peerId, this.generation, bs.external,
                     dialogKey, callId, fromTag, dlg.toTag, chId, targetGb, mediaType, streamProfile,
                     "UDP", signalOnly, offer.ssrc(), src.getAddress().getHostAddress(), src.getPort(),
-                    offer.host(), offer.port(), LoopbackSipSupport.redactSipMessage(req)));
+                    offer.host(), offer.port(), false, LoopbackSipSupport.redactSipMessage(req)));
             sendReply(ok, src, conn);
         }
 
@@ -2904,16 +3177,9 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
     static String buildAlarmNotifyXml(String sn, String channelGbId, ObjectNode alarm, Instant occurredAt) {
         String type = alarm == null ? "MOTION" : alarm.path("type").asText("MOTION");
-        String method;
-        String nestedType;
-        switch (type) {
-            case "MOTION" -> { method = "5"; nestedType = "2"; }
-            case "TAMPER" -> { method = "5"; nestedType = "13"; }
-            case "VIDEO_LOSS" -> { method = "2"; nestedType = "1"; }
-            case "STORAGE" -> { method = "6"; nestedType = "1"; }
-            case "INPUT" -> { method = "2"; nestedType = "2"; }
-            default -> { method = "2"; nestedType = "1"; }
-        }
+        var code = GbDeviceDetails.code(type);
+        String method = code.method();
+        String nestedType = code.type();
         String priority = alarm != null && alarm.has("priority") ? alarm.path("priority").asText("2") : "2";
         String timestamp = occurredAt.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
         String body = LoopbackSipSupport.xmlTag("AlarmPriority", priority)

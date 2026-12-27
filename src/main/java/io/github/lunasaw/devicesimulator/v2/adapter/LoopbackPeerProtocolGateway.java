@@ -3111,7 +3111,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         peerId, lb.bindingId, lb.upperPeerId, this.generation, lb.external,
                         dialogKey, callId, fromTag, dlg.toTag, mapping.channelId(), targetGb, mediaType, streamProfile,
                         "UDP", signalOnly, offer.ssrc(), src.getAddress().getHostAddress(), src.getPort(),
-                        offer.host(), offer.port(), LoopbackSipSupport.redactSipMessage(req)));
+                        offer.host(), offer.port(), false, LoopbackSipSupport.redactSipMessage(req)));
             }
             sendReply(ok, src, tcpConn);
         }

@@ -12,8 +12,9 @@ import java.util.Map;
 record GbRecordingWindow(String start, String end, ZoneId localZone) {
     static GbRecordingWindow parse(Map<String, String> fields, String deviceZone) {
         Instant now = Instant.now();
-        var first = DateTimeFormatter.ISO_DATE_TIME.parse(fields.getOrDefault("StartTime", now.minusSeconds(3600).toString()));
-        var last = DateTimeFormatter.ISO_DATE_TIME.parse(fields.getOrDefault("EndTime", now.toString()));
+        // The gateway also emits yyyy-MM-dd HH:mm:ss for legacy Alarm and RecordInfo queries.
+        var first = DateTimeFormatter.ISO_DATE_TIME.parse(fields.getOrDefault("StartTime", now.minusSeconds(3600).toString()).replace(' ', 'T'));
+        var last = DateTimeFormatter.ISO_DATE_TIME.parse(fields.getOrDefault("EndTime", now.toString()).replace(' ', 'T'));
         boolean absolute = first.isSupported(ChronoField.OFFSET_SECONDS);
         if (absolute != last.isSupported(ChronoField.OFFSET_SECONDS)) {
             throw new DateTimeException("Inconsistent RecordInfo time formats");

@@ -111,8 +111,13 @@ public final class PhysicalStateService {
                     double nextTilt = clamp(pose.path("tiltDeg").asDouble() + tilt * 10.0, -90.0, 90.0);
                     double nextZoom = clamp(pose.path("zoom").asDouble() + zoom * 0.5, 1.0, 40.0);
                     pose.put("panDeg", nextPan).put("tiltDeg", nextTilt).put("zoom", nextZoom);
-                    ptz.put("moving", true).put("direction", pan > 0 ? "RIGHT" : pan < 0 ? "LEFT" : tilt > 0 ? "UP" : "DOWN")
-                            .put("speed", Math.max(Math.abs(pan), Math.abs(tilt)));
+                    String horizontal = pan > 0 ? "RIGHT" : pan < 0 ? "LEFT" : "";
+                    String vertical = tilt > 0 ? "UP" : tilt < 0 ? "DOWN" : "";
+                    String direction = vertical.isEmpty() ? horizontal
+                            : horizontal.isEmpty() ? vertical : vertical + "_" + horizontal;
+                    if (direction.isEmpty()) direction = zoom > 0 ? "ZOOM_IN" : zoom < 0 ? "ZOOM_OUT" : "STOP";
+                    ptz.put("moving", !"STOP".equals(direction)).put("direction", direction)
+                            .put("speed", Math.max(Math.abs(zoom), Math.max(Math.abs(pan), Math.abs(tilt))));
                 }
                 case "STOP" -> ptz.put("moving", false).put("direction", "STOP").put("speed", 0.0);
                 case "GOTO" -> {
@@ -287,6 +292,18 @@ public final class PhysicalStateService {
     }
 
     public List<ObjectNode> listAlarms(String sceneId, String deviceId, String channelId) {
+        var alarms = alarmHistory(sceneId, deviceId, channelId);
+        // DS2Alarm exposes the last state change only. Keep event time internal to GB history.
+        alarms.forEach(item -> item.remove("triggeredAt"));
+        return alarms;
+    }
+
+    private void clearAlarm(ObjectNode alarm) {
+        if (!alarm.has("triggeredAt") && alarm.has("changedAt")) alarm.set("triggeredAt", alarm.get("changedAt"));
+        alarm.put("state", "CLEARED").put("changedAt", StrictJson.formatUtc(clock.instant()));
+    }
+
+    public List<ObjectNode> alarmHistory(String sceneId, String deviceId, String channelId) {
         synchronized (devices) {
             DeviceService.DeviceRecord rec = devices.requireRecord(sceneId, deviceId);
             if (!rec.channels.containsKey(channelId)) throw V2Exception.notFound("未找到通道: " + channelId);
@@ -398,7 +415,7 @@ public final class PhysicalStateService {
                     for (ObjectNode al : list) {
                         if (alarmId.equals(al.path("alarmId").asText())) {
                             if (alarmType.isBlank()) alarmType = al.path("type").asText("ALARM");
-                            al.put("state", "CLEARED").put("changedAt", StrictJson.formatUtc(clock.instant()));
+                            clearAlarm(al);
                         }
                     }
                     devices.deviceGateway().onPhysicalChange(deviceId, "alarm", channelId,
@@ -543,6 +560,38 @@ public final class PhysicalStateService {
     }
 
     /** Compute merged archive windows minus gaps intersected with [from, to). */
+    public boolean record(String sceneId, String deviceId, String channelId, boolean start) {
+        synchronized (devices) {
+            DeviceService.DeviceRecord rec = devices.requireRecord(sceneId, deviceId);
+            ObjectNode channel = rec.channels.get(channelId);
+            if (channel == null) return false;
+            if (!start) {
+                rec.finishRecording(channelId, clock.instant());
+                return true;
+            }
+            JsonNode archive = rec.active.path("archive");
+            if (!channel.path("online").asBoolean() || !archive.path("enabled").asBoolean()
+                    || !"HEALTHY".equals(archive.path("health").asText("HEALTHY"))) return false;
+            rec.recordingStarts.putIfAbsent(channelId, clock.instant());
+            channel.put("recording", true);
+            return true;
+        }
+    }
+
+    /** A reset acknowledges the selected active alarms, preserving queryable history. */
+    public void resetAlarms(String sceneId, String deviceId, String channelId, Set<String> alarmIds) {
+        synchronized (devices) {
+            var rec = devices.requireRecord(sceneId, deviceId);
+            for (var alarm : rec.alarmsByChannel.getOrDefault(channelId, List.of())) {
+                String id = alarm.path("alarmId").asText();
+                if (!alarmIds.contains(id) || !"ACTIVE".equals(alarm.path("state").asText())) continue;
+                clearAlarm(alarm);
+                devices.deviceGateway().onPhysicalChange(deviceId, "alarm", channelId,
+                        StrictJson.obj().put("alarmId", id).put("state", "CLEARED"));
+            }
+        }
+    }
+
     public List<ObjectNode> segments(String sceneId, String deviceId, String channelId, String fromStr, String toStr) {
         Instant reqStart = Instant.parse(fromStr);
         Instant reqEnd = Instant.parse(toStr);
@@ -550,14 +599,19 @@ public final class PhysicalStateService {
             throw V2Exception.invalidInput("查询时间窗开始必须严格早于结束", "/from");
         }
         JsonNode archive;
+        List<long[]> windows = new ArrayList<>();
         synchronized (devices) {
             DeviceService.DeviceRecord rec = devices.requireRecord(sceneId, deviceId);
             if (!rec.channels.containsKey(channelId)) throw V2Exception.notFound("未找到通道: " + channelId);
             archive = rec.active.path("archive").deepCopy();
+            for (var clip : rec.recordings.getOrDefault(channelId, List.of())) {
+                windows.add(new long[]{clip.start().toEpochMilli(), clip.end().toEpochMilli()});
+            }
+            Instant start = rec.recordingStarts.get(channelId);
+            if (start != null) windows.add(new long[]{start.toEpochMilli(), clock.millis()});
         }
         if (!archive.path("enabled").asBoolean(false)) return List.of();
 
-        List<long[]> windows = new ArrayList<>();
         for (JsonNode w : archive.path("windows")) {
             long s = Instant.parse(w.path("start").asText()).toEpochMilli();
             long e = Instant.parse(w.path("end").asText()).toEpochMilli();

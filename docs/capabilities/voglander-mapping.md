@@ -14,6 +14,16 @@
 
 除单列路径外，以下 HTTP 路径均以 `/api/v1` 为前缀，花括号表示实际变量或并列动词。HTTP 的 `AjaxResult` 先核业务码，再核结果内容。事件流入口为 `GET /stream/events`，按授权和 topics 投递。SSE 可促使界面刷新，最终结果按有时间、身份和业务内容的回读确认。平台主键 `id`、国标编码 `deviceId/channelId`、ONVIF 登记 ID、EPR、媒体 `streamId`、SIP `Call-ID` 各自独立。
 
+## 2026-12-27 设备详情联调补充
+
+以下为 S4 单通道模拟球机对外部国标上级的本地开发自验，覆盖 [PL-006 与 PL-024](peer-lab-matrix.md)。后文调查基线描述早期版本。两者的语音、订阅和通道寻址证据请分开使用。
+
+- 设备地址的预置位、录像和报警操作只在单通道摄像机存在唯一共享映射时落到该通道。多通道、未授权、已撤销、歧义和错误来源仍拒绝。设备详情需选择真实目录中的通道才能云台控制和点播。
+- `ConfigDownload` 按 BASIC、VIDEO、AUDIO 回应。控制回执带 SN 和结果。录像按时间窗返回模拟时段，报警复位保留原触发时间。无时区的检索按设备时区解析，带偏移的检索保留绝对时刻。
+- 目录变化、位置周期上报和新报警使用同一注册连接的订阅对话。续订保留标记和事件标识。取消、过期和旧连接退出后停止推送。单次位置查询单独应答。远程重启先应答，再由设备执行注销和重新注册。
+- 广播由模拟器收到 Broadcast 后反向 INVITE。平台可直接发起单向和双向 Talk。用实际接收包、PCMA 解码帧、音量和释放结果验证设备侧。外部上级接收视频仍需平台独立取流验证。未测实体扬声器或麦克风。
+- 本仓本次选测 `LocalGbChannelRoutingTest` 76 项、`DeviceDetailPhysicalTest` 3 项、`InboundSessionAndUdpMediaTest` 4 项，共 83 项通过，0 跳过。浏览器和 FFmpeg 的联调证据由 Voglander 本机联调记录单列，不计入历史 204 项归档或独立 QA。
+
 ## 国标接入、管理与状态
 
 `DeviceList` 的 `views/device/list.vue` 进入 `modules/device-operations.vue`，通道页为 `DeviceChannelList` 的 `views/device/channel/list.vue`。主要 HTTP 函数在 `api/device.ts`。国标表中 `cmd` 缩写表示 `POST /device-cmd`，由 `DeviceCmdController` 路由。一般经 `GbDeviceCommandService`、对应的 `VoglanderServer*Command` 与 Sip-Proxy 派发。响应由 `EventShard` 消费、`InboundEventDispatcher.dispatch` 按协议交给 `Gb28181ProtocolHandler.handle`（下称 GB 入站处理器）。命令投递成功与异步响应到达需要各记一次。

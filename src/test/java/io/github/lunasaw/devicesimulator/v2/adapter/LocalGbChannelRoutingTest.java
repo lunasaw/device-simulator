@@ -12,9 +12,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.sip.header.EventHeader;
+import javax.sip.header.FromHeader;
+import javax.sip.header.ToHeader;
 import javax.sip.message.Request;
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -59,7 +63,9 @@ class LocalGbChannelRoutingTest {
         wire = sip.useSocket(SOURCE.getPort());
         device = new LoopbackDeviceProtocolGateway(sip.registry);
         device.attachStateBridge(bridge);
-        ObjectNode config = obj();
+        ObjectNode config = obj().put("name", "Camera");
+        config.putObject("media").put("audio", "BUILTIN").putObject("main").put("codec", "H264")
+                .put("width", 1280).put("height", 720).put("fps", 25).put("bitrateKbps", 1500);
         config.putObject("identity").put("gbId", DEVICE);
         config.putObject("clock").put("timeZone", "Asia/Shanghai");
         config.putArray("channels").add(grant("C1", PRIVATE)).add(grant("C2", LOCAL));
@@ -263,11 +269,132 @@ class LocalGbChannelRoutingTest {
         verify(bridge).archiveSegments("D1", "C2", START, END);
     }
 
+    private String exchange(String xml) throws Exception {
+        var incoming = request(SERVER, DEVICE, xml);
+        assertThat(wire.reply(incoming, UPPER).getStatusCode()).isEqualTo(200);
+        var result = (Request) wire.next(UPPER);
+        wire.receive(SipRequestUtils.createResponse(200, result), UPPER);
+        return new String(result.getRawContent(), java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private void singleChannel() throws Exception {
+        device.stopProtocol("D1", "GB28181", 1);
+        wire = sip.useSocket(SOURCE.getPort());
+        ObjectNode camera = obj();
+        camera.putObject("identity").put("gbId", DEVICE);
+        camera.putObject("clock").put("timeZone", "Asia/Shanghai");
+        camera.putArray("channels").add(grant("C2", LOCAL));
+        camera.putArray("uppers").add(upper);
+        device.startProtocol("D1", "GB28181", camera, 2);
+        var pending = CompletableFuture.supplyAsync(() -> device.registerBinding("D1", "B1", upper, 2));
+        wire.receive(sip.udp.reply((Request) wire.next(UPPER)), UPPER);
+        assertThat(pending.get(3, TimeUnit.SECONDS).state()).isEqualTo("REGISTERED");
+        device.setBindingHeartbeatPaused("D1", "B1", true, 2);
+    }
+
+    @Test void deviceScopedCameraQueriesReadOnlyItsSingleGrantedChannel() throws Exception {
+        singleChannel();
+        ObjectNode view = obj();
+        view.putObject("status").putArray("channels").addObject().put("channelId", "C2").putObject("ptz")
+                .putArray("presets").addObject().put("presetId", "P7").put("name", "door");
+        when(bridge.deviceView("D1")).thenReturn(view);
+        assertThat(exchange(manscdp("Query", "PresetQuery", "28", DEVICE, "")))
+                .contains("<PresetName>door</PresetName>", "<DeviceID>" + DEVICE + "</DeviceID>");
+        String window = "<StartTime>2026-12-26 08:00:00</StartTime><EndTime>2026-12-26 09:00:00</EndTime>";
+        assertThat(exchange(manscdp("Query", "RecordInfo", "29", DEVICE, window))).contains("<SumNum>0</SumNum>");
+        verify(bridge).archiveSegments("D1", "C2", START, END);
+        when(bridge.isChannelGranted("D1", "U1", "C2")).thenReturn(false);
+        var revoked = request(SERVER, DEVICE, manscdp("Query", "RecordInfo", "30", DEVICE, window));
+        assertThat(wire.reply(revoked, UPPER).getStatusCode()).isEqualTo(403);
+    }
+
+    @ParameterizedTest @CsvSource({"BASIC,<Name>Camera</Name>", "VIDEO,<Resolution>1280x720</Resolution>",
+            "AUDIO,<AudioFormat>PCMA</AudioFormat>", "UNKNOWN,<Result>ERROR</Result>"})
+    void configDownloadsCarryTheRequestedSectionOrAnExplicitError(String type, String expected) throws Exception {
+        bind();
+        assertThat(exchange(manscdp("Query", "ConfigDownload", "30", DEVICE, xmlTag("ConfigType", type))))
+                .contains("<SN>30</SN>", expected).doesNotContain("password", "Password");
+    }
+
+    @ParameterizedTest @CsvSource({"presence.mobile,MobilePosition", "presence.alarm,Alarm", "Catalog,Catalog"})
+    void externalSubscriptionRenewsTheSameDialogAndCancelsItsTask(String event, String command) throws Exception {
+        Request sub = request(SERVER, DEVICE, manscdp("Query", command, "51", DEVICE,
+                "MobilePosition".equals(command) ? "<Interval>3</Interval>" : ""));
+        sub.setHeader(SipRequestUtils.createHeader("Event", event + ";id=51"));
+        ((FromHeader) sub.getHeader(FromHeader.NAME)).setTag("subscriber");
+        var original = new GbDeviceSubscription(sub, null, 15, 0);
+        assertThat(original.kind).isEqualTo(command);
+        if ("MobilePosition".equals(command)) assertThat(original.interval).isEqualTo(3);
+        assertThat(original.active(TimeUnit.SECONDS.toNanos(15))).isFalse();
+        var ok = SipRequestUtils.createResponse(200, sub);
+        original.accept(ok);
+        String tag = ((ToHeader) ok.getHeader(ToHeader.NAME)).getTag();
+        assertThat(tag).isNotBlank();
+        Request renewal = (Request) sub.clone();
+        renewal.removeContent();
+        renewal.removeHeader("Event");
+        ((ToHeader) renewal.getHeader(ToHeader.NAME)).setTag(tag);
+        var next = new GbDeviceSubscription(renewal, original, 30, TimeUnit.SECONDS.toNanos(10));
+        assertThat(next.active(TimeUnit.SECONDS.toNanos(31))).isTrue();
+        assertThat(next.interval).isEqualTo(original.interval);
+        var notify = request(DEVICE, SERVER, manscdp("Notify", command, "52", DEVICE, ""));
+        next.apply(notify, TimeUnit.SECONDS.toNanos(15));
+        assertThat(((FromHeader) notify.getHeader(FromHeader.NAME)).getTag()).isEqualTo(tag);
+        assertThat(((ToHeader) notify.getHeader(ToHeader.NAME)).getTag()).isEqualTo("subscriber");
+        assertThat(((EventHeader) notify.getHeader("Event")).getEventId()).isEqualTo("51");
+        assertThat(notify.getHeader("Subscription-State").toString()).contains("active;expires=25");
+        ((ToHeader) renewal.getHeader(ToHeader.NAME)).setTag("wrong-tag");
+        assertThatThrownBy(() -> new GbDeviceSubscription(renewal, next, 0, 1)).isInstanceOf(IllegalArgumentException.class);
+        var future = mock(java.util.concurrent.ScheduledFuture.class);
+        next.schedule(future);
+        next.cancel();
+        verify(future).cancel(false);
+        assertThat(next.active(TimeUnit.SECONDS.toNanos(16))).isFalse();
+    }
+
+    @Test void alarmHistoryUsesOriginalEventTimeAfterReset() {
+        var alarm = obj().put("state", "CLEARED").put("type", "MOTION")
+                .put("triggeredAt", START).put("changedAt", END);
+        var window = new GbRecordingWindow(START, java.time.Instant.parse(START).plusSeconds(3).toString(), null);
+        assertThat(GbDeviceDetails.alarmHistory(List.of(alarm), Map.of(), LOCAL, window))
+                .contains("<SumNum>1</SumNum>", "<AlarmStatus>CLEARED</AlarmStatus>", "<AlarmTime>" + START + "</AlarmTime>");
+    }
+
+    @Test void cameraRecordAndResetAffectOnlyTheGrantedChannel() throws Exception {
+        singleChannel();
+        when(bridge.applyProtocolRecording("D1", "C2", true)).thenReturn(true);
+        assertThat(exchange(manscdp("Control", "DeviceControl", "31", DEVICE, "<RecordCmd>Record</RecordCmd>")))
+                .contains("<Result>OK</Result>");
+        verify(bridge).applyProtocolRecording("D1", "C2", true);
+        assertThat(exchange(manscdp("Control", "DeviceControl", "32", DEVICE, "<RecordCmd>StopRecord</RecordCmd>")))
+                .contains("<Result>ERROR</Result>");
+        verify(bridge).applyProtocolRecording("D1", "C2", false);
+        when(bridge.channelAlarms("D1", "C2")).thenReturn(List.of(
+                obj().put("alarmId", "a").put("type", "MOTION").put("state", "ACTIVE").put("changedAt", START),
+                obj().put("alarmId", "b").put("type", "INPUT").put("state", "ACTIVE").put("changedAt", END)));
+        String filter = "<AlarmMethod>5</AlarmMethod><AlarmType>0</AlarmType>";
+        assertThat(exchange(manscdp("Query", "Alarm", "33", DEVICE,
+                xmlTag("StartTime", START) + xmlTag("EndTime", END) + filter)))
+                .contains("<SumNum>1</SumNum>", "<DeviceID>" + SHARED + "</DeviceID>", "MOTION").doesNotContain("INPUT");
+        when(bridge.resetAlarms("D1", "C2", java.util.Set.of("a"))).thenReturn(true);
+        assertThat(exchange(manscdp("Control", "DeviceControl", "34", DEVICE,
+                "<AlarmCmd>ResetAlarm</AlarmCmd><Info>" + filter + "</Info>"))).contains("<Result>OK</Result>");
+        verify(bridge).resetAlarms("D1", "C2", java.util.Set.of("a"));
+        var malformed = request(SERVER, DEVICE, manscdp("Control", "DeviceControl", "35", DEVICE,
+                "<RecordCmd>Record</RecordCmd>" + BOOT));
+        assertThat(wire.reply(malformed, UPPER).getStatusCode()).isEqualTo(400);
+        verify(bridge, never()).applyProtocolReboot(any());
+    }
+
     @Test void validRebootIsAddressedToTheBoundDevice() throws Exception {
         bind();
         var req = request(SERVER, DEVICE, manscdp("Control", "DeviceControl", "8", DEVICE, BOOT));
         assertThat(wire.reply(req, UPPER).getStatusCode()).isEqualTo(200);
-        verify(bridge).applyProtocolReboot("D1");
+        var result = (Request) wire.next(UPPER);
+        assertThat(parseManscdpXml(result.getRawContent()).fields()).containsEntry("Result", "OK");
+        verify(bridge, never()).applyProtocolReboot("D1");
+        wire.receive(SipRequestUtils.createResponse(200, result), UPPER);
+        verify(bridge, timeout(1500)).applyProtocolReboot("D1");
     }
 
     @Test void aChangedAliasCannotRedirectTheAuthorizedQuery() throws Exception {
