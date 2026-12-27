@@ -7,26 +7,23 @@ import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.Arrays;
 
 import static io.github.lunasaw.devicesimulator.v2.adapter.UpperSipFixture.*;
 import static io.github.lunasaw.devicesimulator.v2.http.StrictJson.obj;
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.*;
 
 /** The app owns both sides and the physical state. UDP is replaced by two in-memory queues. */
 class LocalGbLabWireTest {
     private static final String SHARED = "34020000001319990002";
 
-    private static void connect(Udp from, InetSocketAddress address, Udp to) throws Exception {
-        doAnswer(invocation -> {
-            DatagramPacket packet = invocation.getArgument(0);
-            to.receiveWire(packet.getData(), address);
-            return null;
-        }).when(from.socket).send(any());
+    private static void connect(Udp from, InetSocketAddress address, Udp to) {
+        from.onSend(packet -> to.receiveWire(
+                Arrays.copyOfRange(packet.getData(), packet.getOffset(), packet.getOffset() + packet.getLength()),
+                address));
     }
 
     @Test void saveAndQueryByAliasOnlyTouchTheSecondPhysicalChannel(@TempDir Path dir) throws Exception {

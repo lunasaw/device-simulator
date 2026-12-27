@@ -123,7 +123,7 @@ class UpperExpiryAndSafetyTest {
         f.startNone();
         assertThat(f.udp.reply(register(1, 90)).getStatusCode()).isEqualTo(200);
         var candidate = f.useSocket(5099);
-        doThrow(new BindException("occupied")).when(candidate.socket).bind(any());
+        candidate.failBind(new BindException("occupied"));
         assertThatThrownBy(() -> f.gateway.startPeer("U1", ROLE, config(), 4, launch(SECRET)))
                 .isInstanceOf(IllegalStateException.class).hasCauseInstanceOf(BindException.class)
                 .hasMessageNotContaining(SECRET);

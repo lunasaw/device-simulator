@@ -7,7 +7,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -16,7 +15,6 @@ import java.util.Properties;
 import static io.github.lunasaw.devicesimulator.v2.adapter.UpperSipFixture.*;
 import static io.github.lunasaw.devicesimulator.v2.http.StrictJson.obj;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
 
 class RegistrationIdentityTest {
     private static final InetSocketAddress DEST = new InetSocketAddress("127.0.0.1", 5060);
@@ -33,19 +31,15 @@ class RegistrationIdentityTest {
     }
 
     // Transport double. Both gateways still parse, authenticate, authorize and serialize the actual SIP messages.
-    static void link(Udp client, Udp server) throws Exception {
-        doAnswer(inv -> {
-            DatagramPacket d = inv.getArgument(0);
+    static void link(Udp client, Udp server) {
+        client.onSend(d -> {
             assertThat(d.getSocketAddress()).isEqualTo(DEST);
             server.receiveWire(Arrays.copyOfRange(d.getData(), d.getOffset(), d.getOffset() + d.getLength()), SOURCE);
-            return null;
-        }).when(client.socket).send(any());
-        doAnswer(inv -> {
-            DatagramPacket d = inv.getArgument(0);
+        });
+        server.onSend(d -> {
             assertThat(d.getSocketAddress()).isEqualTo(SOURCE);
             client.receiveWire(Arrays.copyOfRange(d.getData(), d.getOffset(), d.getOffset() + d.getLength()), DEST);
-            return null;
-        }).when(server.socket).send(any());
+        });
     }
 
     @org.junit.jupiter.api.Test
