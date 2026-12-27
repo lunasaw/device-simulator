@@ -356,6 +356,12 @@ final class UpperRegistrationTable {
                 method, status, status == 0 ? "LOCAL" : "SENT", utc(now), correlation, row == null ? null : row.temporaryId));
     }
 
+    private static boolean coordinate(String value, int maximum) {
+        if (value == null) return false;
+        try { return Math.abs(Double.parseDouble(value)) <= maximum; }
+        catch (NumberFormatException invalid) { return false; }
+    }
+
     private static boolean isGbId(String value) {
         return value != null && value.matches("[0-9]{20}");
     }
@@ -548,6 +554,7 @@ final class UpperRegistrationTable {
             String method = notify ? switch (xml.cmdType()) {
                 case "Keepalive" -> "KEEPALIVE";
                 case "Alarm" -> "ALARM";
+                case "MobilePosition" -> "POSITION";
                 default -> null;
             } : null;
             if (!addressed() || !serverId.equals(LoopbackSipSupport.toUser(request)) || previous == null
@@ -576,11 +583,23 @@ final class UpperRegistrationTable {
                 reply(Response.OK);
                 previous.lastHeartbeat = now;
             } else {
-                // Alarm DeviceID is allowed to name a shared channel. Attribute it only to the registered From.
+                // Alarm and position notifications can reference shared channels. Attribute
+                // both only to the authenticated registration that sent the MESSAGE.
                 Lease other = byDevice.get(xml.deviceId());
                 if (other != null && other != previous) expire(other, now);
                 if (serverId.equals(xml.deviceId()) || (other != null && other != previous && other.active())) {
                     reject(method, Response.FORBIDDEN);
+                    return;
+                }
+                if ("POSITION".equals(method)) {
+                    if (!xml.fields().containsKey("Time") || !coordinate(xml.fields().get("Longitude"), 180)
+                            || !coordinate(xml.fields().get("Latitude"), 90)) {
+                        reject(method, Response.BAD_REQUEST);
+                        return;
+                    }
+                    reply(Response.OK);
+                    previous.lastInteraction = now;
+                    observe(device, previous, method, Response.OK, now, correlation);
                     return;
                 }
                 Alarm alarm = new Alarm(previous.route.leaseId(), xml.sn(), xml.deviceId());

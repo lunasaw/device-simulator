@@ -27,6 +27,7 @@ public final class DeviceService {
     static final class DeviceRecord {
         final String sceneId;
         final String deviceId;
+        boolean temporary;
         ObjectNode saved;
         ObjectNode active;
         long revision;
@@ -297,13 +298,13 @@ public final class DeviceService {
     }
 
     public synchronized int countDevices(String sceneId) {
-        return byScene.getOrDefault(sceneId, Map.of()).size();
+        return (int) byScene.getOrDefault(sceneId, Map.of()).values().stream().filter(r -> !r.temporary).count();
     }
 
     public synchronized int countRunningDevices(String sceneId) {
         int c = 0;
         for (DeviceRecord r : byScene.getOrDefault(sceneId, Map.of()).values()) {
-            if ("ON".equals(r.power)) c++;
+            if (!r.temporary && "ON".equals(r.power)) c++;
         }
         return c;
     }
@@ -342,6 +343,7 @@ public final class DeviceService {
         }
         List<ObjectNode> out = new ArrayList<>();
         for (DeviceRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
+            if (rec.temporary) continue;
             if (kind != null && !kind.equals(rec.active.path("kind").asText())) continue;
             if (power != null && !power.equals(rec.power)) continue;
             if (groupMembers != null && !groupMembers.contains(rec.deviceId)) continue;
@@ -466,6 +468,19 @@ public final class DeviceService {
 
     private OperationEngine.Outcome createDeviceInternal(String sceneId, ObjectNode body, ObjectNode explicitIdentity,
                                                          boolean allowIdentityConflict) {
+        return createDeviceInternal(sceneId, body, explicitIdentity, allowIdentityConflict, false);
+    }
+
+    /** Runtime-only devices share the normal identity and port registries, never the saved inventory. */
+    public synchronized String createTemporary(String sceneId, ObjectNode body, ObjectNode identity) {
+        if (byScene.values().stream().mapToInt(Map::size).sum() >= settings.activeSettings().path("maxDevices").asInt(50)) {
+            throw V2Exception.unprocessable("PRECONDITION", "已达到设备容量上限", "减少临时设备数");
+        }
+        return createDeviceInternal(sceneId, body, identity, false, true).namedIds().get("deviceId");
+    }
+
+    private OperationEngine.Outcome createDeviceInternal(String sceneId, ObjectNode body, ObjectNode explicitIdentity,
+                                                         boolean allowIdentityConflict, boolean temporary) {
         String deviceId;
         DeviceRecord rec;
         boolean startNow = body.path("startNow").asBoolean(true);
@@ -510,6 +525,17 @@ public final class DeviceService {
                     cfg.set("identity", targetId);
                 }
                 rec = new DeviceRecord(sceneId, deviceId, cfg);
+                rec.temporary = temporary;
+                if (temporary && cfg.at("/identity/gbId").asText().matches("[0-9]{20}")) {
+                    // Prefer the same automatic SIP port across runs for platforms that include
+                    // the source endpoint in the registration identity. The registry still owns
+                    // collision checks, fallback and deployment range enforcement.
+                    var limits = settings.activeSettings();
+                    int first = limits.path("portFirst").asInt();
+                    int last = limits.path("portLast").asInt();
+                    int number = Integer.parseInt(cfg.at("/identity/gbId").asText().substring(13));
+                    rec.lastAutoPorts.put(Listener.SIP, first + Math.floorMod(number - first, last - first + 1));
+                }
                 rec.unclaimedIdentities.addAll(unclaimed);
                 byScene.computeIfAbsent(sceneId, k -> new LinkedHashMap<>()).put(deviceId, rec);
                 persistDeviceLocked(rec);
@@ -1755,44 +1781,89 @@ public final class DeviceService {
         return rec != null && "ON".equals(rec.power);
     }
 
-    public record DeviceBaseline(String deviceId, long revision, String power, ObjectNode savedCopy,
+    public record DeviceBaseline(String deviceId, long revision, long generation, String power,
                                  Map<String, String> bindingStates, List<String> activeSessions) {}
 
     public synchronized DeviceBaseline captureBaseline(String sceneId, String deviceId) {
         DeviceRecord rec = requireRecord(sceneId, deviceId);
         Map<String, String> bStates = new LinkedHashMap<>();
         rec.bindingsByPeer.forEach((peerId, b) -> bStates.put(peerId, b.path("state").asText("IDLE")));
-        return new DeviceBaseline(deviceId, rec.revision, rec.power, rec.saved.deepCopy(),
+        return new DeviceBaseline(deviceId, rec.revision, rec.generation, rec.power,
                 Map.copyOf(bStates), allSessionsForDevice(rec));
     }
 
-    /** Restores baseline only if revision, binding states (e.g. MANUAL_OFF), and external sessions have not drifted. */
-    public synchronized boolean restoreBaseline(String sceneId, DeviceBaseline baseline, boolean force) {
+    /** A reviewed cleanup retry tolerates an edited revision, never a new power cycle or unrelated sessions. */
+    public synchronized boolean restoreBaseline(String sceneId, DeviceBaseline baseline, boolean reviewedRetry) {
         DeviceRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(baseline.deviceId());
-        if (rec == null) return true;
-        if (!force) {
-            if (rec.revision != baseline.revision()) {
-                return false;
-            }
-            for (var e : rec.bindingsByPeer.entrySet()) {
-                String curState = e.getValue().path("state").asText("IDLE");
-                String prevState = baseline.bindingStates().get(e.getKey());
-                if ("MANUAL_OFF".equals(curState) && !"MANUAL_OFF".equals(prevState)) {
-                    return false;
-                }
-                if (prevState != null && !prevState.equals(curState) && !"IDLE".equals(prevState)) {
-                    return false;
-                }
-            }
-            Set<String> baseSessions = new HashSet<>(baseline.activeSessions());
-            for (String s : allSessionsForDevice(rec)) {
-                if (!baseSessions.contains(s)) return false;
+        if (rec == null) return false;
+        if (!reviewedRetry && rec.revision != baseline.revision()) return false;
+        boolean startedHere = !"ON".equals(baseline.power()) && "ON".equals(rec.power);
+        if (rec.generation != baseline.generation() + (startedHere ? 1 : 0)) return false;
+        if (!startedHere && !rec.power.equals(baseline.power())) return false;
+        for (var entry : rec.bindingsByPeer.entrySet()) {
+            String current = entry.getValue().path("state").asText("IDLE");
+            String original = baseline.bindingStates().getOrDefault(entry.getKey(), "IDLE");
+            if (!original.equals(current)) return false;
+        }
+        if (!baseline.activeSessions().containsAll(allSessionsForDevice(rec))) return false;
+        if (startedHere) {
+            stopDeviceLocked(rec);
+            persistDeviceLocked(rec);
+        }
+        return true;
+    }
+
+    public record PressureTarget(String deviceId, long generation, long revision, ObjectNode binding,
+                                 ObjectNode upper, int portCount) {}
+
+    /** Under the inventory lock only prepare listeners. SIP I/O must not serialize all devices. */
+    public synchronized PressureTarget preparePressure(String scene, String id, String peer, String protocol,
+                                                       DeviceBaseline expected) {
+        DeviceRecord rec = requireRecord(scene, id);
+        if (expected != null && !expected.equals(captureBaseline(scene, id))) {
+            throw V2Exception.unprocessable("PRECONDITION", "压测开始后设备状态已变化", "核对设备后重新预览");
+        }
+        ObjectNode upper = peer == null ? null : findUpperByPeer(rec.active, peer);
+        if (!containsText(rec.active.path("protocols"), protocol) || (peer != null && upper == null)) {
+            throw V2Exception.unprocessable("PRECONDITION", "设备未启用目标协议或未绑定所选上级", "核对协议与上级绑定");
+        }
+        if (!"ON".equals(rec.power)) startListenersLocked(rec, missingListeners(rec), true, false);
+        ObjectNode binding = peer == null ? null : rec.bindingsByPeer.get(peer);
+        if (peer != null && (binding == null || !"READY".equals(rec.gbState)
+                || "MANUAL_OFF".equals(binding.path("state").asText()))) {
+            throw V2Exception.unprocessable("PRECONDITION", "绑定不可用或已手动注销", "显式恢复绑定后重试");
+        }
+        if (binding != null) binding.put("generation", rec.generation);
+        return new PressureTarget(id, rec.generation, rec.revision, binding == null ? null : binding.deepCopy(),
+                upper == null ? null : upper.deepCopy(), rec.listenerPorts.size());
+    }
+
+    private synchronized ObjectNode checkPressureBinding(String scene, PressureTarget target) {
+        var rec = requireRecord(scene, target.deviceId());
+        var binding = rec.bindingsByPeer.get(target.upper().path("peerId").asText());
+        if (target.generation() != rec.generation || target.revision() != rec.revision
+                || !"READY".equals(rec.gbState) || binding == null || "MANUAL_OFF".equals(binding.path("state").asText())
+                || !target.binding().path("bindingId").equals(binding.path("bindingId"))) {
+            throw V2Exception.unprocessable("PRECONDITION", "压测设备或绑定已变化", "重新预览设备");
+        }
+        return binding;
+    }
+
+    public DeviceProtocolGateway.RegistrationEvidence pressureRegister(String scene, PressureTarget target, boolean enable) {
+        String bindingId = checkPressureBinding(scene, target).path("bindingId").asText();
+        var evidence = enable
+                ? gateway.registerBindingDetailed(target.deviceId(), bindingId, target.upper(), target.generation())
+                : gateway.unregisterBindingDetailed(target.deviceId(), bindingId, target.generation());
+        synchronized (this) {
+            var binding = checkPressureBinding(scene, target);
+            binding.put("state", enable ? evidence.state() : "IDLE").put("heartbeat", evidence.heartbeat());
+            if (evidence.issue() != null) binding.set("issue", evidence.issue().deepCopy());
+            else {
+                binding.remove("issue");
+                if (enable) binding.put("lastAckAt", StrictJson.nowUtc());
             }
         }
-        if ("ON".equals(baseline.power())) startDeviceLocked(rec);
-        else stopDeviceLocked(rec);
-        persistDeviceLocked(rec);
-        return true;
+        return evidence;
     }
 
     public synchronized ObjectNode deviceStateSnapshot(String sceneId, String deviceId) {
@@ -2006,6 +2077,10 @@ public final class DeviceService {
     }
 
     private List<String> startListenersLocked(DeviceRecord rec, EnumSet<Listener> wanted, boolean powerOn) {
+        return startListenersLocked(rec, wanted, powerOn, true);
+    }
+
+    private List<String> startListenersLocked(DeviceRecord rec, EnumSet<Listener> wanted, boolean powerOn, boolean autoRegister) {
         if (wanted.contains(Listener.SIP)) validateSipTransports(rec.sceneId, rec.active);
         Set<String> prevUnclaimed = new LinkedHashSet<>(rec.unclaimedIdentities);
         List<String> claimedNow = ensureIdentitiesClaimedLocked(rec, rec.active, "/identity");
@@ -2032,7 +2107,7 @@ public final class DeviceService {
             }
             if (wanted.contains(Listener.SIP)) {
                 syncBindingsWithUppersLocked(rec);
-                registerAutoBindingsLocked(rec);
+                if (autoRegister) registerAutoBindingsLocked(rec);
             }
             if (powerOn) {
                 for (JsonNode ch : rec.active.path("channels")) {
@@ -2606,6 +2681,7 @@ public final class DeviceService {
     }
 
     void persistDeviceLocked(DeviceRecord rec) {
+        if (rec.temporary) return;
         ObjectNode doc = StrictJson.obj()
                 .put("deviceId", rec.deviceId)
                 .put("sceneId", rec.sceneId)

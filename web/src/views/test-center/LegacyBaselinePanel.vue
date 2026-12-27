@@ -50,6 +50,10 @@ const stateLabel = computed(() => {
     case 'STEADY':
     case 'RUNNING':
       return '稳态维持';
+    case 'INITIALIZING':
+      return '初始化中';
+    case 'DESTROYING':
+    case 'DRAINING':
     case 'STOPPING':
       return '停止中';
     case 'DESTROYED':
@@ -80,6 +84,7 @@ const remoteCleanupLabel = computed(() => {
     case 'CONFIRMED':
       return '无待确认';
     case 'PENDING_ACK':
+    case 'UNKNOWN':
     case 'UNCONFIRMED':
       return '存在待确认';
     default:
@@ -87,11 +92,20 @@ const remoteCleanupLabel = computed(() => {
   }
 });
 
+const invalidSize = computed(() =>
+  [form.steady, form.rate].some((v) => !Number.isInteger(v) || v < 1)
+  || form.steady > 7200 || form.rate > 1000
+  || previewCounts.value.gb + previewCounts.value.onvif < 1
+  || (mode.value === 'count'
+    ? [form.gb, form.onvif].some((v) => !Number.isInteger(v) || v < 0)
+    : !Number.isInteger(form.total) || form.gbWeight < 0 || form.onvifWeight < 0 || form.gbWeight + form.onvifWeight <= 0),
+);
+const canInit = computed(() => !!status.value && !invalidSize.value && ['IDLE', 'DESTROYED'].includes(status.value.state));
 const canStart = computed(() => status.value?.state === 'READY' || status.value?.state === 'INITIALIZED');
 const canStop = computed(
   () =>
     status.value != null &&
-    ['READY', 'INITIALIZED', 'STARTING', 'RAMPING', 'STEADY', 'RUNNING'].includes(status.value.state),
+    ['INITIALIZING', 'READY', 'INITIALIZED', 'STARTING', 'RAMPING', 'STEADY', 'RUNNING'].includes(status.value.state),
 );
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -155,6 +169,8 @@ async function handleStop() {
 
 <template>
   <div class="space-y-4" data-testid="legacy-baseline-panel">
+    <p class="ds-caption m-0">基线测试使用独立的本机国标上级和 ONVIF 探测器。要验证 Voglander，请切换到「专用压力测试」并选择对应平台。</p>
+    <a-alert v-if="status?.error" type="error" :message="String(status.error)" />
     <div class="ds-card p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="text-base font-semibold m-0">配置设备规模</h2>
@@ -217,13 +233,14 @@ async function handleStop() {
         </label>
       </div>
 
+      <p v-if="invalidSize" class="ds-caption" role="alert">请检查设备数和权重，速率范围为 1–1000，稳态时长为 1–7200 秒。</p>
       <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ds-border)] text-xs">
         <div class="ds-mono">
           预计分配：GB <strong id="gb-preview">{{ previewCounts.gb }}</strong> · ONVIF
           <strong id="onvif-preview">{{ previewCounts.onvif }}</strong>
         </div>
         <div class="flex flex-wrap gap-2">
-          <a-button :loading="busy" @click="handleInit">初始化设备</a-button>
+          <a-button :loading="busy" :disabled="!canInit" @click="handleInit">初始化设备</a-button>
           <a-button type="primary" :disabled="!canStart" :loading="busy" @click="handleStart">启动压测</a-button>
           <a-button id="stop" danger :disabled="!canStop" :loading="busy" @click="handleStop">停止并销毁</a-button>
         </div>

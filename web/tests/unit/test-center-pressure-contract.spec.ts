@@ -125,8 +125,12 @@ describe('DS2 startPressure request builder & OpenAPI schema contract', () => {
       buildPressureInput(gbUpper),
       buildPressureInput(onvifClient),
       buildPressureInput(onvifDevice),
+      buildPressureInput({ ...onvifDevice, templateId: 'fixed', source: 'TEMPORARY', passiveIp: '192.168.1.102' }),
     ];
 
+    expect(inputs[8].pressure.devices).toMatchObject({
+      generation: { populations: [{ overrides: { network: { bindIp: '192.168.1.102', advertisedIp: '192.168.1.102' } } }] },
+    });
     expect(inputs[3].pressure.load).toEqual({ mode: 'PASSIVE', durationSeconds: 30 });
     expect(inputs[4].pressure.lowerId).toBe('P4');
     expect(inputs[5].pressure.load).toMatchObject({ mode: 'ACTIVE', action: 'QUERY' });

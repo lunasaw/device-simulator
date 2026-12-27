@@ -255,6 +255,48 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
     }
 
     @Override
+    public DeviceProtocolGateway.RegistrationResult releaseLowerBinding(String peerId, String bindingId, long generation) {
+        var lo = lowerRuntimes.get(peerId);
+        return lo == null || lo.generation != generation ? null : lo.unregisterUpper(bindingId);
+    }
+
+    @Override
+    public DeviceProtocolGateway.BindingTraffic lowerTraffic(String peerId, String bindingId, long generation) {
+        var lo = lowerRuntimes.get(peerId);
+        var binding = lo == null || lo.generation != generation ? null : lo.bindings.get(bindingId);
+        return binding == null ? new DeviceProtocolGateway.BindingTraffic(false, 0, 0)
+                : new DeviceProtocolGateway.BindingTraffic(binding.registered && !binding.manualOff,
+                        binding.heartbeatAcks.get(), binding.heartbeatFailures.get());
+    }
+
+    @Override
+    public boolean lowerBusy(String peerId, String bindingId, long generation) {
+        var lo = lowerRuntimes.get(peerId);
+        return lo == null || lo.generation != generation || lo.dialogs.values().stream().anyMatch(d -> bindingId.equals(d.bindingId))
+                || lo.subscriptions.values().stream().anyMatch(s -> bindingId.equals(s.bindingId()));
+    }
+
+    @Override
+    public Integer sendLowerReport(String peerId, String bindingId, long generation, String action, String channelId) {
+        var lo = lowerRuntimes.get(peerId);
+        if (lo == null || lo.generation != generation) return null;
+        var b = lo.bindings.get(bindingId);
+        if (b == null || !b.registered || b.manualOff || !lo.isCurrentUpperSession(b)) return null;
+        if ("HEARTBEAT".equals(action)) return lo.keepalive(b);
+        var grant = lo.resolveGrant(b.upperPeerId, channelId, null);
+        var bridge = registry.stateBridge();
+        if (grant == null || bridge == null || !"POSITION".equals(action)) return null;
+        var device = bridge.deviceView(grant.sourceDeviceId());
+        if (device == null) return null;
+        var location = device.at("/status/position");
+        if (!location.has("longitude") || !location.has("latitude")) return null;
+        return lo.sendXml(b, LoopbackSipSupport.manscdp("Notify", "MobilePosition", String.valueOf(lo.snSeq.incrementAndGet()),
+                grant.sharedCode(), LoopbackSipSupport.xmlTag("Time", device.at("/status/deviceTime").asText(Instant.now().toString()))
+                        + LoopbackSipSupport.xmlTag("Longitude", location.path("longitude").asDouble())
+                        + LoopbackSipSupport.xmlTag("Latitude", location.path("latitude").asDouble())));
+    }
+
+    @Override
     public void setLowerHeartbeatPaused(String peerId, String bindingId, boolean paused, long generation) {
         LocalGbLowerRuntime lo = lowerRuntimes.get(peerId);
         if (lo != null && lo.generation == generation) lo.setHeartbeatPaused(bindingId, paused);
@@ -297,6 +339,12 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
         LocalGbLowerRuntime lo = lowerRuntimes.get(peerId);
         if (lo == null || lo.launch == null || !sceneId.equals(lo.launch.sceneId())) return List.of();
         return lo.deliverAlarm(channelId, alarm, registeredBindings);
+    }
+
+    static String buildLowerAlarmXml(String sn, String sharedCode, ObjectNode alarm) {
+        Instant occurred = alarm != null && alarm.hasNonNull("changedAt")
+                ? Instant.parse(alarm.path("changedAt").asText()) : Instant.now();
+        return GbDeviceDetails.alarmNotifyXml(sn, sharedCode, alarm, occurred, "4");
     }
 
     @Override
@@ -1795,6 +1843,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             volatile boolean registered;
             volatile boolean manualOff;
             volatile boolean heartbeatPaused;
+            final AtomicLong heartbeatAcks = new AtomicLong();
+            final AtomicLong heartbeatFailures = new AtomicLong();
             volatile ScheduledFuture<?> keepaliveTask;
 
             LowerBinding(String bindingId, String upperPeerId, boolean external, String host, int port,
@@ -1814,8 +1864,11 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 this.upperGeneration = upperGeneration;
                 this.transport = LoopbackSipSupport.normalizeTransport(transport);
                 this.callId = UUID.randomUUID().toString().replace("-", "") + "@" + advertisedIp;
+                // Match the single-upper camera path: reuse the reserved endpoint so a
+                // repeat registration cannot look like a change of channel ownership.
+                int sourcePort = external && activeConfig.path("uppers").size() == 1 ? sipPort : 0;
                 this.tcpClient = "TCP".equals(this.transport)
-                        ? new SipTcpTransport.SipTcpClient(peerId + "-" + bindingId, bindIp, host, port,
+                        ? new SipTcpTransport.SipTcpClient(peerId + "-" + bindingId, bindIp, sourcePort, host, port,
                                 LocalGbLowerRuntime.this.generation, registry, SipTcpTransport.DEFAULT_MAX_FRAME_BYTES,
                                 SIP_TIMEOUT_MS,
                                 (conn, frame) -> onTcpFrame(this, conn, frame),
@@ -2263,19 +2316,21 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     targetRef, alias, identity, externalSecret, upperGeneration, bindTransport);
         }
 
-        void unregisterUpper(String bindingId) {
+        DeviceProtocolGateway.RegistrationResult unregisterUpper(String bindingId) {
             LowerBinding lb = bindings.get(bindingId);
-            if (lb == null) return;
+            if (lb == null) return null;
             lb.manualOff = true;
             lb.cancelKeepalive();
             stopDialogsForBinding(bindingId, "UNREGISTER");
             removeSubscriptionsForBinding(bindingId);
+            DeviceProtocolGateway.RegistrationResult result = null;
             if (lb.registered && !rtClosed.get()) {
-                doRegister(lb, 0);
+                result = doRegister(lb, 0);
             } else if (lb.tcp()) {
                 lb.disconnectTcp();
             }
             lb.registered = false;
+            return result;
         }
 
         void setHeartbeatPaused(String bindingId, boolean paused) {
@@ -2361,12 +2416,7 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     }
                     lb.registered = true;
                     lb.cancelKeepalive();
-                    lb.keepaliveTask = scheduler.scheduleAtFixedRate(() -> {
-                        if (rtClosed.get() || lb.manualOff || !lb.registered || lb.heartbeatPaused) return;
-                        String xml = LoopbackSipSupport.manscdp("Notify", "Keepalive",
-                                String.valueOf(snSeq.incrementAndGet()), lb.identity, LoopbackSipSupport.xmlTag("Status", "OK"));
-                        sendXml(lb, xml);
-                    }, 500, 3000, TimeUnit.MILLISECONDS);
+                    lb.keepaliveTask = scheduler.scheduleAtFixedRate(() -> keepalive(lb), 500, 3000, TimeUnit.MILLISECONDS);
                     return new DeviceProtocolGateway.RegistrationResult("REGISTERED", lb.heartbeatPaused ? "PAUSED" : "FRESH", null);
                 }
                 lb.registered = false;
@@ -2446,23 +2496,6 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return results;
         }
 
-        private String buildLowerAlarmXml(String sn, String sharedCode, ObjectNode alarm) {
-            String alarmType = alarm == null ? "ALARM" : alarm.path("type").asText("ALARM");
-            String changedAt = alarm == null ? Instant.now().toString()
-                    : alarm.path("changedAt").asText(Instant.now().toString());
-            int method = switch (alarmType) {
-                case "MOTION" -> 5;
-                case "TAMPER" -> 6;
-                case "INTRUSION" -> 2;
-                default -> 5;
-            };
-            return LoopbackSipSupport.manscdp("Notify", "Alarm", sn, sharedCode,
-                    LoopbackSipSupport.xmlTag("AlarmPriority", 4)
-                            + LoopbackSipSupport.xmlTag("AlarmMethod", method)
-                            + LoopbackSipSupport.xmlTag("AlarmTime", changedAt)
-                            + LoopbackSipSupport.xmlTag("AlarmDescription", alarmType));
-        }
-
         private boolean isCurrentUpperSession(LowerBinding lb) {
             if (lb.external) return registry.policy().isHostAllowed(lb.host);
             if (lb.upperGeneration < 0) return false;
@@ -2492,7 +2525,16 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
             return req;
         }
 
-        private void sendXml(LowerBinding lb, String xml) {
+        private Integer keepalive(LowerBinding lb) {
+            if (rtClosed.get() || lb.manualOff || !lb.registered || lb.heartbeatPaused) return null;
+            Integer code = sendXml(lb, LoopbackSipSupport.manscdp("Notify", "Keepalive",
+                    String.valueOf(snSeq.incrementAndGet()), lb.identity, LoopbackSipSupport.xmlTag("Status", "OK")));
+            if (code != null && code / 100 == 2) lb.heartbeatAcks.incrementAndGet();
+            else lb.heartbeatFailures.incrementAndGet();
+            return code;
+        }
+
+        private Integer sendXml(LowerBinding lb, String xml) {
             try {
                 FromDevice from = FromDevice.getInstance(lb.identity, advertisedIp, lb.localSipPort(), lb.transport);
                 ToDevice to = ToDevice.getInstance(lb.serverId, lb.host, lb.port, lb.transport);
@@ -2502,8 +2544,9 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         SipRequestUtils.createContentTypeHeader("Application", "MANSCDP+xml"));
                 LoopbackSipSupport.assignSequenceAndBranch(req, cseqSeq.incrementAndGet());
                 LoopbackSipSupport.applyTransport(req, lb.transport);
-                sendAndAwait(lb, req);
-            } catch (Exception ignored) {}
+                var response = sendAndAwait(lb, req);
+                return response == null ? null : response.getStatusCode();
+            } catch (Exception ignored) { return null; }
         }
 
         private Response sendAndAwait(LowerBinding lb, Request req) {

@@ -27,8 +27,13 @@ export interface NativeConfigResponse {
   [k: string]: unknown;
 }
 
+function baselineHeaders(): Record<string, string> {
+  const token = document.querySelector<HTMLMetaElement>('meta[name="ds-page-token"]')?.content;
+  return token && token !== 'PAGE_ACCESS' ? { 'X-DS-Token': token } : {};
+}
+
 export async function fetchConsoleStatus(): Promise<LegacyConsoleStatus> {
-  const res = await fetch('/api/status', { cache: 'no-store' });
+  const res = await fetch('/api/status', { cache: 'no-store', headers: baselineHeaders() });
   if (!res.ok) throw new Error(`GET /api/status failed (${res.status})`);
   return res.json();
 }
@@ -45,21 +50,21 @@ export async function postConsoleInit(params: {
     rate: String(params.rate),
     steady: String(params.steady),
   });
-  const res = await fetch(`/api/init?${q.toString()}`, { method: 'POST', cache: 'no-store' });
+  const res = await fetch(`/api/init?${q.toString()}`, { method: 'POST', cache: 'no-store', headers: baselineHeaders() });
   const body = await res.json();
   if (!res.ok) throw new Error(body?.error || `POST /api/init failed (${res.status})`);
   return body;
 }
 
 export async function postConsoleStart(): Promise<LegacyConsoleStatus> {
-  const res = await fetch('/api/start', { method: 'POST', cache: 'no-store' });
+  const res = await fetch('/api/start', { method: 'POST', cache: 'no-store', headers: baselineHeaders() });
   const body = await res.json();
   if (!res.ok) throw new Error(body?.error || `POST /api/start failed (${res.status})`);
   return body;
 }
 
 export async function postConsoleStop(): Promise<LegacyConsoleStatus> {
-  const res = await fetch('/api/stop', { method: 'POST', cache: 'no-store' });
+  const res = await fetch('/api/stop', { method: 'POST', cache: 'no-store', headers: baselineHeaders() });
   const body = await res.json();
   if (!res.ok) throw new Error(body?.error || `POST /api/stop failed (${res.status})`);
   return body;

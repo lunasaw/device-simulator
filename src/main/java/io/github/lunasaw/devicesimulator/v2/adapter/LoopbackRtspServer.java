@@ -37,10 +37,12 @@ import java.util.regex.Pattern;
  * and emits real RFC 6184 H.264-over-RTP frames unless the channel has an active STREAM_LOSS fault.
  */
 public final class LoopbackRtspServer implements AutoCloseable {
+    // ZLMediaKit sends the optional RTSP playback mode on SETUP. Never accept a RECORD transport.
+    private static final String PLAY_MODE = "(?:;mode=(?:\"PLAY\"|PLAY))?";
     private static final Pattern TCP_TRANSPORT = Pattern.compile(
-            "RTP/AVP/TCP;unicast;interleaved=(\\d+)-(\\d+)", Pattern.CASE_INSENSITIVE);
+            "RTP/AVP/TCP;unicast;interleaved=(\\d+)-(\\d+)" + PLAY_MODE, Pattern.CASE_INSENSITIVE);
     private static final Pattern UDP_TRANSPORT = Pattern.compile(
-            "RTP/AVP(?:/UDP)?;unicast;client_port=(\\d+)-(\\d+)", Pattern.CASE_INSENSITIVE);
+            "RTP/AVP(?:/UDP)?;unicast;client_port=(\\d+)-(\\d+)" + PLAY_MODE, Pattern.CASE_INSENSITIVE);
 
     private record Route(String deviceId, String channelId, String role) {}
 
@@ -59,7 +61,11 @@ public final class LoopbackRtspServer implements AutoCloseable {
     private final String advertisedIp;
 
     public LoopbackRtspServer(LoopbackProtocolRegistry registry) throws IOException {
-        this(registry, "127.0.0.1", "127.0.0.1", 0);
+        this(registry, 0);
+    }
+
+    public LoopbackRtspServer(LoopbackProtocolRegistry registry, int port) throws IOException {
+        this(registry, "127.0.0.1", "127.0.0.1", port);
     }
 
     LoopbackRtspServer(LoopbackProtocolRegistry registry, String bindIp, String advertisedIp, int requestedPort) throws IOException {

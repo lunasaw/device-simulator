@@ -5,6 +5,7 @@ import io.github.lunasaw.devicesimulator.core.ProtocolEngine;
 import io.github.lunasaw.devicesimulator.gb.GbEngine;
 import io.github.lunasaw.devicesimulator.onvif.OnvifEngine;
 import io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer;
+import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackRtspServer;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,9 @@ public final class Main {
               DS_V2_CONSOLE_IP          Also serve the V2 web console on this private IPv4 interface
               DS_V2_LISTEN_PORT_RANGE    Local device and peer listeners, inclusive min-max
               DS_V2_RTP_PORT_RANGE       Local GB28181 and RTSP RTP/UDP pairs, inclusive min-max
+              DS_BASELINE_ONVIF_PORT     First of 16 loopback SOAP/discovery port pairs, with DS_BASELINE_RTSP_PORT
+              DS_BASELINE_RTSP_PORT      Use a local synthetic RTSP source for the simulator baseline
+              DS_V2_VOGLANDER_ONVIF_CLIENT  Expose the local Voglander ONVIF observer profile (1)
               DS_V2_START_SCENES         Start listed scenes on launch, e.g. S2,S4 (default: none)
               --zlm / --no-zlm           Require or disable embedded ZLMediaKit MediaServer
                                          (enabled by default in AUTO mode when DS2 v2 is enabled;
@@ -210,11 +214,16 @@ public final class Main {
         var sub = env.get("DS_ONVIF_RTSP_SUB");
         try (ProtocolEngine gb = gbPorts != null ? new io.github.lunasaw.devicesimulator.gb.ShardedGbEngine(java.util.Arrays.stream(gbPorts.split(",", -1))
                 .map(String::trim).map(Integer::valueOf).toList()) : gbPort == null ? null : new GbEngine("127.0.0.1", Integer.parseInt(gbPort));
-             ProtocolEngine onvif = media == null || sub == null ? null : onvifFactory.create(URI.create(media), URI.create(sub));
-             var c = new Coordinator(Integer.parseInt(env.getOrDefault("DS_DEVICE_CAP", "50000")), gb, onvif, state.resolve("active-run.fence"));
              var n = new NativeRuns(state, state.resolve("active-run.fence"), NativeRuns.Config.fromEnvironment(env));
              var zlm = EmbeddedZlmServer.start(state, opts.zlmOptions());
              var v2 = opts.v2Enabled() ? openV2(state.resolve("v2"), zlm, opts, env) : null;
+             var source = v2 != null && env.containsKey("DS_BASELINE_RTSP_PORT")
+                     ? new LoopbackRtspServer(v2.app().adapterBundle().registry(), Integer.parseInt(env.get("DS_BASELINE_RTSP_PORT"))) : null;
+             ProtocolEngine onvif = source != null
+                     ? new OnvifEngine(source.publish("baseline", "C1", "main"), source.publish("baseline", "C1", "sub"),
+                             16, Integer.parseInt(env.get("DS_BASELINE_ONVIF_PORT")))
+                     : media == null || sub == null ? null : onvifFactory.create(URI.create(media), URI.create(sub));
+             var c = new Coordinator(Integer.parseInt(env.getOrDefault("DS_DEVICE_CAP", "50000")), gb, onvif, state.resolve("active-run.fence"));
              var http = new ConsoleServer(opts.httpPort(), c, n,
                      v2 == null ? null : v2.app().httpHandler(), v2 == null ? null : v2.pageToken())) {
             var end = new CountDownLatch(1);
@@ -226,7 +235,7 @@ public final class Main {
             }));
             try {
                 http.start();
-                http.startLanConsole(env.get("DS_V2_CONSOLE_IP"));
+                http.startLanConsole(env.get("DS_V2_CONSOLE_IP"), source != null);
                 if (zlm.isRunning()) {
                     System.out.println("Embedded ZLM URL: " + zlm.apiUrl() + " (platform=" + zlm.platform().id()
                             + ", rtpPort=" + zlm.rtpPort() + ", pid=" + zlm.pid() + ")");
@@ -265,6 +274,13 @@ public final class Main {
         config.setProperty("v2.adapters", "loopback");
         String allowPrivate = env.get("DS_V2_ALLOW_PRIVATE");
         config.setProperty("v2.allowPrivate", Boolean.toString("1".equals(allowPrivate) || Boolean.parseBoolean(allowPrivate)));
+        if ("1".equals(env.get("DS_V2_VOGLANDER_ONVIF_CLIENT"))) {
+            // Profile only. Passive observations are scoped to our device generation, never guessed from a host IP.
+            String prefix = "v2.endpoint.voglander-onvif.";
+            config.setProperty(prefix + "role", "ONVIF_CLIENT");
+            config.setProperty(prefix + "alias", "Voglander 本地 ONVIF 客户端");
+            config.setProperty(prefix + "address", "http://127.0.0.1:19818");
+        }
         String range = env.get("DS_V2_LISTEN_PORT_RANGE");
         if (range != null) config.setProperty("v2.listenPortRange", range);
         String mediaRange = env.get("DS_V2_RTP_PORT_RANGE");

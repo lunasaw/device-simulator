@@ -55,8 +55,8 @@ public final class ConsoleServer implements AutoCloseable {
     public void start() { server.start(); }
     public int port() { return server.getAddress().getPort(); }
 
-    /** A second interface on the same port, with only the V2 SPA and V2 API mounted. */
-    void startLanConsole(String ip) throws IOException {
+    /** Only the V2 page, its API and the explicitly configured local baseline. */
+    void startLanConsole(String ip, boolean baseline) throws IOException {
         if (ip == null || ip.isBlank()) return;
         if (v2Handler == null || pageToken.isBlank() || server.getAddress().getAddress().isAnyLocalAddress()
                 || !Ipv4Literal.matches(ip) || !InetAddress.getByName(ip).isSiteLocalAddress()) {
@@ -69,6 +69,12 @@ public final class ConsoleServer implements AutoCloseable {
                 String path = request.getRequestURI().getRawPath();
                 if (path != null && path.startsWith(ControlServer.V2_ROOT)) {
                     v2Handler.handleLanPage(request, port());
+                } else if (baseline && path != null && Set.of("/api/status", "/api/init", "/api/start", "/api/stop").contains(path)) {
+                    if (!v2Handler.acceptsLanPageRequest(request, port())) {
+                        reply(request, 403, Map.of("error", "ORIGIN_REJECTED"));
+                    } else {
+                        baselineExchange(request, path, request.getRequestMethod(), true);
+                    }
                 } else if (!SecurityGuard.lanPageAllowed(request, port())) {
                     reply(request, 403, Map.of("error", "ORIGIN_REJECTED"));
                 } else if (!WebAppAssets.tryServe(request, path, pageToken, "v2")) {
@@ -96,20 +102,30 @@ public final class ConsoleServer implements AutoCloseable {
                 reply(request,403,Map.of("error","CROSS_ORIGIN_REJECTED")); return;
             }
             String path=request.getRequestURI().getPath(), method=request.getRequestMethod();
-            if(path.equals("/api/status") && method.equals("GET")) { reply(request,200,coordinator.snapshot()); return; }
+            if(path.equals("/api/status")) { baselineExchange(request, path, method, false); return; }
             if(path.startsWith("/api/native/")) { nativeExchange(request,path,method); return; }
             if(method.equals("GET") && WebAppAssets.tryServe(request, path, pageToken, v2Handler!=null ? "v2" : "console")) {
                 return;
             }
-            if(!method.equals("POST")) { reply(request,404,Map.of("error","NOT_FOUND"));return; }
-            try {
-                boolean ok;
-                synchronized(mutation) {
+            baselineExchange(request, path, method, false);
+        }
+    }
+
+    private void baselineExchange(HttpExchange request, String path, String method, boolean lanRequest) throws IOException {
+        if (path.equals("/api/status") && method.equals("GET")) {
+            reply(request, 200, coordinator.snapshot());
+            return;
+        }
+        if(!method.equals("POST")) { reply(request,404,Map.of("error","NOT_FOUND"));return; }
+        try {
+            boolean ok;
+            synchronized(mutation) {
                 if (nativeRuns!=null && nativeRuns.blocksLegacy()) { reply(request,409,Map.of("error","NATIVE_RUN_FENCED")); return; }
                 switch(path) {
                     case "/api/init" -> {
                         var p=params(request.getRequestURI().getRawQuery());
-                        if(!Set.of("gb","onvif","rate","steady").containsAll(p.keySet()))
+                        var fields = Set.of("gb","onvif","rate","steady");
+                        if (!fields.containsAll(p.keySet()) || (lanRequest && !p.keySet().equals(fields)))
                             throw new IllegalArgumentException("UNKNOWN_SCENARIO_PARAM");
                         ok=coordinator.initialize(number(p,"gb",20000),number(p,"onvif",0),number(p,"rate",500),
                             number(p,"steady",1800));
@@ -118,15 +134,15 @@ public final class ConsoleServer implements AutoCloseable {
                     case "/api/stop","/api/destroy" -> ok=coordinator.stop();
                     default -> { reply(request,404,Map.of("error","NOT_FOUND"));return; }
                 }
-                }
-                if (ok) reply(request,202,coordinator.snapshot());
-                else {
-                    var snapshot=coordinator.snapshot();
-                    reply(request,409,Map.of("error",snapshot.error().isEmpty()?"ACTION_NOT_AVAILABLE":snapshot.error(),"state",snapshot.state()));
-                }
-            } catch(IllegalArgumentException e) { reply(request,400,Map.of("error","INVALID_SCENARIO")); }
-        }
+            }
+            if (ok) reply(request,202,coordinator.snapshot());
+            else {
+                var snapshot=coordinator.snapshot();
+                reply(request,409,Map.of("error",snapshot.error().isEmpty()?"ACTION_NOT_AVAILABLE":snapshot.error(),"state",snapshot.state()));
+            }
+        } catch(IllegalArgumentException e) { reply(request,400,Map.of("error","INVALID_SCENARIO")); }
     }
+
     private void nativeExchange(HttpExchange request,String path,String method) throws IOException {
         if(nativeRuns==null){ reply(request,404,Map.of("error","NATIVE_RUNNER_UNAVAILABLE"));return; }
         if(method.equals("GET") && path.equals("/api/native/config")) { reply(request,200,nativeRuns.taskConfig());return; }

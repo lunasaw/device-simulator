@@ -13,6 +13,18 @@ final class LanConsoleOriginTest {
     private static final String HOST = "192.168.3.10:19090";
     private final SecurityGuard guard = new SecurityGuard("run", "instance", "page", true);
 
+    @Test
+    void baselineRequiresTheSameLanPageProof() {
+        var handler = new V2HttpHandler(null, null, "run", "instance", "page", true);
+        var r = request();
+        assertTrue(handler.acceptsLanPageRequest(r, PORT));
+        r.getRequestHeaders().remove("X-DS-Token");
+        assertFalse(handler.acceptsLanPageRequest(r, PORT));
+        r.getRequestHeaders().set("X-DS-Token", "page");
+        r.getRequestHeaders().set("Origin", "http://192.168.3.40:19090");
+        assertFalse(handler.acceptsLanPageRequest(r, PORT));
+    }
+
     private HttpExchange request() {
         var request = mock(HttpExchange.class);
         when(request.getLocalAddress()).thenReturn(new InetSocketAddress("192.168.3.10", PORT));

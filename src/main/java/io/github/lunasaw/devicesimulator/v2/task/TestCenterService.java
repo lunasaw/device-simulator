@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.v2.task;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.V2AdapterBundle;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
 import io.github.lunasaw.devicesimulator.v2.domain.GroupService;
 import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
@@ -32,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -49,7 +51,7 @@ public final class TestCenterService {
         final ObjectNode doc;
         final List<ObjectNode> items = new ArrayList<>();
         final List<ObjectNode> metrics = new ArrayList<>();
-        final Map<String, DeviceService.DeviceBaseline> baselines = new LinkedHashMap<>();
+        final Map<String, DeviceService.DeviceBaseline> baselines = new ConcurrentHashMap<>();
         final Map<String, ObjectNode> retryPayloads = new LinkedHashMap<>();
 
         TaskRecord(String taskId, String sceneId, ObjectNode doc) {
@@ -75,6 +77,9 @@ public final class TestCenterService {
     private final Map<String, TaskRecord> tasks = new LinkedHashMap<>();
     private final AtomicLong taskSeq = new AtomicLong(0);
     private final AtomicLong itemSeq = new AtomicLong(0);
+    private final AtomicLong generationSeq = new AtomicLong(System.currentTimeMillis());
+    private volatile V2AdapterBundle adapters = V2AdapterBundle.mock();
+    private volatile PressureRun activeRun;
     private volatile ReportHook reportHook;
     private volatile Consumer<String> beforeCleanupHookForTest;
 
@@ -94,6 +99,23 @@ public final class TestCenterService {
         this.ids = ids;
         this.recipes = recipes;
         reloadFromDisk();
+    }
+
+    public void bindAdapters(V2AdapterBundle bundle) { adapters = bundle; }
+
+    public void observeInbound(String deviceId, long generation, String peerId, boolean accepted) {
+        observeInbound(deviceId, generation, peerId, accepted, null, false);
+    }
+
+    public void observeInbound(String deviceId, long generation, String peerId, boolean accepted,
+                               String channelId, boolean catalog) {
+        PressureRun run = activeRun;
+        if (run != null) run.incoming(deviceId, generation, peerId, accepted, channelId, catalog);
+    }
+
+    public void observeStream(String deviceId, long generation, String peerId, String key, long bytes, long elapsedMs) {
+        PressureRun run = activeRun;
+        if (run != null) run.stream(deviceId, generation, peerId, key, bytes, elapsedMs);
     }
 
     public void setReportHook(ReportHook hook) { this.reportHook = hook; }
@@ -152,11 +174,22 @@ public final class TestCenterService {
             ObjectNode peer = peers.getPeer(sceneId, peerId);
             sb.append("|P:").append(peerId).append('@').append(peer.path("revision").asLong());
         }
+        String lowerId = pressure.path("lowerId").asText();
+        if (!lowerId.isBlank()) {
+            var lower = peers.getPeer(sceneId, lowerId);
+            sb.append("|L:").append(lowerId).append('@').append(lower.path("revision").asLong())
+                    .append('#').append(lower.at("/status/generation").asLong());
+        }
         JsonNode devSpec = pressure.path("devices");
         if (!"TEMPORARY".equals(devSpec.path("source").asText())) {
             for (String devId : resolveSelection(sceneId, (ObjectNode) devSpec.path("selection"))) {
-                sb.append('|').append(devId).append('@').append(devices.deviceRevision(sceneId, devId))
-                        .append('#').append(devices.activeSessionsForDevice(sceneId, devId));
+                sb.append('|').append(devId).append('@').append(devices.captureBaseline(sceneId, devId));
+            }
+        } else {
+            for (JsonNode pop : devSpec.at("/generation/populations")) {
+                String template = pop.path("templateId").asText();
+                sb.append("|T:").append(template).append('@')
+                        .append(templateExists(template) ? templates.getTemplate(template).path("revision").asLong() : -1);
             }
         }
         return sb.toString();
@@ -185,6 +218,10 @@ public final class TestCenterService {
             if (wanted.contains(it.path("itemId").asText())) {
                 sb.append('|').append(it.path("itemId").asText()).append('=').append(it.path("state").asText())
                         .append('/').append(it.path("cleanup").path("restored").asText(""));
+                if ("PRESSURE".equals(tr.doc.path("type").asText())) {
+                    String id = it.at("/target/id").asText();
+                    if (devices.existsInScene(sceneId, id)) sb.append('@').append(devices.captureBaseline(sceneId, id));
+                }
             }
         }
         return sb.toString();
@@ -442,8 +479,7 @@ public final class TestCenterService {
         ObjectNode planMeta = StrictJson.obj();
         JsonNode devSpec = pressure.path("devices");
         if ("TEMPORARY".equals(devSpec.path("source").asText())) {
-            String policy = devSpec.path("identityPolicy").asText("FIXED");
-            List<PlannedGen> planned = planGeneration((ObjectNode) devSpec.path("generation"), policy, issues, "/pressure/devices");
+            List<PlannedGen> planned = planPressure(pressure, issues);
             ArrayNode pgArr = planMeta.putArray("plannedGens");
             for (PlannedGen pg : planned) {
                 allocations.add(pg.allocation.deepCopy());
@@ -491,8 +527,7 @@ public final class TestCenterService {
             if ("TEMPORARY".equals(pressure.path("devices").path("source").asText())) {
                 List<PlannedGen> planned = restorePlannedGens(verified[0] == null ? null : verified[0].metadata());
                 if (planned == null) {
-                    String policy = pressure.path("devices").path("identityPolicy").asText("FIXED");
-                    planned = planGeneration((ObjectNode) pressure.path("devices").path("generation"), policy, issues, "/pressure/devices");
+                    planned = planPressure(pressure, issues);
                 } else {
                     validatePlannedGensConflicts(planned, "/pressure/devices", issues);
                 }
@@ -501,21 +536,22 @@ public final class TestCenterService {
                 }
             }
         }, handle -> runPressureTask(sceneId, handle.operationId(), resolvePressureFromInput(sceneId, body),
-                verified[0] == null ? null : verified[0].metadata()));
+                verified[0] == null ? null : verified[0].metadata(), handle::updateNamedId));
     }
 
     private OperationEngine.Outcome runPressureTask(String sceneId, String opId, ObjectNode pressure, ObjectNode planMeta) {
+        return runPressureTask(sceneId, opId, pressure, planMeta, (key, value) -> {});
+    }
+
+    private OperationEngine.Outcome runPressureTask(String sceneId, String opId, ObjectNode pressure, ObjectNode planMeta,
+                                                    java.util.function.BiConsumer<String, String> progress) {
         String taskId = "TSK" + taskSeq.incrementAndGet();
-        String startedAt = StrictJson.nowUtc();
+        String startedAt = java.time.Instant.now().toString();
         JsonNode devSpec = pressure.path("devices");
         String source = devSpec.path("source").asText();
         String idPolicy = "EXISTING".equals(source) ? "EXISTING" : devSpec.path("identityPolicy").asText("FIXED");
-        String role = pressure.path("role").asText();
-        String loadMode = pressure.path("load").path("mode").asText("ACTIVE");
-        String peerId = pressure.path("peerId").asText();
-        ObjectNode peer = peers.getPeer(sceneId, peerId);
-        boolean externalPeer = "EXTERNAL".equals(peer.path("active").path("source").asText());
-
+        ObjectNode peer = peers.getPeer(sceneId, pressure.path("peerId").asText());
+        String action = pressure.at("/load/action").asText("PASSIVE_OBSERVE");
         ObjectNode taskDoc = StrictJson.obj()
                 .put("taskId", taskId)
                 .put("sceneId", sceneId)
@@ -527,135 +563,64 @@ public final class TestCenterService {
         taskDoc.set("pressure", pressure.deepCopy());
         TaskRecord tr = new TaskRecord(taskId, sceneId, taskDoc);
 
-        List<String> targetDevIds = new ArrayList<>();
-        List<String> tempCreated = new ArrayList<>();
-        List<ObjectNode> preFailedItems = new ArrayList<>();
+        var inputs = new ArrayList<PressureRun.Input>();
         if ("TEMPORARY".equals(source)) {
             List<PlannedGen> planned = restorePlannedGens(planMeta);
-            if (planned == null) {
-                planned = planGeneration((ObjectNode) devSpec.path("generation"), idPolicy, new ArrayList<>(), "/pressure/devices");
-            }
-            Map<String, Map<String, Integer>> batchSeen = new HashMap<>();
+            if (planned == null) planned = planPressure(pressure, new ArrayList<>());
+            var seen = new HashMap<String, Map<String, Integer>>();
             for (PlannedGen pg : planned) {
-                List<ObjectNode> conflicts = collectIdentityConflicts(pg.ordinal, pg.identity, pg.explicitChannelCodes,
-                        "/pressure/devices", batchSeen);
-                if (!conflicts.isEmpty()) {
-                    // Never call createDeviceDirectly when identity is already owned: doing so would hijack/erase the owner.
-                    String iid = "ITM" + itemSeq.incrementAndGet();
-                    ObjectNode item = StrictJson.obj().put("itemId", iid).put("ordinal", pg.ordinal)
-                            .put("state", "FAILED")
-                            .put("action", "PASSIVE".equals(pressure.path("load").path("mode").asText("ACTIVE"))
-                                    ? "PASSIVE_OBSERVE" : pressure.path("load").path("action").asText("REGISTER"));
-                    item.set("allocation", pg.allocation.deepCopy());
-                    item.set("issue", conflicts.get(0));
-                    preFailedItems.add(item);
-                    continue;
-                }
-                ObjectNode req = StrictJson.obj().put("name", pg.name).put("templateId", pg.templateId).put("startNow", true);
-                if (pg.groupId != null) req.put("groupId", pg.groupId);
-                if (pg.overrides != null) req.set("overrides", pg.overrides.deepCopy());
-                String devId = devices.createDeviceDirectly(sceneId, req, pg.identity);
-                targetDevIds.add(devId);
-                tempCreated.add(devId);
+                var item = pressureItem(pg.ordinal, action);
+                item.set("allocation", pg.allocation.deepCopy());
+                var problems = collectIdentityConflicts(pg.ordinal, pg.identity, pg.explicitChannelCodes, "/pressure/devices", seen);
+                if (!problems.isEmpty()) item.set("issue", problems.get(0));
+                inputs.add(new PressureRun.Input(item, null, pressureRequest(pg, pressure, peer), pg.identity));
             }
         } else {
-            targetDevIds.addAll(resolveSelection(sceneId, (ObjectNode) devSpec.path("selection")));
-            for (String devId : targetDevIds) {
-                tr.baselines.put(devId, devices.captureBaseline(sceneId, devId));
+            for (String id : resolveSelection(sceneId, (ObjectNode) devSpec.path("selection"))) {
+                tr.baselines.put(id, devices.captureBaseline(sceneId, id));
+                inputs.add(new PressureRun.Input(pressureItem(inputs.size() + 1, action), id, null, null));
             }
         }
-
-        boolean passive = "PASSIVE".equals(loadMode);
-        String receiverObs = (passive || externalPeer) ? "UNAVAILABLE" : "OBSERVED";
-        int passed = 0, failed = preFailedItems.size(), unconfirmed = 0;
-        tr.items.addAll(preFailedItems);
-
-        int ord = 0;
-        for (String devId : targetDevIds) {
-            ord++;
-            String iid = "ITM" + itemSeq.incrementAndGet();
-            ObjectNode dt = StrictJson.obj().put("kind", "DEVICE").put("id", devId).put("sceneId", sceneId);
-            ObjectNode item = StrictJson.obj().put("itemId", iid).put("ordinal", ord).set("target", dt);
-            item.put("action", passive ? "PASSIVE_OBSERVE" : pressure.path("load").path("action").asText("REGISTER"));
-            if (passive) {
-                // Passive mode observes external traffic; with zero observed external traffic, passed+failed==0
-                item.put("state", "UNCONFIRMED");
-                item.set("result", StrictJson.obj().put("state", "UNCONFIRMED").put("effect", "NONE").set("target", dt.deepCopy()));
-                unconfirmed++;
-            } else {
-                devices.setPowerDirectly(sceneId, devId, "START");
-                item.put("state", "PASSED");
-                item.set("device", devices.deviceStateSnapshot(sceneId, devId));
-                item.set("result", StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED").set("target", dt.deepCopy()));
-                passed++;
-            }
-            tr.items.add(item);
+        LowerPressureSession lower = "GB_LOWER".equals(pressure.path("role").asText())
+                ? new LowerPressureSession(peers, adapters.peerGateway(), peers.lowerPressureTarget(sceneId,
+                        pressure.path("lowerId").asText(), pressure.path("peerId").asText(),
+                        inputs.stream().map(PressureRun.Input::existingId).toList())) : null;
+        PressureRun run = new PressureRun(devices, runtime, adapters, sceneId, taskId, pressure, inputs, lower,
+                settings.activeSettings(), tr.baselines, sample -> progress(tr, sample));
+        synchronized (this) {
+            if (activeRun != null) throw V2Exception.unprocessable("PRECONDITION", "已有压测任务运行", "等待任务结束");
+            taskDoc.set("counts", countsNode(inputs.size(), 0, 0, 0, 0, 0, inputs.size(), 0));
+            inputs.forEach(i -> tr.items.add(i.item().deepCopy()));
+            saveTask(tr);
+            activeRun = run;
         }
-
-        // Hook for tests to simulate concurrent external edit before cleanup
-        Consumer<String> hook = beforeCleanupHookForTest;
-        if (hook != null) hook.accept(taskId);
-
-        // Cleanup phase: delete TEMPORARY devices, restore EXISTING baselines unless concurrently modified
-        ArrayNode remaining = StrictJson.arr();
-        String restoredState = "NOT_NEEDED";
-        String localCleanup = "RELEASED";
-        if ("TEMPORARY".equals(source)) {
-            for (String devId : tempCreated) devices.deleteDeviceDirectly(sceneId, devId);
-        } else {
-            boolean anyConflict = false;
-            for (int i = 0; i < targetDevIds.size(); i++) {
-                String devId = targetDevIds.get(i);
-                DeviceService.DeviceBaseline bl = tr.baselines.get(devId);
-                boolean ok = devices.restoreBaseline(sceneId, bl, false);
-                ObjectNode item = tr.items.get(i);
-                if (!ok) {
-                    anyConflict = true;
-                    ObjectNode conflictIssue = V2Exception.of(409, "RESTORE_FAILED",
-                            "设备 " + devId + " 在压测期间被外部修改，未静默覆盖用户更改", "RESTORE", true,
-                            "核对设备差异后执行 retryItems(CLEANUP)").toIssueNode();
-                    ObjectNode rem = StrictJson.obj()
-                            .put("state", "FAILED")
-                            .put("effect", "NONE")
-                            .put("itemId", item.path("itemId").asText());
-                    rem.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", devId).put("sceneId", sceneId));
-                    rem.set("issue", conflictIssue);
-                    remaining.add(rem);
-                    ObjectNode itemCleanup = StrictJson.obj().put("local", "RELEASED").put("remote", "NOT_NEEDED")
-                            .put("restored", "FAILED");
-                    itemCleanup.putArray("remaining").add(rem.deepCopy());
-                    item.set("cleanup", itemCleanup);
-                } else {
-                    ObjectNode itemCleanup = StrictJson.obj().put("local", "RELEASED").put("remote", "NOT_NEEDED")
-                            .put("restored", "RESTORED");
-                    itemCleanup.putArray("remaining");
-                    item.set("cleanup", itemCleanup);
-                }
+        String finalState;
+        try {
+            progress.accept("taskId", taskId);
+            PressureRun.Snapshot done = run.execute(() -> {
+                Consumer<String> hook = beforeCleanupHookForTest;
+                if (hook != null) hook.accept(taskId);
+            });
+            finalState = done.state();
+            synchronized (this) {
+                progress(tr, done);
+                taskDoc.put("endedAt", java.time.Instant.now().toString());
             }
-            restoredState = anyConflict ? "FAILED" : "RESTORED";
+        } catch (RuntimeException ex) {
+            synchronized (this) {
+                taskDoc.put("state", "FAILED").put("endedAt", java.time.Instant.now().toString());
+                taskDoc.set("issue", toIssue(ex));
+                saveTask(tr);
+            }
+            throw ex;
+        } finally {
+            synchronized (this) { if (activeRun == run) activeRun = null; }
         }
-
-        ObjectNode cleanup = StrictJson.obj()
-                .put("local", localCleanup)
-                .put("remote", externalPeer ? "UNCONFIRMED" : "CONFIRMED")
-                .put("restored", restoredState);
-        cleanup.set("remaining", remaining);
-
-        ObjectNode counts = countsNode(targetDevIds.size() + preFailedItems.size(),
-                passed + failed + unconfirmed, passed, failed, 0, unconfirmed, 0, 0);
-        ObjectNode metrics = buildMetricsSample(counts, receiverObs, targetDevIds.size() + preFailedItems.size(), passed, failed, remaining.size());
-        tr.metrics.add(metrics);
-
-        String finalState = failed > 0 ? (passed > 0 ? "PARTIAL" : "FAILED") : (unconfirmed > 0 && passed == 0 ? "UNCONFIRMED" : "SUCCEEDED");
-        taskDoc.put("state", finalState).put("endedAt", StrictJson.nowUtc());
-        taskDoc.set("counts", counts);
-        taskDoc.set("cleanup", cleanup);
-        taskDoc.set("latest", metrics.deepCopy());
 
         ReportHook rh = reportHook;
         if (rh != null) {
             String reportId = rh.onTaskCompleted(sceneId, taskDoc, tr.items, tr.metrics);
-            if (reportId != null) taskDoc.put("reportId", reportId);
+            if (reportId != null) synchronized (this) { taskDoc.put("reportId", reportId); }
         }
         saveTask(tr);
 
@@ -666,6 +631,52 @@ public final class TestCenterService {
         outIds.put("sceneId", sceneId);
         if (taskDoc.has("reportId")) outIds.put("reportId", taskDoc.path("reportId").asText());
         return OperationEngine.Outcome.of(finalState, "APPLIED", List.of(opRes), List.of(), null, null, outIds);
+    }
+
+    private ObjectNode pressureItem(int ordinal, String action) {
+        return StrictJson.obj().put("itemId", "ITM" + itemSeq.incrementAndGet()).put("ordinal", ordinal)
+                .put("state", "PENDING").put("action", action);
+    }
+
+    private ObjectNode pressureRequest(PlannedGen pg, ObjectNode pressure, ObjectNode peer) {
+        ObjectNode request = StrictJson.obj().put("name", pg.name).put("templateId", pg.templateId).put("startNow", false);
+        ObjectNode overrides = pg.overrides == null ? StrictJson.obj() : pg.overrides.deepCopy();
+        overrides.remove("groupIds");
+        overrides.putArray("protocols").add(pressure.path("protocol").asText());
+        var uppers = overrides.putArray("uppers");
+        if ("GB28181".equals(pressure.path("protocol").asText())) {
+            var upper = uppers.addObject().put("peerId", pressure.path("peerId").asText())
+                    .put("version", pressure.path("version").asText("2016"))
+                    .put("transport", peer.at("/active/transport").asText("UDP"));
+            var channels = resolveTemplateChannels((ObjectNode) templates.getTemplate(pg.templateId).path("value"), overrides);
+            var codes = pg.allocation.path("channelCodes");
+            if (channels.isArray() && !channels.isEmpty() && codes.size() == channels.size()) {
+                var list = overrides.putArray("channels");
+                for (int i = 0; i < channels.size(); i++) {
+                    list.add(((ObjectNode) channels.get(i)).deepCopy().put("gbId", codes.path(i).asText()));
+                }
+            }
+            if ("POSITION".equals(pressure.at("/load/action").asText()) && !overrides.has("track")) {
+                overrides.putObject("track").put("mode", "FIXED").putArray("points").addObject()
+                        .put("longitude", 120.1551).put("latitude", 30.2741);
+            }
+        } else overrides.set("profiles", pressure.path("profiles").deepCopy());
+        request.set("overrides", overrides);
+        return request;
+    }
+
+    private synchronized void progress(TaskRecord tr, PressureRun.Snapshot sample) {
+        tr.items.clear();
+        tr.items.addAll(sample.items());
+        if (!"STOPPING".equals(tr.doc.path("state").asText()) || !"RUNNING".equals(sample.state())) {
+            tr.doc.put("state", sample.state());
+        }
+        tr.doc.set("latest", sample.metrics());
+        tr.doc.set("counts", sample.metrics().path("counts").deepCopy());
+        if (sample.cleanup() != null) tr.doc.set("cleanup", sample.cleanup());
+        // Keep a bounded time series even for a day-long pressure task.
+        if (tr.metrics.size() >= 3600) tr.metrics.remove(1);
+        tr.metrics.add(sample.metrics());
     }
 
     private static List<PlannedGen> restorePlannedGens(ObjectNode planMeta) {
@@ -830,7 +841,7 @@ public final class TestCenterService {
             }
             out.add(tr.doc.deepCopy());
         }
-        out.sort(Comparator.comparing(n -> n.path("taskId").asText()));
+        out.sort(Comparator.comparingLong((ObjectNode n) -> Long.parseLong(n.path("taskId").asText().substring(3))).reversed());
         return out;
     }
 
@@ -883,8 +894,12 @@ public final class TestCenterService {
             synchronized (this) {
                 TaskRecord tr = requireTask(sceneId, taskId);
                 String st = tr.doc.path("state").asText();
-                if ("QUEUED".equals(st) || "RUNNING".equals(st) || "STOPPING".equals(st)) {
-                    tr.doc.put("state", "CANCELLED").put("endedAt", StrictJson.nowUtc());
+                if ("QUEUED".equals(st) || "RUNNING".equals(st) || "STOPPING".equals(st)
+                        || "CLEANING".equals(st) && "EMERGENCY".equals(body.path("mode").asText())) {
+                    if (activeRun != null && "PRESSURE".equals(tr.doc.path("type").asText())) {
+                        activeRun.stop("EMERGENCY".equals(body.path("mode").asText()));
+                        tr.doc.put("state", "STOPPING");
+                    } else tr.doc.put("state", "CANCELLED").put("endedAt", StrictJson.nowUtc());
                     saveTask(tr);
                 }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
@@ -892,6 +907,26 @@ public final class TestCenterService {
                 return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("taskId", taskId));
             }
         });
+    }
+
+    private void validatePressureRetry(TaskRecord tr, Set<String> wanted, String mode) {
+        if (!"PRESSURE".equals(tr.doc.path("type").asText())) return;
+        if (!"CLEANUP".equals(mode) || activeRun != null) {
+            throw V2Exception.unprocessable("PRECONDITION", "只能重试已结束压测的待恢复项", "请先等待任务结束");
+        }
+        int matches = 0;
+        for (var item : tr.items) {
+            if (!wanted.contains(item.path("itemId").asText())) continue;
+            String id = item.at("/target/id").asText();
+            if (!"FAILED".equals(item.at("/cleanup/restored").asText())
+                    || !"RELEASED".equals(item.at("/cleanup/local").asText())
+                    || item.at("/cleanup/remaining").isEmpty() || !tr.baselines.containsKey(id)
+                    || !devices.existsInScene(tr.sceneId, id)) {
+                throw V2Exception.unprocessable("PRECONDITION", "当前没有可安全恢复的原设备状态", "核对设备及清理记录");
+            }
+            matches++;
+        }
+        if (matches == 0 || matches != wanted.size()) throw V2Exception.notFound("找不到全部待恢复项");
     }
 
     public synchronized ObjectNode previewRetryItems(String sceneId, String taskId, ObjectNode body, String bodyFp) {
@@ -906,6 +941,7 @@ public final class TestCenterService {
             }
         }
         if (targets.isEmpty()) throw V2Exception.notFound("未找到待重试的任务明细项");
+        validatePressureRetry(tr, wanted, body.path("mode").asText());
         return plans.create("retryItems", bodyFp, retryImpactSignature(sceneId, tr, wanted, bodyFp),
                 true, false, false, targets, List.of(), StrictJson.arr(), List.of(), List.of(),
                 List.of(), List.of(), "IMMEDIATE", false, null);
@@ -919,6 +955,7 @@ public final class TestCenterService {
                 TaskRecord tr = requireTask(sceneId, taskId);
                 Set<String> wanted = new HashSet<>();
                 for (JsonNode id : body.path("itemIds")) wanted.add(id.asText());
+                validatePressureRetry(tr, wanted, body.path("mode").asText());
                 String sig = retryImpactSignature(sceneId, tr, wanted, PlanEngine.resolveBodyFp(fingerprint));
                 plans.verify(planId, "retryItems", fingerprint, sig, false);
             }
@@ -929,13 +966,19 @@ public final class TestCenterService {
                 Set<String> wanted = new HashSet<>();
                 for (JsonNode id : body.path("itemIds")) wanted.add(id.asText());
 
+                validatePressureRetry(tr, wanted, mode);
                 if ("CLEANUP".equals(mode)) {
+                    boolean blocked = false;
                     for (ObjectNode it : tr.items) {
                         if (!wanted.contains(it.path("itemId").asText())) continue;
                         String devId = it.path("target").path("id").asText();
                         DeviceService.DeviceBaseline bl = tr.baselines.get(devId);
-                        if (bl != null) devices.restoreBaseline(sceneId, bl, true);
-                        ObjectNode cl = StrictJson.obj().put("local", "RELEASED").put("remote", "NOT_NEEDED").put("restored", "RESTORED");
+                        if (bl == null || !devices.restoreBaseline(sceneId, bl, true)) {
+                            blocked = true;
+                            continue;
+                        }
+                        it.set("after", devices.deviceStateSnapshot(sceneId, devId));
+                        ObjectNode cl = ((ObjectNode) it.path("cleanup")).deepCopy().put("restored", "RESTORED");
                         cl.putArray("remaining");
                         it.set("cleanup", cl);
                     }
@@ -944,17 +987,17 @@ public final class TestCenterService {
                     boolean anyFail = false;
                     for (ObjectNode it : tr.items) {
                         JsonNode cl = it.path("cleanup");
-                        if (cl.isObject() && "FAILED".equals(cl.path("restored").asText())) {
-                            anyFail = true;
-                            for (JsonNode r : cl.path("remaining")) remAll.add(r.deepCopy());
-                        }
+                        if ("FAILED".equals(cl.path("restored").asText())) anyFail = true;
+                        for (JsonNode r : cl.path("remaining")) remAll.add(r.deepCopy());
                     }
                     ObjectNode taskCl = (ObjectNode) tr.doc.path("cleanup");
                     if (taskCl != null && taskCl.isObject()) {
                         taskCl.put("restored", anyFail ? "FAILED" : "RESTORED");
                         taskCl.set("remaining", remAll);
                     }
+                    if (tr.doc.get("latest") instanceof ObjectNode metrics) metrics.put("cleanupPending", remAll.size());
                     saveTask(tr);
+                    if (blocked) throw V2Exception.unprocessable("RESTORE_FAILED", "设备已重启、被修改或存在新增会话", "核对待恢复项");
                     ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED").set("target", target.deepCopy());
                     return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("taskId", taskId));
                 }
@@ -1052,15 +1095,66 @@ public final class TestCenterService {
         if (body.has("recipeRevision") && rec.path("revision").asLong() != body.path("recipeRevision").asLong()) {
             throw V2Exception.conflict("STALE_REVISION", "配方版本不匹配，当前版本为 " + rec.path("revision").asLong(), "请刷新配方版本");
         }
-        return (ObjectNode) rec.path("recipe").path("pressure");
+        if (!"PRESSURE".equals(rec.at("/recipe/type").asText()) || !(rec.at("/recipe/pressure") instanceof ObjectNode pressure)) {
+            throw V2Exception.invalidInput("请选择压测配方", "/recipeId");
+        }
+        for (var snapshot : rec.path("snapshots")) {
+            String id = snapshot.path("templateId").asText();
+            if (!templateExists(id) || !templates.getTemplate(id).path("value").equals(snapshot.path("value"))) {
+                throw V2Exception.conflict("STALE_REVISION", "配方中的模板已变更或丢失", "核对设备模板后重新保存配方");
+            }
+        }
+        return pressure.deepCopy();
     }
 
-    private List<PlannedGen> planGeneration(ObjectNode gen, String identityPolicy, List<ObjectNode> issues, String fieldPrefix) {
+    private static long populationSize(JsonNode spec) {
+        long total = 0;
+        for (var pop : spec.at("/generation/populations")) total += pop.path("count").asLong();
+        return total;
+    }
+
+    private List<PlannedGen> planPressure(ObjectNode pressure, List<ObjectNode> issues) {
+        var spec = pressure.path("devices");
+        // Keep reporting identity collisions alongside other preconditions, but never expand an oversized request.
+        if (populationSize(spec) > settings.activeSettings().path("maxDevices").asInt(50)
+                || ("GB28181".equals(pressure.path("protocol").asText())
+                && !spec.at("/generation/rule/startGbId").asText().matches("[0-9]{20}"))) return List.of();
+        return planGeneration((ObjectNode) spec.path("generation"), spec.path("identityPolicy").asText("FIXED"),
+                issues, "/pressure/devices", pressure.path("protocol").asText());
+    }
+
+    private List<PlannedGen> planGeneration(ObjectNode gen, String policy, List<ObjectNode> issues, String field) {
+        return planGeneration(gen, policy, issues, field, null);
+    }
+
+    private List<PlannedGen> planGeneration(ObjectNode gen, String identityPolicy, List<ObjectNode> issues,
+                                             String fieldPrefix, String protocol) {
         JsonNode rule = gen.path("rule");
         String startGbId = rule.has("startGbId") ? rule.path("startGbId").asText() : "34020000001320000001";
         int inc = rule.path("increment").asInt(1);
         String prefix = rule.path("prefix").asText("设备");
-        String seed = "FRESH".equals(identityPolicy) ? rule.path("seed").asText("s") + "-" + System.nanoTime() : rule.path("seed").asText("s");
+        String seed = rule.path("seed").asText("s");
+        boolean fresh = "FRESH".equals(identityPolicy);
+        if (fresh) {
+            long generation = generationSeq.incrementAndGet();
+            seed += "-" + generation;
+            // Allocate one disjoint sequence for this preview within the configured
+            // seven-digit device segment. Never skip a collision during validation.
+            if ("GB28181".equals(protocol) && startGbId.matches("[0-9]{20}")) {
+                long count = 0;
+                for (JsonNode pop : gen.path("populations")) count += pop.path("count").asInt();
+                long width = Math.max(1, count * inc);
+                long base = Long.parseLong(startGbId.substring(13));
+                long segments = (10_000_000 - base) / width;
+                if (segments < 2) {
+                    issues.add(V2Exception.invalidInput("起始编码后的号段不足以分配新身份",
+                            fieldPrefix + "/generation/rule/startGbId").toIssueNode());
+                    return List.of();
+                }
+                long offset = (1 + Math.floorMod(generation, segments - 1)) * width;
+                startGbId = IdentityAllocator.computeGbSequence(startGbId, 2, (int) offset);
+            }
+        }
 
         List<PlannedGen> out = new ArrayList<>();
         Map<String, Map<String, Integer>> batchSeen = new HashMap<>();
@@ -1076,8 +1170,8 @@ public final class TestCenterService {
             }
             ObjectNode val = (ObjectNode) tpl.path("value");
             String kind = val.path("kind").asText("IPC");
-            boolean enableGb = val.path("gb").path("enabled").asBoolean(true);
-            boolean enableOnvif = val.path("onvif").path("enabled").asBoolean(false);
+            boolean enableGb = protocol == null ? val.path("gb").path("enabled").asBoolean(true) : "GB28181".equals(protocol);
+            boolean enableOnvif = protocol == null ? val.path("onvif").path("enabled").asBoolean(false) : "ONVIF".equals(protocol);
             int count = pop.path("count").asInt(1);
             String initPower = pop.path("initialPower").asText("OFF");
             String groupId = pop.has("groupId") ? pop.path("groupId").asText() : null;
@@ -1110,6 +1204,14 @@ public final class TestCenterService {
                                 chCodes.add(explicitChGb);
                                 explicitChCodeList.add(explicitChGb);
                             }
+                        } else if (protocol != null) {
+                            // Derive channel identities from the device segment, not the
+                            // task ordinal alone. Recheck these exact codes at execution.
+                            long number = Long.parseLong(gbSeq.substring(13));
+                            String code = gbSeq.substring(0, 10) + "131" + String.format(java.util.Locale.ROOT, "%07d",
+                                    (number + (long) (chIdx - 1) * 500_000) % 10_000_000);
+                            chCodes.add(code);
+                            explicitChCodeList.add(code);
                         } else {
                             // DS2TemplateChannel carries no gbId: DeviceService auto-allocates a fresh unique code.
                             // Pick the next unoccupied preview code so auto-allocated slots never raise false conflicts.
@@ -1119,7 +1221,8 @@ public final class TestCenterService {
                         }
                     }
                 }
-                alloc.set("network", StrictJson.obj().put("mode", "SHARED_IP"));
+                alloc.set("network", overrides != null && overrides.has("network")
+                        ? overrides.path("network").deepCopy() : StrictJson.obj().put("mode", "SHARED_IP"));
                 List<ObjectNode> conflicts = collectIdentityConflicts(ord, id, explicitChCodeList, fieldPrefix, batchSeen);
                 for (ObjectNode conflict : conflicts) {
                     allocIssues.add(conflict.deepCopy());
@@ -1277,23 +1380,60 @@ public final class TestCenterService {
         ObjectNode peer = peers.getPeer(sceneId, peerId);
         String peerRole = peer.path("active").path("role").asText();
 
-        if ("ONVIF_DEVICE".equals(role) && !"PASSIVE".equals(loadMode)) {
-            issues.add(V2Exception.of(422, "ROLE_MISMATCH", "ONVIF_DEVICE 压测仅支持 PASSIVE 被动统计模式", "VALIDATE", false, "将 load.mode 设为 PASSIVE").toIssueNode());
+        boolean local = "LOCAL".equals(peer.at("/active/source").asText());
+        boolean gb = "GB28181".equals(protocol);
+        boolean passive = "PASSIVE".equals(loadMode);
+        String action = pressure.at("/load/action").asText();
+        boolean direction = switch (role) {
+            case "GB_DEVICE", "GB_LOWER" -> gb && (passive || Set.of("REGISTER", "HEARTBEAT",
+                    "POSITION", "ALARM", "RECONNECT").contains(action));
+            case "GB_UPPER" -> gb && local && !passive && Set.of("QUERY", "LIVE", "STOP").contains(action);
+            case "ONVIF_CLIENT" -> !gb && local && !passive && Set.of("ACCESS", "QUERY", "LIVE", "STOP").contains(action);
+            case "ONVIF_DEVICE" -> !gb && !local && passive;
+            default -> false;
+        };
+        if (!direction || !(gb ? "GB_UPPER" : "ONVIF_CLIENT").equals(peerRole)
+                || passive && (pressure.path("load").has("action") || pressure.path("load").has("ratePerSecond")
+                    || pressure.path("load").has("concurrency"))) {
+            issues.add(V2Exception.of(422, "ROLE_MISMATCH", "压测角色、动作和目标测试端不匹配",
+                    "VALIDATE", false, "主动查询和点播需要本地控制端，外部客户端仅支持被动观测").toIssueNode());
         }
-        if (("GB_UPPER".equals(role) || "ONVIF_CLIENT".equals(role)) && !"ACTIVE".equals(loadMode)) {
-            issues.add(V2Exception.of(422, "ROLE_MISMATCH", role + " 仅支持 ACTIVE 主动发起模式", "VALIDATE", false, "将 load.mode 设为 ACTIVE").toIssueNode());
+        if (activeRun != null) {
+            issues.add(V2Exception.unprocessable("PRECONDITION", "当前实例已有压测任务运行", "等待压测清理完成").toIssueNode());
         }
-        if ("GB28181".equals(protocol) && peerRole.startsWith("ONVIF_")) {
-            issues.add(V2Exception.of(422, "ROLE_MISMATCH", "GB28181 压测不能指向 ONVIF 对端", "VALIDATE", false, "请选择国标对端").toIssueNode());
-        }
-        if ("ONVIF".equals(protocol) && peerRole.startsWith("GB_")) {
-            issues.add(V2Exception.of(422, "ROLE_MISMATCH", "ONVIF 压测不能指向国标对端", "VALIDATE", false, "请选择 ONVIF 对端").toIssueNode());
+        var spec = pressure.path("devices");
+        if ("TEMPORARY".equals(spec.path("source").asText())) {
+            long total = populationSize(spec);
+            int remaining = Math.max(0, settings.activeSettings().path("maxDevices").asInt(50)
+                    - devices.allDeviceTargets().size());
+            if (total > remaining) {
+                issues.add(V2Exception.unprocessable("PRECONDITION", "临时设备超过实例剩余容量 " + remaining + " 台",
+                        "降低设备数量后重新预览").toIssueNode());
+            }
+            if (gb && !spec.at("/generation/rule/startGbId").asText().matches("[0-9]{20}")) {
+                issues.add(V2Exception.invalidInput("国标压测需要 20 位起始编码", "/pressure/devices/generation/rule/startGbId").toIssueNode());
+            }
+        } else if (resolveSelection(sceneId, (ObjectNode) spec.path("selection")).isEmpty()) {
+            issues.add(V2Exception.invalidInput("压测设备不能为空", "/pressure/devices/selection").toIssueNode());
         }
         checkLocalPeerReady(sceneId, peerId, peer, "/pressure/peerId", "本地测试端", issues);
-        if ("GB_LOWER".equals(role) && pressure.has("lowerId") && !pressure.path("lowerId").asText("").isBlank()) {
+        if ("GB_LOWER".equals(role)) {
             String lowerId = pressure.path("lowerId").asText();
+            if (lowerId.isBlank()) {
+                issues.add(V2Exception.invalidInput("请选择本地下级", "/pressure/lowerId").toIssueNode());
+                return;
+            }
             ObjectNode lower = peers.getPeer(sceneId, lowerId);
             checkLocalPeerReady(sceneId, lowerId, lower, "/pressure/lowerId", "本地下级测试端", issues);
+            if (!issues.isEmpty()) return;
+            if (!"EXISTING".equals(spec.path("source").asText())) {
+                issues.add(V2Exception.unprocessable("PRECONDITION", "国标下级需要已映射并授权给目标上级的设备",
+                        "选择下级共享目录中的已有设备").toIssueNode());
+                return;
+            }
+            try {
+                peers.lowerPressureTarget(sceneId, lowerId, peerId, resolveSelection(sceneId, (ObjectNode) spec.path("selection")));
+            } catch (V2Exception ex) { issues.add(ex.toIssueNode()); }
         }
     }
 
@@ -1315,10 +1455,11 @@ public final class TestCenterService {
     private List<String> resolveSelection(String sceneId, ObjectNode selection) {
         List<String> out = new ArrayList<>();
         if (selection.has("deviceIds")) {
+            Set<String> seen = new HashSet<>();
             for (JsonNode id : selection.path("deviceIds")) {
                 String devId = id.asText();
                 devices.getDevice(sceneId, devId);
-                out.add(devId);
+                if (seen.add(devId)) out.add(devId);
             }
         } else if (selection.has("groupIds")) {
             Set<String> uniq = new HashSet<>();
@@ -1332,7 +1473,7 @@ public final class TestCenterService {
         return out;
     }
 
-    private TaskRecord requireTask(String sceneId, String taskId) {
+    private synchronized TaskRecord requireTask(String sceneId, String taskId) {
         scenes.requireExists(sceneId);
         TaskRecord tr = tasks.get(taskId);
         if (tr == null || !sceneId.equals(tr.sceneId)) throw V2Exception.notFound("未找到任务: " + taskId);

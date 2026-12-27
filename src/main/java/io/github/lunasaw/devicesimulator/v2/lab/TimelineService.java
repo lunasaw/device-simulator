@@ -55,7 +55,7 @@ public final class TimelineService {
         if (!runId.equals(event.runId())) return;
         String phase = switch (event.method()) {
             case "KEEPALIVE" -> "HEARTBEAT";
-            case "ALARM" -> "NOTIFY";
+            case "ALARM", "POSITION" -> "NOTIFY";
             default -> "REGISTER";
         };
         ObjectNode upper = StrictJson.obj().put("kind", "PEER").put("sceneId", event.sceneId())

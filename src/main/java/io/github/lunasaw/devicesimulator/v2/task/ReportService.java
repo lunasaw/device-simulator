@@ -145,7 +145,9 @@ public final class ReportService {
             if (until != null && at.compareTo(until) > 0) continue;
             out.add(r.deepCopy());
         }
-        out.sort(Comparator.comparing(n -> n.path("reportId").asText()));
+        out.sort(Comparator.comparing((ObjectNode n) -> n.path("createdAt").asText()).reversed()
+                .thenComparing(Comparator.comparingInt((ObjectNode n) -> n.path("reportId").asText().length()).reversed())
+                .thenComparing(n -> n.path("reportId").asText(), Comparator.reverseOrder()));
         return out;
     }
 
@@ -345,15 +347,27 @@ public final class ReportService {
         addDiffIfChanged(diffs, "/conditions/role", bc.path("role").asText(""), cc.path("role").asText(""));
         addDiffIfChanged(diffs, "/conditions/networkMode", bc.path("networkMode").asText(""), cc.path("networkMode").asText(""));
 
+        boolean fixed = "FIXED".equals(curPolicy);
+        for (var key : List.of("/pressure/peerId", "/pressure/lowerId", "/pressure/load/action",
+                "/pressure/load/mode", "/pressure/load/ratePerSecond", "/pressure/load/concurrency", "/durationMs")) {
+            addDiffIfChanged(diffs, "/conditions" + key, bc.at(key).asText(""), cc.at(key).asText(""));
+        }
+        boolean sameTarget = base.report.path("sceneId").equals(cur.report.path("sceneId"))
+                && bc.at("/pressure/peerId").equals(cc.at("/pressure/peerId"))
+                && bc.at("/pressure/lowerId").equals(cc.at("/pressure/lowerId"))
+                && bc.path("role").equals(cc.path("role"));
+        boolean sameGeneration = bc.at("/pressure/devices/generation").equals(cc.at("/pressure/devices/generation"));
+        if (!sameGeneration) addDiffIfChanged(diffs, "/conditions/pressure/devices/generation", "原生成规则", "生成规则已更改");
+        if (cc.has("pressure") && (!sameTarget || fixed && !sameGeneration)) identityMismatch = true;
         Map<String, ObjectNode> baseByKey = new HashMap<>();
-        for (ObjectNode f : base.findings) baseByKey.put(findingKey(f), f);
+        for (ObjectNode f : base.findings) baseByKey.put(findingKey(f, fixed), f);
 
         for (ObjectNode f : cur.findings) {
             if (identityMismatch) {
                 incomparable.add(f.deepCopy());
                 continue;
             }
-            ObjectNode bf = baseByKey.get(findingKey(f));
+            ObjectNode bf = baseByKey.get(findingKey(f, fixed));
             if (bf == null) {
                 incomparable.add(f.deepCopy());
                 continue;
@@ -595,7 +609,20 @@ public final class ReportService {
         }
         ObjectNode cond = defaultConditions(sceneId, role, standard,
                 taskDoc.has("identityPolicy") ? taskDoc.path("identityPolicy").asText() : null);
-        if (taskDoc.has("pressure")) cond.set("pressure", taskDoc.path("pressure").deepCopy());
+        if (taskDoc.has("pressure")) {
+            var pressure = taskDoc.path("pressure");
+            cond.set("pressure", pressure.deepCopy());
+            cond.put("durationMs", pressure.at("/load/durationSeconds").asLong() * 1000L);
+            if (taskDoc.hasNonNull("endedAt") && taskDoc.hasNonNull("startedAt")) {
+                var start = java.time.Instant.parse(taskDoc.path("startedAt").asText());
+                var end = java.time.Instant.parse(taskDoc.path("endedAt").asText());
+                cond.put("actualDurationMs", Math.max(0L, Duration.between(start, end).toMillis()));
+            }
+            cond.putObject("peer").put("kind", "PEER").put("sceneId", sceneId).put("id", pressure.path("peerId").asText());
+            var targets = cond.putArray("targets");
+            for (var item : items) if (item.has("target")) targets.add(item.path("target").deepCopy());
+            if (targets.isEmpty()) targets.add(cond.path("peer").deepCopy());
+        }
         rep.set("conditions", cond);
         return rep;
     }
@@ -637,7 +664,8 @@ public final class ReportService {
         }
     }
 
-    private static String findingKey(ObjectNode f) {
-        return f.path("target").path("id").asText() + "::" + f.path("action").asText();
+    private static String findingKey(ObjectNode f, boolean fixed) {
+        String target = fixed && f.has("ordinal") ? "ordinal:" + f.path("ordinal").asInt() : f.path("target").path("id").asText();
+        return target + "::" + f.path("action").asText();
     }
 }

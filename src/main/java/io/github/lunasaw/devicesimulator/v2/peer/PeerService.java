@@ -877,6 +877,66 @@ public final class PeerService {
         });
     }
 
+    /** A cascade has one SIP identity and only the sources explicitly granted to this upper. */
+    public record LowerPressureTarget(String sceneId, String peerId, long revision, long generation, ObjectNode binding,
+                                      ObjectNode upper, Map<String, String> channels) {
+        public String bindingId() { return binding.path("bindingId").asText(); }
+    }
+
+    public synchronized LowerPressureTarget lowerPressureTarget(String scene, String id, String upperId, List<String> devices) {
+        PeerRecord rec = requireRecord(scene, id);
+        requireLowerReady(rec);
+        ObjectNode binding = rec.bindingsByUpper.get(upperId);
+        JsonNode upper = findUpperEntry(rec.active, upperId);
+        if (!"GB_LOWER".equals(rec.active.path("role").asText()) || !"LOCAL".equals(rec.active.path("source").asText())
+                || binding == null || upper == null || "MANUAL_OFF".equals(binding.path("state").asText())
+                || "PAUSED".equals(binding.path("heartbeat").asText())) {
+            throw V2Exception.unprocessable("PRECONDITION", "下级未绑定目标上级，或绑定已手动停用", "检查本地下级的上级绑定");
+        }
+        Map<String, String> grants = new LinkedHashMap<>();
+        for (var grant : PeerConfiguration.resolveLowerSharedChannels(id, rec.active, upper)) {
+            grants.putIfAbsent(grant.sourceDeviceId(), grant.channelId());
+        }
+        if (devices.isEmpty() || !grants.keySet().containsAll(devices)) {
+            throw V2Exception.unprocessable("PRECONDITION", "所选设备未全部映射并授权至此上级", "选择下级共享范围内的已有设备");
+        }
+        return new LowerPressureTarget(scene, id, rec.revision, rec.generation, binding.deepCopy(),
+                (ObjectNode) upper.deepCopy(), Map.copyOf(grants));
+    }
+
+    public synchronized void checkLowerPressure(LowerPressureTarget target) {
+        PeerRecord rec = requireRecord(target.sceneId(), target.peerId());
+        requireLowerReady(rec);
+        ObjectNode current = rec.bindingsByUpper.get(target.upper().path("peerId").asText());
+        if (rec.revision != target.revision() || rec.generation != target.generation() || current == null
+                || !target.bindingId().equals(current.path("bindingId").asText())
+                || "MANUAL_OFF".equals(current.path("state").asText()) || "PAUSED".equals(current.path("heartbeat").asText())) {
+            throw V2Exception.unprocessable("PRECONDITION", "压测期间下级绑定已被修改", "核对下级状态与授权");
+        }
+    }
+
+    public synchronized DeviceProtocolGateway.RegistrationResult pressureLowerRegistration(
+            LowerPressureTarget target, boolean register) {
+        checkLowerPressure(target);
+        var rec = requireRecord(target.sceneId(), target.peerId());
+        var current = findLowerBindingLocked(rec, target.bindingId());
+        var result = register
+                ? gateway.registerLowerBinding(rec.peerId, target.bindingId(), target.upper(), rec.generation)
+                : gateway.releaseLowerBinding(rec.peerId, target.bindingId(), rec.generation);
+        if (register && result != null) {
+            current.put("state", result.state()).put("heartbeat", result.heartbeat());
+            if (result.issue() != null) current.set("issue", result.issue().deepCopy());
+            else {
+                current.remove("issue");
+                current.put("lastAckAt", StrictJson.nowUtc());
+            }
+        } else {
+            current.put("state", "IDLE").put("heartbeat", "NONE");
+            current.remove(List.of("issue", "lastAckAt"));
+        }
+        return result;
+    }
+
     public ObjectNode lowerRegistration(OperationEngine ops, String requestId, String fingerprint,
                                         String sceneId, String peerId, String bindingId, ObjectNode body) {
         ObjectNode target = StrictJson.obj().put("kind", "BINDING").put("id", bindingId).put("sceneId", sceneId).put("peerId", peerId);
