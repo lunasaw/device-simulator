@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.v2.store;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
@@ -104,6 +105,11 @@ public final class StagedFileStore {
         if (data.length == 0) throw V2Exception.internal("导出内容不能为空");
         if (data.length > MAX_DECODED_BYTES) {
             throw V2Exception.tooLarge("单次导出文件超过 16 MiB，请按时间或选中项拆分导出");
+        }
+        if ("JSON".equals(format)) {
+            // Both report and history exports must be safe before bytes, length and checksum are published.
+            ObjectNode doc = StrictJson.parseRequestObject(data, MAX_DECODED_BYTES);
+            data = StrictJson.toBytes(Redaction.clean(doc));
         }
         String id = "E" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         String sha = StrictJson.sha256Hex(data);

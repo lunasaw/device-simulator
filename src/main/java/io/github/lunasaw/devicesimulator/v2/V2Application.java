@@ -7,6 +7,7 @@ import io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PreviewStreamGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.V2AdapterBundle;
+import io.github.lunasaw.devicesimulator.v2.domain.AuthorityChange;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
 import io.github.lunasaw.devicesimulator.v2.domain.GroupService;
 import io.github.lunasaw.devicesimulator.v2.domain.M2Routes;
@@ -138,7 +139,6 @@ public final class V2Application implements AutoCloseable {
         this.policy = new DeploymentPolicy(safeCfg);
         this.settings = new SettingsService(store, runtime, plans, c -> {});
         this.files = new StagedFileStore(store, safeClock);
-        this.caps = new CapabilityCatalog(catalog);
         this.ids = new IdentityAllocator();
         this.ports = new ResourceRegistry(settings, policy);
         this.logBuffer = new LogRingBuffer(1000);
@@ -160,7 +160,8 @@ public final class V2Application implements AutoCloseable {
                 adapterBundle.peerGateway());
         this.timeline = new TimelineService(runtime.runId(), scenes);
         this.labs = new LabService(runtime, plans, scenes, devices, physical, peers, previews, timeline, files,
-                adapterBundle.mediaGateway());
+                adapterBundle.mediaGateway(), safeClock);
+        this.caps = new CapabilityCatalog(catalog, labs::checkCapability);
         this.recipes = new RecipeService(store, runtime, plans, scenes, templates, ids);
         this.testCenter = new TestCenterService(store, runtime, plans, settings, files, scenes, templates, groups,
                 devices, peers, ids, recipes);
@@ -170,6 +171,7 @@ public final class V2Application implements AutoCloseable {
 
         wireCrossServiceHooks();
         wireAdapterBridges();
+        peers.startConfiguredPeers();
         settings.setSettingsValidator(cfg -> {
             List<ObjectNode> issues = new ArrayList<>();
             String ip = cfg.path("network").path("bindIp").asText("").strip();
@@ -200,6 +202,14 @@ public final class V2Application implements AutoCloseable {
     }
 
     private void wireAdapterBridges() {
+        adapterBundle.peerGateway().onUpperEvent(event -> {
+            if (!peers.accepts(event)) return;
+            if (event.leaseId() != null && ("EXPIRED".equals(event.method())
+                    || "UNREGISTER".equals(event.method()) && event.sipStatus() == 200)) {
+                labs.revoke(AuthorityChange.lease(event.sceneId(), event.upperPeerId(), event.leaseId()), ops);
+            }
+            timeline.recordUpper(event, peers.registrations(event.sceneId(), event.upperPeerId()));
+        });
         adapterBundle.deviceGateway().attachStateBridge(new DeviceProtocolGateway.DeviceStateBridge() {
             @Override
             public ObjectNode deviceView(String deviceId) {
@@ -255,10 +265,15 @@ public final class V2Application implements AutoCloseable {
         });
         if (adapterBundle.registry() != null) {
             adapterBundle.registry().setPeerConfigLookup(peers::peerActiveConfigById);
+            adapterBundle.registry().setGbUpperResolver((deviceId, peerId, credentialRef) ->
+                    peers.resolveGbUpper(devices.findSceneIdForDevice(deviceId), peerId, credentialRef));
         }
     }
 
     private void wireCrossServiceHooks() {
+        devices.setAuthorityHooks(change -> labs.revoke(change, ops), labs::guardRegistration);
+        devices.setLocalChannelObserver(previews::releaseLocal);
+        peers.setAuthorityObserver(change -> labs.revoke(change, ops));
         devices.setFaultAndSessionHooks(physical::findActivePowerLossFault, labs::activeSessionIdsForDevice);
         devices.setRegistrationObserver((sceneId, labId, opId, devId, peerId, bindingId, action,
                                          observation, msg, phase, elapsedMs, fields, rawRedacted, stageState, issue) -> {
@@ -285,8 +300,11 @@ public final class V2Application implements AutoCloseable {
             if (deliveries != null && !deliveries.isEmpty()) {
                 for (var d : deliveries) {
                     ObjectNode peerTarget = StrictJson.obj().put("kind", "PEER").put("id", d.peerId()).put("sceneId", sceneId);
-                    String observation = "CONFIRMED".equals(d.state()) ? "CONFIRMED"
-                            : ("UNCONFIRMED".equals(d.state()) ? "SENT" : "RECEIVED");
+                    String observation = switch (d.state()) {
+                        case "CONFIRMED" -> "CONFIRMED";
+                        case "SENT", "UNCONFIRMED" -> "SENT";
+                        default -> d.sipStatus() == null ? "LOCAL" : "RECEIVED";
+                    };
                     List<ObjectNode> fields = new ArrayList<>();
                     fields.add(StrictJson.obj().put("key", "alarmId").put("value", alarmId));
                     if (type != null && !type.isBlank()) fields.add(StrictJson.obj().put("key", "alarmType").put("value", type));
@@ -317,14 +335,14 @@ public final class V2Application implements AutoCloseable {
                 fields.add(StrictJson.obj().put("key", "deliveryCount").put("value", "0"));
                 String msg = "CLEAR".equals(action)
                         ? "Alarm " + alarmId + " cleared (local)"
-                        : "Alarm " + (type == null || type.isBlank() ? alarmId : type) + " (local only, no registered peer)";
+                        : "Alarm " + (type == null || type.isBlank() ? alarmId : type) + " (no delivery evidence)";
                 String evId = timeline.append(sceneId, devTarget, devTarget,
                         "LOCAL", "CONTROL", msg, "TRIGGER", opId, labId, null, null, null, null,
                         "alarm-" + alarmId, null, 0L, fields);
                 if (labId != null && !labId.isBlank()) {
                     labs.recordExternalAction(sceneId, labId, opId, "alarm", devTarget, devTarget, params,
                             List.of(StrictJson.obj().put("phase", "TRIGGER").put("state", "UNCONFIRMED")),
-                            List.of("当前无已注册上级，报警仅在设备本地记录"), evId);
+                            List.of("当前没有协议投递证据，请核对报警目标与授权"), evId);
                 }
             }
         });
@@ -337,19 +355,25 @@ public final class V2Application implements AutoCloseable {
             @Override public List<String> activeSessions(String sceneId) { return labs.activeSessionIdsForScene(sceneId); }
             @Override public List<ObjectNode> previewStartIssues(String sceneId) { return devices.previewStartConflicts(sceneId); }
 
+            @Override public void checkStartPorts(String sceneId) {
+                var preview = new SceneService.StartPorts();
+                peers.planScenePorts(sceneId, preview);
+                devices.planScenePorts(sceneId, preview);
+                preview.check(sceneId, ports);
+            }
+
             @Override public void startSceneObjects(String sceneId) {
-                peers.startScenePeers(sceneId);
-                devices.startSceneDevices(sceneId);
+                peers.startScenePeers(sceneId, () -> devices.startSceneDevices(sceneId));
             }
 
             @Override public void stopSceneObjects(String sceneId) {
-                labs.stopSceneSessions(sceneId);
+                labs.drainScene(sceneId);
                 devices.stopSceneDevices(sceneId);
                 peers.stopScenePeers(sceneId);
             }
 
             @Override public void deleteSceneObjects(String sceneId) {
-                labs.stopSceneSessions(sceneId);
+                labs.drainScene(sceneId);
                 devices.deleteSceneDevices(sceneId);
                 peers.deleteScenePeers(sceneId);
                 groups.deleteSceneGroups(sceneId);
@@ -363,6 +387,10 @@ public final class V2Application implements AutoCloseable {
                 Map<String, String> devMap = devices.copySceneDevices(sourceSceneId, targetSceneId, identityMode, peerMap);
                 peers.remapLowerPeerReferences(targetSceneId, peerMap, devMap);
                 recipes.copySceneRecipes(sourceSceneId, targetSceneId);
+            }
+
+            @Override public void validateImportedPeers(com.fasterxml.jackson.databind.JsonNode configs) {
+                peers.validateImport(configs);
             }
 
             @Override public void importSceneObjects(String targetSceneId, ObjectNode sceneDocument, String identityMode) {
@@ -464,7 +492,7 @@ public final class V2Application implements AutoCloseable {
                 () -> {
                     for (ObjectNode sc : scenes.listScenes(null, null, null)) {
                         String sid = sc.path("sceneId").asText();
-                        labs.stopSceneSessions(sid);
+                        labs.drainScene(sid);
                         devices.stopSceneDevices(sid);
                         peers.stopScenePeers(sid);
                     }

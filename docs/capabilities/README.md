@@ -38,3 +38,13 @@ python3 docs/capabilities/matrix.py
 ```
 
 生成[设备状态清单](device-list.md)、四份矩阵和一份任务明细，默认只检查。脚本校验默认 POM 版本、协议分类、编号、任务依赖顺序、四阶段及行级归属、CLI 与 Web 用例覆盖、专项用例与国标和 ONVIF 平台映射中的任务键。若升级 SDK，保留旧版证据的适用范围，复核实现和状态后再更新基线。脚本同时比对两轮归档 TSV 的摘要、编号、TC、入口与验收断言。实际执行须使用验收报告的回归命令。禁止通过手改派生表提升状态。新证据应附环境、执行数和适用范围，历史基线另存。
+
+## Peer / Lab 分阶段登记
+
+`capabilities.yaml` 顶层独立维护 `peer_lab`，用于按阶段（`Phase 1`、`Phase 2A`、`Phase 2B`、`Phase 3`、`ONVIF`）登记模拟端角色与协议实验室新增能力，与上述 204 条设备能力归档互不混算。`matrix.py` 同步校验 `peer_lab` 的连续编号、合法路径（`C1`–`C8`）、`src/main/resources/v2/openapi.json` 的 `operationId`、仓内相对路径 `source`、诚实状态及 JUnit 测试源码声明，并生成[Peer/Lab 能力矩阵](peer-lab-matrix.md)与[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+
+在通过 `scripts/OfflineSurefire.java` 产出指定后缀的离线 Surefire XML 后，可执行以下只读核对（不会自动修改 `capabilities.yaml` 状态）：
+
+```sh
+python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --xml-suffix <offline-suffix>
+```

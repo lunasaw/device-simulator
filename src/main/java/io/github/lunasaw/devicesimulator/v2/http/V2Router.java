@@ -67,7 +67,7 @@ public final class V2Router {
 
     public record Response(int status, String contentType, byte[] body, Map<String, String> headers) {
         public static Response json(int status, JsonNode node) {
-            return new Response(status, "application/json; charset=utf-8", StrictJson.toBytes(node), Map.of());
+            return new Response(status, "application/json; charset=utf-8", StrictJson.toBytes(Redaction.clean(node)), Map.of());
         }
         public static Response ok(JsonNode node) { return json(200, node); }
         public static Response accepted(JsonNode node) { return json(202, node); }

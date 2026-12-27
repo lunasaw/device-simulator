@@ -2,6 +2,7 @@ package io.github.lunasaw.devicesimulator.v2.store;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
 import java.io.ByteArrayOutputStream;
@@ -15,7 +16,8 @@ import java.util.Map;
 public final class ReportExporter {
     private ReportExporter() {}
 
-    public static byte[] export(String format, ObjectNode reportDocument) {
+    public static byte[] export(String format, ObjectNode input) {
+        ObjectNode reportDocument = Redaction.clean(input);
         return switch (format) {
             case "JSON" -> StrictJson.toBytes(reportDocument);
             case "HTML" -> exportHtml(reportDocument);

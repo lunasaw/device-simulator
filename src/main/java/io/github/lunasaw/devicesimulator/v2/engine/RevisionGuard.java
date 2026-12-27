@@ -3,19 +3,16 @@ package io.github.lunasaw.devicesimulator.v2.engine;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
 import java.util.Iterator;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /** Optimistic concurrency revision guard returning 412 STALE_REVISION with sanitized JSON Pointer diffs. */
 public final class RevisionGuard {
-    private static final Set<String> SENSITIVE_KEYS = Set.of(
-            "password", "secret", "token", "authorization", "credential", "contentBase64");
-
     private RevisionGuard() {}
 
     public static void requireMatch(Long expectedRevision, long currentRevision, Supplier<ArrayNode> diffSupplier) {
@@ -50,7 +47,7 @@ public final class RevisionGuard {
                 String k = e.getKey();
                 String childPtr = pointer + "/" + StrictJson.escapePointer(k);
                 if (!after.has(k)) {
-                    out.add(changeNode(childPtr, sanitize(k, e.getValue()), null));
+                    out.add(changeNode(childPtr, sanitize(childPtr, e.getValue()), null));
                 } else {
                     collectDiff(childPtr, e.getValue(), after.get(k), out);
                 }
@@ -60,12 +57,13 @@ public final class RevisionGuard {
                 var e = ait.next();
                 String k = e.getKey();
                 if (!before.has(k)) {
-                    out.add(changeNode(pointer + "/" + StrictJson.escapePointer(k), null, sanitize(k, e.getValue())));
+                    String childPtr = pointer + "/" + StrictJson.escapePointer(k);
+                    out.add(changeNode(childPtr, null, sanitize(childPtr, e.getValue())));
                 }
             }
             return;
         }
-        out.add(changeNode(pointer.isEmpty() ? "/" : pointer, sanitize("", before), sanitize("", after)));
+        out.add(changeNode(pointer.isEmpty() ? "/" : pointer, sanitize(pointer, before), sanitize(pointer, after)));
     }
 
     private static ObjectNode changeNode(String path, String before, String after) {
@@ -77,12 +75,9 @@ public final class RevisionGuard {
 
     private static String sanitize(String key, JsonNode value) {
         if (value == null || value.isNull() || value.isMissingNode()) return null;
-        String lower = key.toLowerCase();
-        for (String s : SENSITIVE_KEYS) {
-            if (lower.contains(s)) return "***";
-        }
-        if (value.isValueNode()) return value.asText();
-        String compact = StrictJson.canonical(value);
+        if (Redaction.privatePath(key)) return "***";
+        if (value.isValueNode()) return Redaction.text(value.asText());
+        String compact = StrictJson.canonical(Redaction.clean(value));
         return compact.length() > 120 ? compact.substring(0, 120) + "..." : compact;
     }
 }

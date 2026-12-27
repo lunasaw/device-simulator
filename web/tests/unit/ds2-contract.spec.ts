@@ -182,7 +182,10 @@ describe('DS2 2.0.0-rc.3 OpenAPI contract alignment', () => {
       }),
     ).toBe('s1|GB28181|p1|d1|c1');
 
-    const mock = createOfflineMockTransport();
+    // Preserve the archived rc.3 instance response. The default rc.4 transport is checked separately.
+    const archived = resolve(__dirname, '../../../docs/contracts/product-v1-rc.3/mock.json');
+    const { cases } = JSON.parse(readFileSync(archived, 'utf-8'));
+    const mock = createOfflineMockTransport({ instance: cases['ds.v2.instance.ok'].body });
     const client = new DS2Client();
     client.setTransport(mock.transport);
     const info = await client.invoke<{ contractVersion: string }>('instance');

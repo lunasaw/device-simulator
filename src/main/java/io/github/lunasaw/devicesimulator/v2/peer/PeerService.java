@@ -3,8 +3,11 @@ package io.github.lunasaw.devicesimulator.v2.peer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
+import io.github.lunasaw.devicesimulator.v2.adapter.LoopbackProtocolRegistry;
 import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.domain.DeviceService;
+import io.github.lunasaw.devicesimulator.v2.domain.AuthorityChange;
 import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
@@ -27,6 +30,13 @@ public final class PeerService {
         final String peerId;
         ObjectNode saved;
         ObjectNode active;
+        String savedSecret;
+        String activeSecret;
+        ObjectNode running;
+        // A rollback must restore the material that actually started this generation.
+        private PeerProtocolGateway.Launch runningLaunch;
+        ObjectNode issue;
+        Integer lastAutoSipPort;
         long revision;
         long activeRevision;
         String applyState = "ACTIVE";
@@ -36,6 +46,26 @@ public final class PeerService {
         final Map<String, String> bindingIdByUpper = new LinkedHashMap<>();
         int discoveredCount;
         int visitedCount;
+
+        PeerRecord(PeerRecord old) {
+            this(old.sceneId, old.peerId, old.active);
+            saved = old.saved.deepCopy();
+            activeSecret = old.activeSecret;
+            savedSecret = old.savedSecret;
+            revision = old.revision;
+            activeRevision = old.activeRevision;
+            state = old.state;
+            applyState = old.applyState;
+            generation = old.generation;
+            running = old.running;
+            runningLaunch = old.runningLaunch;
+            issue = old.issue;
+            lastAutoSipPort = old.lastAutoSipPort;
+            discoveredCount = old.discoveredCount;
+            visitedCount = old.visitedCount;
+            bindingIdByUpper.putAll(old.bindingIdByUpper);
+            old.bindingsByUpper.forEach((key, value) -> bindingsByUpper.put(key, value.deepCopy()));
+        }
 
         PeerRecord(String sceneId, String peerId, ObjectNode config) {
             this.sceneId = sceneId;
@@ -53,11 +83,28 @@ public final class PeerService {
     private final PlanEngine plans;
     private final SettingsService settings;
     private final DeploymentPolicy policy;
+    private final PeerSecrets secrets;
+    private final PeerConfiguration configuration;
+    private volatile ObjectNode defaults;
     private final SceneService scenes;
     private final DeviceService devices;
+    private volatile java.util.function.Consumer<AuthorityChange> authorityObserver = change -> {};
+
+    public void setAuthorityObserver(java.util.function.Consumer<AuthorityChange> listener) {
+        authorityObserver = listener;
+    }
     private final ResourceRegistry ports;
     private final PeerProtocolGateway gateway;
-    private final Map<String, Map<String, PeerRecord>> byScene = new LinkedHashMap<>();
+    // Registration runs under DeviceService. Publish upper revisions by map replacement so the
+    // adapter can read a single active config/secret pair without taking the PeerService monitor.
+    private final Map<String, Map<String, PeerRecord>> byScene = orderedIndex();
+
+    private static <T> Map<String, T> orderedIndex() {
+        return Collections.synchronizedMap(new LinkedHashMap<>());
+    }
+
+    // Survives reloadFromDisk for the lifetime of this run. Old callbacks may outlive a restore.
+    private final Map<String, Long> lastGenerations = new HashMap<>();
     private final AtomicLong peerSeq = new AtomicLong();
     private final AtomicLong bindSeq = new AtomicLong();
 
@@ -69,6 +116,8 @@ public final class PeerService {
         this.plans = plans;
         this.settings = settings;
         this.policy = policy;
+        this.secrets = new PeerSecrets(store.stateDir());
+        this.configuration = new PeerConfiguration(policy, ports, runtime.runId());
         this.scenes = scenes;
         this.devices = devices;
         this.ports = ports;
@@ -77,12 +126,13 @@ public final class PeerService {
     }
 
     public synchronized void reloadFromDisk() {
+        defaults = settings.activeSettings();
         byScene.clear();
         long max = 0;
         for (ObjectNode sc : scenes.listScenes(null, null, null)) {
             String sid = sc.path("sceneId").asText();
             Path pDir = store.resolve("scenes", sid, "peers");
-            Map<String, PeerRecord> map = new LinkedHashMap<>();
+            Map<String, PeerRecord> map = orderedIndex();
             if (Files.isDirectory(pDir)) {
                 try (var files = Files.list(pDir)) {
                     for (Path f : files.filter(p -> p.getFileName().toString().endsWith(".json")).toList()) {
@@ -92,6 +142,14 @@ public final class PeerService {
                         PeerRecord rec = new PeerRecord(sid, pid, (ObjectNode) doc.path("active"));
                         rec.saved = (ObjectNode) doc.path("saved").deepCopy();
                         rec.active = (ObjectNode) doc.path("active").deepCopy();
+                        rec.activeSecret = doc.path("activeSecretId").asText(null);
+                        rec.savedSecret = doc.path("savedSecretId").asText(null);
+                        for (ObjectNode cfg : List.of(rec.saved, rec.active)) {
+                            if (cfg.findValue("password") != null || cfg.has("clearPassword")) {
+                                throw V2Exception.persistFailed("测试端持久配置包含不允许的口令输入");
+                            }
+                            PeerConfiguration.assignGbId(cfg, pid, null);
+                        }
                         rec.revision = doc.path("revision").asLong(1L);
                         rec.activeRevision = doc.path("activeRevision").asLong(1L);
                         rec.applyState = doc.path("applyState").asText("ACTIVE");
@@ -107,7 +165,7 @@ public final class PeerService {
             }
             byScene.put(sid, map);
         }
-        peerSeq.set(max);
+        peerSeq.accumulateAndGet(max, Math::max);
     }
 
     public synchronized int countPeers(String sceneId) {
@@ -121,217 +179,351 @@ public final class PeerService {
         return rec;
     }
 
-    public synchronized ObjectNode getPeer(String sceneId, String peerId) {
-        return toPeerView(requireRecord(sceneId, peerId));
+    public ObjectNode getPeer(String sceneId, String peerId) {
+        var snapshot = devices.deviceSnapshots(sceneId);
+        synchronized (this) {
+            return toPeerView(requireRecord(sceneId, peerId), snapshot);
+        }
     }
 
-    public synchronized List<ObjectNode> listPeers(String sceneId, String source, String role, String state, String search) {
-        scenes.requireExists(sceneId);
+    public List<ObjectNode> listPeers(String sceneId, String source, String role, String state, String search) {
+        var snapshot = devices.deviceSnapshots(sceneId);
+        synchronized (this) {
+            return listPeersLocked(sceneId, source, role, state, search, snapshot);
+        }
+    }
+
+    private List<ObjectNode> listPeersLocked(String sceneId, String source, String role, String state, String search,
+                                              List<ObjectNode> snapshot) {
         List<ObjectNode> out = new ArrayList<>();
         for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
             if (source != null && !source.equals(rec.active.path("source").asText())) continue;
             if (role != null && !role.equals(rec.active.path("role").asText())) continue;
             if (state != null && !state.equals(rec.state)) continue;
             if (search != null && !rec.active.path("name").asText().contains(search) && !rec.peerId.equals(search)) continue;
-            out.add(toPeerView(rec));
+            out.add(toPeerView(rec, snapshot));
         }
         out.sort(Comparator.comparing(n -> n.path("status").path("peerId").asText()));
         return out;
     }
 
+    public synchronized long generation(String sceneId, String peerId) {
+        return requireRecord(sceneId, peerId).generation;
+    }
+
+    public synchronized void validateImport(JsonNode peers) {
+        if (peers == null || peers.isMissingNode()) return;
+        if (!peers.isArray()) throw V2Exception.invalidInput("场景测试端必须为数组", "/peers");
+        for (JsonNode node : peers) {
+            ObjectNode cfg = configuration.sanitized(configuration.checkImport(node), "P1", null, false);
+            configuration.prepare("import", cfg, null, defaults);
+        }
+    }
+
+    /** Called from the device adapter. Only read immutable upper config fields from this revision. */
+    public LoopbackProtocolRegistry.GbUpper resolveGbUpper(String sceneId, String peerId, String bindingRef) {
+        PeerRecord rec = byScene.getOrDefault(sceneId, Map.of()).get(peerId);
+        if (rec == null) throw V2Exception.targetDenied("设备所在场景没有此上级");
+        if (!"GB_UPPER".equals(rec.active.path("role").asText())) {
+            throw V2Exception.unprocessable("ROLE_MISMATCH", "注册目标不是国标上级", "选择同场景国标上级");
+        }
+        if ("LOCAL".equals(rec.active.path("source").asText())) {
+            return new LoopbackProtocolRegistry.GbUpper(false, null, null, null);
+        }
+        String targetRef = rec.active.path("targetRef").asText(null);
+        if (targetRef == null) return null;
+        String secret = resolveExternalGbSecret(rec, bindingRef);
+        if (secret == null || secret.isBlank()) {
+            throw V2Exception.unprocessable("MISSING_REFERENCE", "缺少外部上级凭据", "设置口令或有效的国标凭据别名");
+        }
+        return new LoopbackProtocolRegistry.GbUpper(true, targetRef, rec.active.path("gbId").asText(null), secret);
+    }
+
+    /** Only for the protocol adapter. Never include this value in a JSON projection. */
+    public synchronized String resolveExternalGbSecret(String peerId) {
+        for (var map : byScene.values()) {
+            PeerRecord rec = map.get(peerId);
+            if (rec != null) return resolveExternalGbSecret(rec, null);
+        }
+        throw V2Exception.notFound("未找到目标测试端");
+    }
+
+    private String resolveExternalGbSecret(PeerRecord rec, String bindingRef) {
+        if (!"EXTERNAL".equals(rec.active.path("source").asText()) || !rec.active.path("role").asText().startsWith("GB_")) {
+            throw V2Exception.targetDenied("目标不是外部国标测试端");
+        }
+        String binding = bindingRef == null ? null : policy.requireCredential(bindingRef, "GB28181", "EXTERNAL");
+        String secret = prepared(rec, rec.active, rec.activeSecret, defaults).launch().secret();
+        return rec.activeSecret == null && binding != null ? binding : secret;
+    }
+
     public synchronized String createPeerDirectly(String sceneId, ObjectNode cfg, boolean startNow) {
-        validatePeerConfig(cfg);
-        String id = "P" + peerSeq.incrementAndGet();
+        return createLocked(sceneId, cfg, startNow, true);
+    }
+
+    private String createLocked(String sceneId, ObjectNode input, boolean startNow, boolean direct) {
+        scenes.requireExists(sceneId);
+        String id = "P" + (peerSeq.get() + 1);
+        ObjectNode cfg = configuration.sanitized(input, id, null, direct);
+        String password = input.path("password").asText(null);
+        var prepared = configuration.prepare(sceneId, cfg, password, defaults);
         PeerRecord rec = new PeerRecord(sceneId, id, cfg);
-        syncLowerBindingsLocked(rec);
-        byScene.computeIfAbsent(sceneId, k -> new LinkedHashMap<>()).put(id, rec);
-        persistPeerLocked(rec);
-        if (startNow && "LOCAL".equals(cfg.path("source").asText())) startPeerLocked(rec);
+        if (password != null) rec.activeSecret = rec.savedSecret = secrets.save(sceneId, id, password);
+        try {
+            syncLowerBindingsLocked(rec);
+            if (startNow && "LOCAL".equals(cfg.path("source").asText())) {
+                switchRuntimeLocked(rec, rec, prepared, () -> persistPeerLocked(rec));
+            } else {
+                persistPeerLocked(rec);
+            }
+        } catch (RuntimeException failure) {
+            secrets.retire(rec.activeSecret);
+            throw failure;
+        }
+        peerSeq.incrementAndGet();
+        byScene.computeIfAbsent(sceneId, key -> orderedIndex()).put(id, rec);
         return id;
     }
 
     public ObjectNode createPeer(OperationEngine ops, String requestId, String fingerprint,
                                  String sceneId, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", "new").put("sceneId", sceneId);
+        ObjectNode input = body.deepCopy();
+        ObjectNode target = peerTarget(sceneId, "new");
         return ops.submit(requestId, fingerprint, "createPeer", List.of(target), () -> {
-            scenes.requireExists(sceneId);
-            validatePeerConfig(body);
+            synchronized (this) {
+                scenes.requireExists(sceneId);
+                var cfg = configuration.sanitized(input, "P" + (peerSeq.get() + 1), null, false);
+                configuration.prepare(sceneId, cfg, input.path("password").asText(null), defaults);
+            }
         }, handle -> {
             synchronized (this) {
-                String id = "P" + peerSeq.incrementAndGet();
-                PeerRecord rec = new PeerRecord(sceneId, id, body);
-                syncLowerBindingsLocked(rec);
-                byScene.computeIfAbsent(sceneId, k -> new LinkedHashMap<>()).put(id, rec);
-                persistPeerLocked(rec);
+                String id = createLocked(sceneId, input, false, false);
                 runtime.bumpInstanceRevision();
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "SAVED");
-                res.set("target", StrictJson.obj().put("kind", "PEER").put("id", id).put("sceneId", sceneId));
-                return OperationEngine.Outcome.succeeded("SAVED", List.of(res), Map.of("peerId", id, "sceneId", sceneId));
+                return success(peerTarget(sceneId, id), "SAVED");
             }
         });
     }
 
-    public synchronized ObjectNode previewConfigure(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
-        PeerRecord rec = requireRecord(sceneId, peerId);
-        RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
-        ObjectNode nextCfg = (ObjectNode) body.path("config");
-        if (!rec.saved.path("source").asText().equals(nextCfg.path("source").asText())
-                || !rec.saved.path("role").asText().equals(nextCfg.path("role").asText())) {
-            throw V2Exception.invalidInput("测试端不可更换 source 或 role", "/config/role");
+    private static ObjectNode peerTarget(String sceneId, String peerId) {
+        return StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
+    }
+
+    private static OperationEngine.Outcome success(ObjectNode target, String effect) {
+        ObjectNode result = StrictJson.obj().put("state", "SUCCEEDED").put("effect", effect);
+        result.set("target", target.deepCopy());
+        return OperationEngine.Outcome.succeeded(effect, List.of(result),
+                Map.of("peerId", target.path("id").asText(), "sceneId", target.path("sceneId").asText()));
+    }
+
+    private record Update(ObjectNode config, String existingSecret, boolean replacePassword,
+                          boolean pending, boolean discard, PeerConfiguration.Prepared runtime) {}
+
+    private PeerConfiguration.Prepared prepared(PeerRecord rec, ObjectNode cfg, String secretId, ObjectNode settings) {
+        return configuration.prepare(rec.sceneId, cfg, secrets.load(rec.sceneId, rec.peerId, secretId), settings);
+    }
+
+    private Update update(PeerRecord rec, ObjectNode body, boolean resolve) {
+        if (resolve) {
+            if (!"PENDING".equals(rec.applyState)) {
+                throw V2Exception.unprocessable("PRECONDITION", "没有待生效配置", "请先保存待生效的版本");
+            }
+            if ("DISCARD".equals(body.path("action").asText())) {
+                return new Update(rec.active, rec.activeSecret, false, false, true, null);
+            }
+            if (!"APPLY".equals(body.path("action").asText())) throw V2Exception.invalidInput("无效处理动作", "/action");
+            return new Update(rec.saved, rec.savedSecret, false, false, false,
+                    prepared(rec, rec.saved, rec.savedSecret, defaults));
         }
-        validatePeerConfig(nextCfg);
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
+        if (!(body.path("config") instanceof ObjectNode raw)) throw V2Exception.invalidInput("缺少配置", "/config");
+        ObjectNode cfg = configuration.sanitized(raw, rec.peerId, rec.saved, false);
+        String ref = raw.has("clearPassword") || raw.has("password") ? null : rec.savedSecret;
+        String password = raw.has("password") ? raw.path("password").asText() : secrets.load(rec.sceneId, rec.peerId, ref);
+        var prepared = configuration.prepare(rec.sceneId, cfg, password, defaults);
+        return new Update(cfg, ref, raw.has("password"), "LATER".equals(body.path("apply").asText()), false, prepared);
+    }
+
+    private static ArrayNode diff(ObjectNode from, ObjectNode to, boolean credentialChanged) {
+        ArrayNode changes = RevisionGuard.diff(from, to);
+        if (credentialChanged) changes.addObject().put("path", "/passwordConfigured").put("after", "凭据已变更");
+        return changes;
+    }
+
+    private static ArrayNode pendingChanges(PeerRecord rec) {
+        return diff(rec.active, rec.saved, !Objects.equals(rec.activeSecret, rec.savedSecret));
+    }
+
+    private static String impact(PeerRecord rec, ObjectNode body) {
+        // APPLY may advance only the active revision while a listener is stopped.
+        return rec.sceneId + ":" + rec.peerId + ":" + rec.revision + ":" + rec.activeRevision + ":" + rec.applyState
+                + ":" + rec.generation + ":" + rec.state + ":" + StrictJson.sha256Hex(StrictJson.canonical(body));
+    }
+
+    private static void checkRevision(PeerRecord rec, Long ifMatch, ObjectNode body, boolean resolve) {
+        if (resolve) RevisionGuard.requireHeaderBodyRevisionMatch(ifMatch, body.path("revision").asLong(-1));
+        RevisionGuard.requireMatch(ifMatch, rec.revision, () -> pendingChanges(rec));
+    }
+
+    public synchronized ObjectNode previewConfigure(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
+        return previewUpdate(requireRecord(sceneId, peerId), ifMatch, body, bodyFp, false);
+    }
+
+    public synchronized ObjectNode previewApply(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
+        return previewUpdate(requireRecord(sceneId, peerId), ifMatch, body, bodyFp, true);
+    }
+
+    private ObjectNode previewUpdate(PeerRecord rec, Long ifMatch, ObjectNode body, String bodyFp, boolean resolve) {
+        checkRevision(rec, ifMatch, body, resolve);
+        Update change = update(rec, body, resolve);
+        boolean restart = needsRestart(rec, change);
+        if (restart) previewPort(rec, change.runtime);
+        ObjectNode target = peerTarget(rec.sceneId, rec.peerId);
         ObjectNode rev = StrictJson.obj().put("revision", rec.revision);
         rev.set("target", target.deepCopy());
-        return plans.create("configurePeer", bodyFp, "cfgpeer:" + sceneId + ":" + peerId + ":" + rec.revision,
-                true, false, false, List.of(target), List.of(), RevisionGuard.diff(rec.saved, nextCfg),
-                List.of(), List.of(), List.of(), List.of(rev),
-                "NOW".equals(body.path("apply").asText()) ? "IMMEDIATE" : "DEFERRED", false, null);
+        ArrayNode changes = resolve && !change.discard ? pendingChanges(rec)
+                : diff(rec.saved, change.config, change.replacePassword || !Objects.equals(rec.savedSecret, change.existingSecret));
+        return plans.create(resolve ? "applyPeer" : "configurePeer", bodyFp, impact(rec, body),
+                true, restart, false, List.of(target), List.of(), changes, List.of(), List.of(),
+                List.of(), List.of(rev), change.pending ? "DEFERRED" : "IMMEDIATE", false, null);
     }
 
     public ObjectNode executeConfigure(OperationEngine ops, String requestId, String fingerprint,
                                        String sceneId, String peerId, Long ifMatch, String planId, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
-        return ops.submit(requestId, fingerprint, "configurePeer", List.of(target), () -> {
-            synchronized (this) {
-                PeerRecord rec = requireRecord(sceneId, peerId);
-                RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
-                plans.verify(planId, "configurePeer", fingerprint, "cfgpeer:" + sceneId + ":" + peerId + ":" + rec.revision, false);
-                validatePeerConfig((ObjectNode) body.path("config"));
-            }
-        }, handle -> {
-            synchronized (this) {
-                PeerRecord rec = requireRecord(sceneId, peerId);
-                ObjectNode nextCfg = (ObjectNode) body.path("config").deepCopy();
-                rec.saved = nextCfg.deepCopy();
-                rec.revision++;
-                if ("LATER".equals(body.path("apply").asText())) {
-                    rec.applyState = "PENDING";
-                    persistPeerLocked(rec);
-                    ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "PENDING");
-                    res.set("target", target.deepCopy());
-                    return OperationEngine.Outcome.succeeded("PENDING", List.of(res), Map.of("peerId", peerId));
-                }
-                ObjectNode prevActive = rec.active.deepCopy();
-                rec.active = nextCfg.deepCopy();
-                rec.activeRevision = rec.revision;
-                rec.applyState = "ACTIVE";
-                syncLowerBindingsLocked(rec);
-                if ("LOCAL".equals(rec.active.path("source").asText())
-                        && "READY".equals(rec.state)
-                        && peerBindConfigChanged(prevActive, rec.active)) {
-                    try {
-                        rebindPeerLocked(rec, prevActive);
-                    } catch (RuntimeException ex) {
-                        rec.active = prevActive.deepCopy();
-                        rec.saved = prevActive.deepCopy();
-                        rec.revision++;
-                        rec.activeRevision = rec.revision;
-                        rec.applyState = "ROLLED_BACK";
-                        syncLowerBindingsLocked(rec);
-                        persistPeerLocked(rec);
-                        ObjectNode issue = V2Exception.of(200, "APPLY_FAILED",
-                                "重新绑定测试端失败，已回退原有效配置: " + ex.getMessage(),
-                                "APPLY", true, "检查绑定地址、端口占用与 v2.allowPrivate 配置").toIssueNode();
-                        ObjectNode res = StrictJson.obj().put("state", "FAILED").put("effect", "ROLLED_BACK");
-                        res.set("target", target.deepCopy());
-                        res.set("issue", issue.deepCopy());
-                        return OperationEngine.Outcome.of("FAILED", "ROLLED_BACK", List.of(res), List.of(), issue, null, Map.of());
-                    }
-                }
-                persistPeerLocked(rec);
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("peerId", peerId));
-            }
-        });
-    }
-
-    public synchronized ObjectNode previewApply(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
-        PeerRecord rec = requireRecord(sceneId, peerId);
-        RevisionGuard.requireHeaderBodyRevisionMatch(ifMatch, body.path("revision").asLong(-1));
-        RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
-        ObjectNode rev = StrictJson.obj().put("revision", rec.revision);
-        rev.set("target", target.deepCopy());
-        return plans.create("applyPeer", bodyFp, "applypeer:" + sceneId + ":" + peerId + ":" + rec.revision,
-                true, false, false, List.of(target), List.of(), RevisionGuard.diff(rec.active, rec.saved),
-                List.of(), List.of(), List.of(), List.of(rev), "IMMEDIATE", false, null);
+        return executeUpdate(ops, requestId, fingerprint, sceneId, peerId, ifMatch, planId, body.deepCopy(), false);
     }
 
     public ObjectNode executeApply(OperationEngine ops, String requestId, String fingerprint,
                                    String sceneId, String peerId, Long ifMatch, String planId, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
-        return ops.submit(requestId, fingerprint, "applyPeer", List.of(target), () -> {
+        return executeUpdate(ops, requestId, fingerprint, sceneId, peerId, ifMatch, planId, body.deepCopy(), true);
+    }
+
+    private ObjectNode executeUpdate(OperationEngine ops, String requestId, String fingerprint, String sceneId,
+                                     String peerId, Long ifMatch, String planId, ObjectNode body, boolean resolve) {
+        ObjectNode target = peerTarget(sceneId, peerId);
+        String action = resolve ? "applyPeer" : "configurePeer";
+        String bodyFp = PlanEngine.resolveBodyFp(fingerprint);
+        Runnable validate = () -> {
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
-                RevisionGuard.requireHeaderBodyRevisionMatch(ifMatch, body.path("revision").asLong(-1));
-                RevisionGuard.requireMatch(ifMatch, rec.revision, () -> RevisionGuard.diff(rec.active, rec.saved));
-                plans.verify(planId, "applyPeer", fingerprint, "applypeer:" + sceneId + ":" + peerId + ":" + rec.revision, false);
+                checkRevision(rec, ifMatch, body, resolve);
+                plans.verify(planId, action, bodyFp, impact(rec, body), false);
+                Update change = update(rec, body, resolve);
+                if (needsRestart(rec, change)) previewPort(rec, change.runtime);
             }
-        }, handle -> {
+        };
+        return ops.submit(requestId, fingerprint, action, List.of(target), validate, handle -> {
             synchronized (this) {
+                validate.run();
                 PeerRecord rec = requireRecord(sceneId, peerId);
-                if ("DISCARD".equals(body.path("action").asText())) {
-                    rec.saved = rec.active.deepCopy();
-                    rec.revision++;
-                    rec.activeRevision = rec.revision;
-                } else {
-                    ObjectNode prevActive = rec.active.deepCopy();
-                    rec.active = rec.saved.deepCopy();
-                    rec.activeRevision = rec.revision;
-                    syncLowerBindingsLocked(rec);
-                    if ("LOCAL".equals(rec.active.path("source").asText())
-                            && "READY".equals(rec.state)
-                            && peerBindConfigChanged(prevActive, rec.active)) {
-                        try {
-                            rebindPeerLocked(rec, prevActive);
-                        } catch (RuntimeException ex) {
-                            rec.active = prevActive.deepCopy();
-                            rec.saved = prevActive.deepCopy();
-                            rec.revision++;
-                            rec.activeRevision = rec.revision;
-                            rec.applyState = "ROLLED_BACK";
-                            syncLowerBindingsLocked(rec);
-                            persistPeerLocked(rec);
-                            ObjectNode issue = V2Exception.of(200, "APPLY_FAILED",
-                                    "应用待生效测试端配置失败，已回退原有效配置: " + ex.getMessage(),
-                                    "APPLY", true, "检查绑定地址、端口占用与 v2.allowPrivate 配置").toIssueNode();
-                            ObjectNode res = StrictJson.obj().put("state", "FAILED").put("effect", "ROLLED_BACK");
-                            res.set("target", target.deepCopy());
-                            res.set("issue", issue.deepCopy());
-                            return OperationEngine.Outcome.of("FAILED", "ROLLED_BACK", List.of(res), List.of(), issue, null, Map.of());
-                        }
-                    }
-                }
-                rec.applyState = "ACTIVE";
-                persistPeerLocked(rec);
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("peerId", peerId));
+                return applyUpdate(rec, update(rec, body, resolve), target, resolve);
             }
         });
     }
 
+    private static boolean needsRestart(PeerRecord rec, Update change) {
+        if (!"READY".equals(rec.state) || change.pending || change.discard) return false;
+        if (change.replacePassword || !Objects.equals(rec.activeSecret, change.existingSecret)) return true;
+        ObjectNode before = rec.active.deepCopy();
+        ObjectNode after = change.config.deepCopy();
+        before.remove(List.of("name", "autoStart"));
+        after.remove(List.of("name", "autoStart"));
+        return !before.equals(after);
+    }
+
+    private OperationEngine.Outcome applyUpdate(PeerRecord rec, Update change, ObjectNode target, boolean resolve) {
+        PeerRecord next = new PeerRecord(rec);
+        next.revision += resolve && !change.discard ? 0 : 1;
+        next.saved = change.config.deepCopy();
+        next.savedSecret = change.replacePassword
+                ? secrets.save(rec.sceneId, rec.peerId, change.runtime.launch().secret()) : change.existingSecret;
+        next.applyState = change.pending ? "PENDING" : "ACTIVE";
+        boolean restart = needsRestart(rec, change);
+        try {
+            if (!change.pending) {
+                next.active = next.saved.deepCopy();
+                next.activeRevision = next.revision;
+                next.activeSecret = next.savedSecret;
+                syncLowerBindingsLocked(next);
+            }
+            if (restart) switchRuntimeLocked(rec, next, change.runtime, () -> persistPeerLocked(next));
+            else persistPeerLocked(next);
+        } catch (RuntimeException failure) {
+            if (change.replacePassword) secrets.retire(next.savedSecret);
+            if (!restart || failure instanceof V2Exception v && "PERSIST_FAILED".equals(v.code)) throw failure;
+            if (failure instanceof V2Exception v && "RESTORE_FAILED".equals(v.code)) {
+                return failedRestore(target, v);
+            }
+            PeerRecord rollback = new PeerRecord(rec);
+            rollback.saved = rec.active.deepCopy();
+            rollback.savedSecret = rec.activeSecret;
+            rollback.revision = next.revision + 1;
+            rollback.activeRevision = rollback.revision;
+            rollback.applyState = "ROLLED_BACK";
+            persistPeerLocked(rollback);
+            publish(rec, rollback);
+            ObjectNode issue = V2Exception.of(200, "APPLY_FAILED", "应用测试端配置失败，保留原有效配置",
+                    "APPLY", true, "检查监听、部署授权和测试端状态").toIssueNode();
+            ObjectNode res = StrictJson.obj().put("state", "FAILED").put("effect", "ROLLED_BACK");
+            res.set("target", target.deepCopy());
+            res.set("issue", issue.deepCopy());
+            return OperationEngine.Outcome.of("FAILED", "ROLLED_BACK", List.of(res), List.of(), issue, null, Map.of());
+        }
+        publish(rec, next);
+        return success(target, change.pending ? "PENDING" : "APPLIED");
+    }
+
+    private static OperationEngine.Outcome failedRestore(ObjectNode target, V2Exception failure) {
+        ObjectNode issue = failure.toIssueNode();
+        ObjectNode result = StrictJson.obj().put("state", "FAILED").put("effect", "PARTIAL")
+                .put("before", "READY").put("after", "FAILED");
+        result.set("target", target.deepCopy());
+        result.set("issue", issue.deepCopy());
+        ObjectNode cleanup = StrictJson.obj().put("local", "RELEASED").put("remote", "NOT_NEEDED")
+                .put("restored", "FAILED");
+        cleanup.putArray("remaining").add(result.deepCopy());
+        return OperationEngine.Outcome.of("FAILED", "PARTIAL", List.of(result), List.of(), issue, cleanup, Map.of());
+    }
+
+    private void publish(PeerRecord previous, PeerRecord next) {
+        byScene.get(next.sceneId).put(next.peerId, next);
+        retireUnused(previous, next);
+        runtime.bumpInstanceRevision();
+    }
+
+    private void retireUnused(PeerRecord previous, PeerRecord next) {
+        Set<String> unused = new HashSet<>(Arrays.asList(previous.savedSecret, previous.activeSecret));
+        if (next != null) {
+            unused.remove(next.savedSecret);
+            unused.remove(next.activeSecret);
+        }
+        unused.forEach(secrets::retire);
+    }
+
     public ObjectNode peerPower(OperationEngine ops, String requestId, String fingerprint,
                                 String sceneId, String peerId, String action) {
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
+        ObjectNode target = peerTarget(sceneId, peerId);
         return ops.submit(requestId, fingerprint, "peerPower", List.of(target), () -> {
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
-                if ("EXTERNAL".equals(rec.active.path("source").asText())) {
+                if (!"LOCAL".equals(rec.active.path("source").asText())) {
                     throw V2Exception.unprocessable("ROLE_MISMATCH", "外部目标不支持本地启停", "仅本地测试端可执行 peerPower");
                 }
+                if (!Set.of("START", "STOP", "RESTART").contains(action)) throw V2Exception.invalidInput("错误的启停动作", "/action");
+                if (!"STOP".equals(action)) previewPort(rec, prepared(rec, rec.active, rec.activeSecret, defaults));
             }
         }, handle -> {
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
-                if ("START".equals(action)) startPeerLocked(rec);
-                else if ("STOP".equals(action)) stopPeerLocked(rec);
-                else { stopPeerLocked(rec); startPeerLocked(rec); }
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("peerId", peerId));
+                if ("STOP".equals(action)) stopPeerLocked(rec);
+                else if ("START".equals(action) || !"READY".equals(rec.state)) startPeerLocked(rec);
+                else {
+                    try {
+                        switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
+                    } catch (V2Exception failure) {
+                        if ("RESTORE_FAILED".equals(failure.code)) return failedRestore(target, failure);
+                        throw failure;
+                    }
+                }
+                return success(target, "APPLIED");
             }
         });
     }
@@ -345,11 +537,13 @@ public final class PeerService {
                 if (!"LOCAL".equals(rec.active.path("source").asText()) || !"GB_LOWER".equals(rec.active.path("role").asText())) {
                     throw V2Exception.unprocessable("ROLE_MISMATCH", "仅本地模拟下级支持 lowerRegistration", "请选择本地 GB_LOWER");
                 }
+                requireLowerReady(rec);
                 findLowerBindingLocked(rec, bindingId);
             }
         }, handle -> {
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
+                requireLowerReady(rec);
                 ObjectNode b = findLowerBindingLocked(rec, bindingId);
                 String action = body.path("action").asText();
                 switch (action) {
@@ -387,6 +581,18 @@ public final class PeerService {
                     }
                     default -> throw V2Exception.invalidInput("无效动作: " + action, "/action");
                 }
+                if (!"REGISTERED".equals(b.path("state").asText())) {
+                    authorityObserver.accept(AuthorityChange.binding(sceneId, peerId, b.path("peerId").asText()));
+                    if ("REGISTER".equals(action) || "RENEW".equals(action)) {
+                        ObjectNode issue = b.get("issue") instanceof ObjectNode reported ? reported.deepCopy()
+                                : V2Exception.of(200, "UNREACHABLE", "上级未确认下级注册", "REGISTER", true,
+                                "检查上级准入和地址后重试").toIssueNode();
+                        ObjectNode failed = StrictJson.obj().put("state", "FAILED").put("effect", "NONE");
+                        failed.set("target", target.deepCopy());
+                        return OperationEngine.Outcome.of("FAILED", "NONE", List.of(failed), List.of(), issue, null,
+                                Map.of("peerId", peerId));
+                    }
+                }
                 ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
                 res.set("target", target.deepCopy());
                 return OperationEngine.Outcome.succeeded("APPLIED", List.of(res), Map.of("peerId", peerId));
@@ -394,94 +600,107 @@ public final class PeerService {
         });
     }
 
-    private List<String> referencingDeviceIdsLocked(String sceneId, String peerId) {
-        List<String> ids = new ArrayList<>();
-        for (ObjectNode dev : devices.listDevices(sceneId, null, null, null, null)) {
-            for (JsonNode u : dev.path("saved").path("uppers")) {
-                if (peerId.equals(u.path("peerId").asText())) {
-                    ids.add(dev.path("status").path("deviceId").asText());
-                    break;
-                }
-            }
+    private static boolean refersTo(JsonNode cfg, String peerId) {
+        for (JsonNode upper : cfg.path("uppers")) {
+            if (peerId.equals(upper.path("peerId").asText())) return true;
         }
-        return ids;
+        return false;
     }
 
-    public synchronized ObjectNode previewDelete(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
-        PeerRecord rec = requireRecord(sceneId, peerId);
-        RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
-        List<ObjectNode> issues = new ArrayList<>();
-        List<String> refIds = referencingDeviceIdsLocked(sceneId, peerId);
-        for (String did : refIds) {
-            issues.add(V2Exception.resourceConflict("测试端仍被设备引用，请先解除绑定", "/peerId",
-                    StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId)).toIssueNode());
+    private List<ObjectNode> references(PeerRecord rec, List<ObjectNode> devices) {
+        if (!"GB_UPPER".equals(rec.active.path("role").asText())) return List.of();
+        List<ObjectNode> refs = new ArrayList<>();
+        for (ObjectNode device : devices) {
+            if (refersTo(device.path("saved"), rec.peerId) || refersTo(device.path("active"), rec.peerId)) {
+                refs.add(StrictJson.obj().put("kind", "DEVICE").put("id", device.at("/status/deviceId").asText())
+                        .put("sceneId", rec.sceneId));
+            }
         }
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
-        ObjectNode rev = StrictJson.obj().put("revision", rec.revision);
-        rev.set("target", target.deepCopy());
-        return plans.create("deletePeer", bodyFp, "delpeer:" + sceneId + ":" + peerId + ":" + rec.revision + ":" + refIds,
-                issues.isEmpty(), false, true, List.of(target), List.of(), StrictJson.arr(), issues, List.of(),
-                List.of(), List.of(rev), "IMMEDIATE", true, null);
+        for (PeerRecord lower : byScene.getOrDefault(rec.sceneId, Map.of()).values()) {
+            if (refersTo(lower.active, rec.peerId) || refersTo(lower.saved, rec.peerId)) {
+                refs.add(peerTarget(rec.sceneId, lower.peerId));
+            }
+        }
+        refs.sort(Comparator.comparing(target -> target.path("id").asText()));
+        return refs;
+    }
+
+    public ObjectNode previewDelete(String sceneId, String peerId, Long ifMatch, ObjectNode body, String bodyFp) {
+        var deviceSnapshot = devices.deviceSnapshots(sceneId);
+        synchronized (this) {
+            PeerRecord rec = requireRecord(sceneId, peerId);
+            RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
+            List<ObjectNode> refs = references(rec, deviceSnapshot);
+            List<ObjectNode> issues = refs.stream().map(ref -> V2Exception.resourceConflict(
+                    "请先解除设备或下级的上级引用", "/peerId", ref).toIssueNode()).toList();
+            ObjectNode target = peerTarget(sceneId, peerId);
+            ObjectNode rev = StrictJson.obj().put("revision", rec.revision);
+            rev.set("target", target.deepCopy());
+            return plans.create("deletePeer", bodyFp, impact(rec, body) + ":" + refs, issues.isEmpty(), false, true,
+                    List.of(target), List.of(), StrictJson.arr(), issues, List.of(), List.of(), List.of(rev),
+                    "IMMEDIATE", "READY".equals(rec.state), null);
+        }
     }
 
     public ObjectNode executeDelete(OperationEngine ops, String requestId, String fingerprint,
                                     String sceneId, String peerId, Long ifMatch, String planId,
                                     boolean confirmed, ObjectNode body) {
-        ObjectNode target = StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId);
-        return ops.submit(requestId, fingerprint, "deletePeer", List.of(target), () -> {
+        ObjectNode target = peerTarget(sceneId, peerId);
+        ObjectNode request = body.deepCopy();
+        String bodyFp = PlanEngine.resolveBodyFp(fingerprint);
+        Runnable validate = () -> {
+            var snapshot = devices.deviceSnapshots(sceneId);
             synchronized (this) {
                 PeerRecord rec = requireRecord(sceneId, peerId);
                 RevisionGuard.requireMatch(ifMatch, rec.revision, StrictJson::arr);
-                List<String> refIds = referencingDeviceIdsLocked(sceneId, peerId);
-                plans.verify(planId, "deletePeer", fingerprint, "delpeer:" + sceneId + ":" + peerId + ":" + rec.revision + ":" + refIds, confirmed);
-                if (!"DELETE".equals(body.path("confirm").asText())) throw V2Exception.planRequired("删除测试端必须 confirm=DELETE");
-                if (!refIds.isEmpty()) {
-                    throw V2Exception.resourceConflict("测试端仍被设备引用，禁止删除", "/peerId", target);
-                }
+                var refs = references(rec, snapshot);
+                plans.verify(planId, "deletePeer", bodyFp, impact(rec, request) + ":" + refs, confirmed);
+                if (!"DELETE".equals(request.path("confirm").asText())) throw V2Exception.planRequired("删除测试端必须 confirm=DELETE");
+                if (!refs.isEmpty()) throw V2Exception.resourceConflict("请先解除设备或下级的上级引用", "/peerId", refs.get(0));
             }
-        }, handle -> {
-            synchronized (this) {
-                PeerRecord rec = requireRecord(sceneId, peerId);
-                if ("LOCAL".equals(rec.active.path("source").asText())) stopPeerLocked(rec);
-                byScene.get(sceneId).remove(peerId);
-                ports.releaseOwner(peerId);
-                store.deleteIfExists(peerFile(sceneId, peerId));
-                runtime.bumpInstanceRevision();
-                ObjectNode res = StrictJson.obj().put("state", "SUCCEEDED").put("effect", "APPLIED");
-                res.set("target", target.deepCopy());
-                return OperationEngine.Outcome.succeeded("APPLIED", List.of(res));
+        };
+        return ops.submit(requestId, fingerprint, "deletePeer", List.of(target), validate, handle -> {
+            synchronized (devices) {
+                synchronized (this) {
+                    validate.run();
+                    PeerRecord rec = requireRecord(sceneId, peerId);
+                    boolean running = "READY".equals(rec.state);
+                    if (running) stopPeerLocked(rec);
+                    try {
+                        store.deleteIfExists(peerFile(sceneId, peerId));
+                    } catch (RuntimeException failure) {
+                        if (running) startPeerLocked(rec);
+                        throw failure;
+                    }
+                    byScene.get(sceneId).remove(peerId);
+                    ports.releaseOwner(peerId);
+                    retireUnused(rec, null);
+                    runtime.bumpInstanceRevision();
+                    return success(target, "APPLIED");
+                }
             }
         });
     }
 
-    public synchronized List<ObjectNode> registrations(String sceneId, String peerId) {
-        PeerRecord rec = requireRecord(sceneId, peerId);
-        List<ObjectNode> out = new ArrayList<>();
-        String role = rec.active.path("role").asText();
-        if ("GB_LOWER".equals(role)) {
-            for (ObjectNode b : rec.bindingsByUpper.values()) {
-                ObjectNode r = StrictJson.obj().put("authenticated", "REGISTERED".equals(b.path("state").asText()))
-                        .put("channelCount", b.path("sharedChannels").size());
-                r.set("target", StrictJson.obj().put("kind", "PEER").put("id", b.path("peerId").asText()).put("sceneId", sceneId));
-                r.set("state", b.deepCopy());
-                out.add(r);
-            }
-        } else if ("GB_UPPER".equals(role)) {
-            for (ObjectNode dev : devices.listDevices(sceneId, null, null, null, null)) {
-                for (JsonNode b : dev.path("status").path("bindings")) {
-                    if (peerId.equals(b.path("peerId").asText())) {
-                        ObjectNode r = StrictJson.obj()
-                                .put("authenticated", "REGISTERED".equals(b.path("state").asText()))
-                                .put("channelCount", b.path("sharedChannels").size());
-                        r.set("target", StrictJson.obj().put("kind", "DEVICE")
-                                .put("id", dev.path("status").path("deviceId").asText()).put("sceneId", sceneId));
-                        r.set("state", b.deepCopy());
-                        out.add(r);
-                    }
-                }
-            }
+    /** Acquire device snapshots before peer state to avoid a device -> peer / peer -> device lock cycle. */
+    public List<ObjectNode> registrations(String sceneId, String peerId) {
+        var devicesNow = devices.deviceSnapshots(sceneId);
+        synchronized (this) {
+            return registrationRows(requireRecord(sceneId, peerId), devicesNow);
         }
-        return out;
+    }
+
+    private List<ObjectNode> registrationRows(PeerRecord rec, List<ObjectNode> snapshot) {
+        return RegistrationIndex.rows(rec, snapshot, byScene.getOrDefault(rec.sceneId, Map.of()).values(),
+                runtime.runId(), gateway, policy::endpoint);
+    }
+
+    public synchronized boolean accepts(PeerProtocolGateway.UpperEvent event) {
+        if (!runtime.runId().equals(event.runId())) return false;
+        PeerRecord rec = byScene.getOrDefault(event.sceneId(), Map.of()).get(event.upperPeerId());
+        return rec != null && rec.generation == event.upperGeneration() && rec.generation > 0
+                && "LOCAL".equals(rec.active.path("source").asText()) && "GB_UPPER".equals(rec.active.path("role").asText())
+                && ("READY".equals(rec.state) || "EXPIRED".equals(event.method()));
     }
 
     public ObjectNode discover(OperationEngine ops, String requestId, String fingerprint,
@@ -515,68 +734,69 @@ public final class PeerService {
         });
     }
 
-    public synchronized List<ObjectNode> relations(String sceneId, String deviceIdFilter, String channelIdFilter,
-                                                 String peerIdFilter, boolean includeCandidates) {
-        scenes.requireExists(sceneId);
-        List<ObjectNode> out = new ArrayList<>();
-        var devs = devices.listDevices(sceneId, null, null, null, null);
-        var peerList = new ArrayList<>(byScene.getOrDefault(sceneId, Map.of()).values());
+    public List<ObjectNode> relations(String sceneId, String deviceIdFilter, String channelIdFilter,
+                                      String peerIdFilter, boolean includeCandidates) {
+        var snapshot = devices.deviceSnapshots(sceneId);
+        synchronized (this) {
+            return RelationIndex.list(sceneId, snapshot, byScene.getOrDefault(sceneId, Map.of()),
+                    peer -> registrationRows(peer, snapshot), deviceIdFilter, channelIdFilter, peerIdFilter, includeCandidates);
+        }
+    }
 
-        for (ObjectNode dev : devs) {
-            String did = dev.path("status").path("deviceId").asText();
-            if (deviceIdFilter != null && !deviceIdFilter.equals(did)) continue;
-            String firstCh = dev.path("status").path("channels").size() > 0
-                    ? dev.path("status").path("channels").get(0).path("channelId").asText() : "C1";
-            String chId = channelIdFilter != null ? channelIdFilter : firstCh;
-            Set<String> boundPeers = new HashSet<>();
-
-            // Actual GB bindings: device -> upper peer
-            for (JsonNode b : dev.path("status").path("bindings")) {
-                String pid = b.path("peerId").asText();
-                if (peerIdFilter != null && !peerIdFilter.equals(pid)) continue;
-                boundPeers.add(pid);
-                PeerRecord pRec = byScene.getOrDefault(sceneId, Map.of()).get(pid);
-                String src = pRec == null ? "LOCAL" : pRec.active.path("source").asText("LOCAL");
-                String bState = b.path("state").asText("IDLE");
-                String rState = switch (bState) {
-                    case "REGISTERED" -> "READY";
-                    case "REJECTED" -> "FAILED";
-                    case "EXPIRED" -> "EXPIRED";
-                    case "MANUAL_OFF" -> "OFFLINE";
-                    default -> "UNTRIED";
-                };
-                out.add(buildRelation("REL-" + did + "-" + pid, "GB28181",
-                        StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId),
-                        StrictJson.obj().put("kind", "PEER").put("id", pid).put("sceneId", sceneId),
-                        chId, src, rState, "READY".equals(rState) || "LOCAL".equals(src)));
-            }
-
-            // Candidate pairs if requested
-            if (includeCandidates) {
-                for (PeerRecord pRec : peerList) {
-                    if (peerIdFilter != null && !peerIdFilter.equals(pRec.peerId)) continue;
-                    String role = pRec.active.path("role").asText();
-                    String src = pRec.active.path("source").asText();
-                    if ("GB_UPPER".equals(role) && !boundPeers.contains(pRec.peerId)) {
-                        out.add(buildRelation("CAND-GB-" + did + "-" + pRec.peerId, "GB28181",
-                                StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId),
-                                StrictJson.obj().put("kind", "PEER").put("id", pRec.peerId).put("sceneId", sceneId),
-                                chId, src, "UNTRIED", true));
-                    } else if ("ONVIF_CLIENT".equals(role)) {
-                        out.add(buildRelation("CAND-ONVIF-" + pRec.peerId + "-" + did, "ONVIF",
-                                StrictJson.obj().put("kind", "PEER").put("id", pRec.peerId).put("sceneId", sceneId),
-                                StrictJson.obj().put("kind", "DEVICE").put("id", did).put("sceneId", sceneId),
-                                chId, src, "READY".equals(pRec.state) && "ON".equals(dev.path("status").path("power").asText()) ? "READY" : "OFFLINE", true));
-                    }
+    /** Called once after wiring adapter bridges. A backup restore never opens listeners. */
+    public synchronized void startConfiguredPeers() {
+        for (var peers : byScene.values()) {
+            for (PeerRecord rec : peers.values()) {
+                if (!"LOCAL".equals(rec.active.path("source").asText()) || !rec.active.path("autoStart").asBoolean()) continue;
+                try {
+                    startPeerLocked(rec);
+                } catch (V2Exception unavailable) {
+                    // Individual failures are visible on status.issue. Start the remaining listeners.
                 }
             }
         }
-        return out;
     }
 
-    public synchronized void startScenePeers(String sceneId) {
+    public synchronized void planScenePorts(String sceneId, SceneService.StartPorts preview) {
         for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
-            if ("LOCAL".equals(rec.active.path("source").asText())) startPeerLocked(rec);
+            if (!"LOCAL".equals(rec.active.path("source").asText()) || "READY".equals(rec.state)) continue;
+            var candidate = prepared(rec, rec.active, rec.activeSecret, defaults);
+            if (isSipPeerRole(rec.active.path("role").asText())) {
+                preview.add(rec.peerId, portReservation(rec, candidate.effective(), candidate.range()));
+            }
+        }
+    }
+
+    public void startScenePeers(String sceneId) {
+        startScenePeers(sceneId, () -> {});
+    }
+
+    public void startScenePeers(String sceneId, Runnable startDevices) {
+        record Started(String id, long generation) {}
+        Deque<Started> started = new ArrayDeque<>();
+        try {
+            synchronized (this) {
+                for (PeerRecord rec : byScene.getOrDefault(sceneId, Map.of()).values()) {
+                    if (!"LOCAL".equals(rec.active.path("source").asText()) || "READY".equals(rec.state)) continue;
+                    startPeerLocked(rec);
+                    started.push(new Started(rec.peerId, rec.generation));
+                }
+            }
+            // Device startup can call back into peers. Never hold the peer monitor across it.
+            startDevices.run();
+        } catch (RuntimeException failure) {
+            synchronized (this) {
+                for (var attempt : started) {
+                    var rec = byScene.getOrDefault(sceneId, Map.of()).get(attempt.id());
+                    if (rec == null || rec.generation != attempt.generation()) continue;
+                    try {
+                        stopPeerLocked(rec);
+                    } catch (RuntimeException cleanupFailure) {
+                        failure.addSuppressed(cleanupFailure);
+                    }
+                }
+            }
+            throw failure;
         }
     }
 
@@ -592,6 +812,7 @@ public final class PeerService {
             for (PeerRecord rec : map.values()) {
                 if ("LOCAL".equals(rec.active.path("source").asText())) stopPeerLocked(rec);
                 ports.releaseOwner(rec.peerId);
+                retireUnused(rec, null);
             }
         }
     }
@@ -602,10 +823,10 @@ public final class PeerService {
             String newId = "P" + peerSeq.incrementAndGet();
             peerMap.put(src.peerId, newId);
             ObjectNode cfg = src.saved.deepCopy();
-            cfg.put("autoStart", false);
+            if ("LOCAL".equals(cfg.path("source").asText())) cfg.put("autoStart", false);
             PeerRecord copy = new PeerRecord(dstSceneId, newId, cfg);
             syncLowerBindingsLocked(copy);
-            byScene.computeIfAbsent(dstSceneId, k -> new LinkedHashMap<>()).put(newId, copy);
+            byScene.computeIfAbsent(dstSceneId, k -> orderedIndex()).put(newId, copy);
             persistPeerLocked(copy);
         }
         return peerMap;
@@ -694,116 +915,69 @@ public final class PeerService {
     }
 
     public synchronized void rebindInheritingPeers(ObjectNode nextSettings) {
-        String nextIp = resolveSettingsBindIp(nextSettings);
-        policy.validateBindAddress(nextIp, "/config/network/bindIp");
-        List<PeerRecord> candidates = new ArrayList<>();
-        for (Map<String, PeerRecord> map : byScene.values()) {
-            for (PeerRecord rec : map.values()) {
-                if ("LOCAL".equals(rec.active.path("source").asText())
-                        && "READY".equals(rec.state)
-                        && isSipPeerRole(rec.active.path("role").asText())
-                        && rec.active.path("network").path("bindIp").asText("").isBlank()) {
-                    candidates.add(rec);
-                }
+        List<PeerRecord> changed = new ArrayList<>();
+        for (var map : byScene.values()) {
+            for (var rec : map.values()) {
+                if (!"READY".equals(rec.state) || !isSipPeerRole(rec.active.path("role").asText())) continue;
+                if (!inheritsChangedSettings(rec, nextSettings)) continue;
+                var next = prepared(rec, rec.active, rec.activeSecret, nextSettings);
+                previewPort(rec, next);
+                changed.add(rec);
             }
         }
-        for (PeerRecord rec : candidates) {
-            if (rec.active.path("network").has("sipPort")) {
-                int port = rec.active.path("network").path("sipPort").asInt();
-                var conflict = ports.findConflict(nextIp, port, "UDP", false, null, rec.peerId);
-                if (conflict.isPresent()) {
-                    throw V2Exception.resourceConflict("重绑默认地址端口冲突 " + nextIp + ":" + port, "/config/network/bindIp", null);
-                }
-            }
-        }
-        String prevIp = resolveSettingsBindIp(settings.activeSettings());
-        List<PeerRecord> rebound = new ArrayList<>();
+        record Rebound(PeerRecord peer, PeerConfiguration.Prepared prior, Integer priorAutoPort) {}
+        List<Rebound> applied = new ArrayList<>();
         try {
-            for (PeerRecord rec : candidates) {
-                rebindPeerWithDefaultIpLocked(rec, nextIp, prevIp);
-                rebound.add(rec);
+            for (var rec : changed) {
+                var prior = new PeerConfiguration.Prepared(rec.running, rec.runningLaunch, new ResourceRegistry.AutoPort(defaults, null));
+                var rebound = new Rebound(rec, prior, rec.lastAutoSipPort);
+                switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, nextSettings), () -> {});
+                applied.add(rebound);
             }
-        } catch (RuntimeException ex) {
-            for (int i = rebound.size() - 1; i >= 0; i--) {
-                PeerRecord rec = rebound.get(i);
-                try { rebindPeerWithDefaultIpLocked(rec, prevIp, nextIp); } catch (RuntimeException ignored) {}
+            defaults = nextSettings.deepCopy();
+        } catch (RuntimeException failure) {
+            Collections.reverse(applied);
+            for (var rebound : applied) {
+                var rec = rebound.peer();
+                try {
+                    rec.lastAutoSipPort = rebound.priorAutoPort();
+                    switchRuntimeLocked(rec, rec, rebound.prior(), () -> {});
+                } catch (RuntimeException rollbackFailure) {
+                    stopPeerLocked(rec);
+                    rec.state = "FAILED";
+                }
             }
-            throw ex;
+            throw failure;
         }
+    }
+
+    private static boolean inheritsChangedSettings(PeerRecord rec, ObjectNode settings) {
+        JsonNode configured = rec.active.path("network");
+        JsonNode running = rec.running.path("network");
+        if (!rec.active.has("version") && !settings.path("gbVersion").asText("2016").equals(rec.running.path("version").asText())) {
+            return true;
+        }
+        if (!configured.has("sipPort")) {
+            int port = running.path("sipPort").asInt();
+            var range = new ResourceRegistry.AutoPort(settings, null);
+            if (port < range.first() || port > range.last()) return true;
+        }
+        if (configured.has("bindIp")) return false;
+        JsonNode defaults = settings.path("network");
+        String bind = defaults.path("bindIp").asText("127.0.0.1");
+        if (!bind.equals(running.path("bindIp").asText())) return true;
+        String advertised = defaults.path("advertisedIp").asText("0.0.0.0".equals(bind) ? "127.0.0.1" : bind);
+        return !configured.has("advertisedIp") && !advertised.equals(running.path("advertisedIp").asText());
     }
 
     private void startPeerLocked(PeerRecord rec) {
         if ("READY".equals(rec.state)) return;
-        startPeerWithConfigLocked(rec, resolveEffectivePeerConfig(rec.active, resolveSettingsBindIp(settings.activeSettings())));
-    }
-
-    private void startPeerWithConfigLocked(PeerRecord rec, ObjectNode effective) {
-        rec.generation++;
-        String role = effective.path("role").asText();
-        ObjectNode owner = StrictJson.obj().put("kind", "PEER").put("id", rec.peerId).put("sceneId", rec.sceneId);
-        if (isSipPeerRole(role)) {
-            String bindIp = effective.path("network").path("bindIp").asText("127.0.0.1");
-            policy.validateBindAddress(bindIp, "/network/bindIp");
-            policy.resolveAdvertisedIp(bindIp, effective.path("network"));
-            Integer requestedPort = effective.path("network").has("sipPort")
-                    ? effective.path("network").path("sipPort").asInt() : null;
-            if (requestedPort != null) {
-                ports.reserve(bindIp, requestedPort, "UDP", "SIP_PEER", false, null, owner);
-                try {
-                    gateway.startPeer(rec.peerId, role, effective, rec.generation);
-                } catch (RuntimeException ex) {
-                    ports.releaseOwner(rec.peerId);
-                    throw ex;
-                }
-            } else {
-                gateway.startPeer(rec.peerId, role, effective, rec.generation);
-                Integer actualPort = gateway.boundSipPort(rec.peerId);
-                try {
-                    ports.reserve(bindIp, actualPort, "UDP", "SIP_PEER", false, null, owner);
-                } catch (RuntimeException ex) {
-                    gateway.stopPeer(rec.peerId, role, rec.generation);
-                    throw ex;
-                }
-            }
-        } else {
-            gateway.startPeer(rec.peerId, role, effective, rec.generation);
-        }
-        rec.state = "READY";
-        syncLowerBindingsLocked(rec);
-    }
-
-    private void rebindPeerLocked(PeerRecord rec, ObjectNode prevActive) {
-        String defaultIp = resolveSettingsBindIp(settings.activeSettings());
-        ObjectNode nextEffective = resolveEffectivePeerConfig(rec.active, defaultIp);
-        if (isSipPeerRole(nextEffective.path("role").asText()) && nextEffective.path("network").has("sipPort")) {
-            String nextIp = nextEffective.path("network").path("bindIp").asText("127.0.0.1");
-            int nextPort = nextEffective.path("network").path("sipPort").asInt();
-            policy.validateBindAddress(nextIp, "/network/bindIp");
-            policy.resolveAdvertisedIp(nextIp, nextEffective.path("network"));
-            var conflict = ports.findConflict(nextIp, nextPort, "UDP", false, null, rec.peerId);
-            if (conflict.isPresent()) {
-                throw V2Exception.resourceConflict("端口冲突 " + nextIp + ":" + nextPort + "/UDP", "/config/network/sipPort", null);
-            }
-        }
-        stopPeerLocked(rec);
         try {
-            startPeerWithConfigLocked(rec, nextEffective);
-        } catch (RuntimeException ex) {
-            ObjectNode prevEffective = resolveEffectivePeerConfig(prevActive, defaultIp);
-            try { startPeerWithConfigLocked(rec, prevEffective); } catch (RuntimeException ignored) {}
-            throw ex;
-        }
-    }
-
-    private void rebindPeerWithDefaultIpLocked(PeerRecord rec, String nextDefaultIp, String prevDefaultIp) {
-        ObjectNode nextEffective = resolveEffectivePeerConfig(rec.active, nextDefaultIp);
-        stopPeerLocked(rec);
-        try {
-            startPeerWithConfigLocked(rec, nextEffective);
-        } catch (RuntimeException ex) {
-            ObjectNode prevEffective = resolveEffectivePeerConfig(rec.active, prevDefaultIp);
-            try { startPeerWithConfigLocked(rec, prevEffective); } catch (RuntimeException ignored) {}
-            throw ex;
+            switchRuntimeLocked(rec, rec, prepared(rec, rec.active, rec.activeSecret, defaults), () -> {});
+        } catch (V2Exception unavailable) {
+            rec.state = "FAILED";
+            rec.issue = unavailable.toIssueNode();
+            throw unavailable;
         }
     }
 
@@ -811,36 +985,126 @@ public final class PeerService {
         return "GB_UPPER".equals(role) || "GB_LOWER".equals(role);
     }
 
-    private static boolean peerBindConfigChanged(ObjectNode prev, ObjectNode next) {
-        return !Objects.equals(prev.path("network"), next.path("network"))
-                || !Objects.equals(prev.path("gbId"), next.path("gbId"))
-                || !Objects.equals(prev.path("credentialRef"), next.path("credentialRef"));
+    private void previewPort(PeerRecord rec, PeerConfiguration.Prepared candidate) {
+        ObjectNode effective = candidate.effective().deepCopy();
+        if (!isSipPeerRole(effective.path("role").asText())) return;
+        ports.previewReplacement(rec.peerId, portReservation(rec, effective, candidate.range()));
     }
 
-    private static String resolveSettingsBindIp(ObjectNode cfg) {
-        if (cfg == null) return "127.0.0.1";
-        String ip = cfg.path("network").path("bindIp").asText("").strip();
-        return ip.isBlank() ? "127.0.0.1" : ip;
+    private Runnable portReservation(PeerRecord rec, ObjectNode effective, ResourceRegistry.AutoPort range) {
+        if (!isSipPeerRole(effective.path("role").asText())) return () -> {};
+        ObjectNode net = (ObjectNode) effective.path("network");
+        String ip = net.path("bindIp").asText();
+        Integer requested = net.has("sipPort") ? net.path("sipPort").asInt() : null;
+        var allocation = new ResourceRegistry.AutoPort(range.first(), range.last(), rec.lastAutoSipPort);
+        var owner = peerTarget(rec.sceneId, rec.peerId);
+        return () -> net.put("sipPort", ports.reserve(ip, requested, "UDP", "SIP_PEER", false, null, owner, allocation));
     }
 
-    private static ObjectNode resolveEffectivePeerConfig(ObjectNode cfg, String defaultBindIp) {
-        ObjectNode copy = cfg.deepCopy();
-        if (isSipPeerRole(copy.path("role").asText())) {
-            ObjectNode net = copy.has("network") && copy.get("network").isObject()
-                    ? (ObjectNode) copy.get("network")
-                    : copy.putObject("network");
-            if (net.path("bindIp").asText("").isBlank()) {
-                net.put("bindIp", (defaultBindIp == null || defaultBindIp.isBlank()) ? "127.0.0.1" : defaultBindIp);
+    /**
+     * Keep the old reservation protected throughout the listener switch and durable config write.
+     * Restarting even the previous configuration consumes a new generation.
+     */
+    private void switchRuntimeLocked(PeerRecord previous, PeerRecord next, PeerConfiguration.Prepared candidate, Runnable persist) {
+        boolean running = "READY".equals(previous.state);
+        ObjectNode oldListener = previous.running;
+        PeerProtocolGateway.Launch oldLaunch = previous.runningLaunch;
+        ObjectNode effective = candidate.effective().deepCopy();
+        boolean automatic = isSipPeerRole(effective.path("role").asText()) && !effective.path("network").has("sipPort");
+        try (var change = ports.replace(previous.peerId, portReservation(previous, effective, candidate.range()))) {
+            if (running) stopGateway(previous);
+            try {
+                launch(next, effective, candidate.launch(), automatic ? change : null);
+                persist.run();
+                change.commit();
+                if (automatic) next.lastAutoSipPort = effective.at("/network/sipPort").asInt();
+            } catch (RuntimeException failure) {
+                previous.generation = next.generation;
+                stopGateway(next);
+                change.restore();
+                if (running) {
+                    try {
+                        launch(previous, oldListener, oldLaunch, null);
+                    } catch (RuntimeException rollbackFailure) {
+                        stopGateway(previous);
+                        ports.releaseOwner(previous.peerId);
+                        previous.state = "FAILED";
+                        syncLowerBindingsLocked(previous);
+                        var unavailable = V2Exception.of(200, "RESTORE_FAILED", "新旧监听均未能启动，测试端已停止",
+                                "RESTORE", true, "核对监听和凭据后用 peerPower START 重试");
+                        previous.issue = unavailable.toIssueNode();
+                        throw unavailable;
+                    }
+                }
+                throw failure;
             }
         }
-        return copy;
+    }
+
+    private void launch(PeerRecord rec, ObjectNode effective, PeerProtocolGateway.Launch launch,
+                        ResourceRegistry.Change automatic) {
+        String role = effective.path("role").asText();
+        ObjectNode network = isSipPeerRole(role) ? (ObjectNode) effective.path("network") : null;
+        while (true) {
+            rec.generation = lastGenerations.merge(rec.peerId, 1L, Long::sum);
+            try {
+                gateway.startPeer(rec.peerId, role, effective.deepCopy(), rec.generation, launch);
+                if (network != null) {
+                    int port = network.path("sipPort").asInt();
+                    Integer reported = gateway.boundSipPort(rec.peerId);
+                    if (reported != null && reported != port) throw new IllegalStateException("监听端口与预留不符");
+                    if (reported != null) ports.markState(network.path("bindIp").asText(), port, "UDP", "LISTENING");
+                }
+                break;
+            } catch (RuntimeException failure) {
+                if (network == null || !isBusyPort(failure, network.path("sipPort").asInt())) {
+                    throw V2Exception.of(200, "APPLY_FAILED", "测试端启动失败", "APPLY", true, "检查协议监听、凭据和部署授权");
+                }
+                String ip = network.path("bindIp").asText();
+                int port = network.path("sipPort").asInt();
+                if (automatic == null) {
+                    throw V2Exception.resourceConflict("测试端监听端口冲突 " + ip + ":" + port + "/UDP (SIP_PEER)",
+                            "/network/sipPort", peerTarget(rec.sceneId, rec.peerId));
+                }
+                stopGateway(rec);
+                network.put("sipPort", automatic.retryAutomatic(ip, port, "UDP"));
+            }
+        }
+        rec.running = effective.deepCopy();
+        rec.runningLaunch = launch;
+        rec.state = "READY";
+        rec.issue = null;
+        syncLowerBindingsLocked(rec);
+    }
+
+    private static boolean isBusyPort(RuntimeException failure, int assigned) {
+        if (failure.getSuppressed().length != 0) return false;
+        if (failure instanceof DeviceProtocolGateway.ListenerPortInUse busy) {
+            return "sipPort".equals(busy.field) && assigned == busy.port;
+        }
+        // The original peer gateway wraps a UDP bind failure directly.
+        return failure instanceof IllegalStateException && failure.getCause() instanceof java.net.BindException bind
+                && "Address already in use".equals(bind.getMessage());
+    }
+
+    private void stopGateway(PeerRecord rec) {
+        try {
+            gateway.stopPeer(rec.peerId, rec.active.path("role").asText(), rec.generation);
+        } catch (RuntimeException failure) {
+            throw V2Exception.of(200, "RELEASE_PENDING", "测试端停止失败", "RELEASE", true, "检查资源占用并重试");
+        }
+        rec.running = null;
+        rec.runningLaunch = null;
+        rec.issue = null;
+        rec.state = "STOPPED";
+        authorityObserver.accept(AuthorityChange.peer(rec.sceneId, rec.peerId));
     }
 
     private void stopPeerLocked(PeerRecord rec) {
         if ("STOPPED".equals(rec.state)) return;
-        gateway.stopPeer(rec.peerId, rec.active.path("role").asText(), rec.generation);
-        rec.state = "STOPPED";
+        stopGateway(rec);
         ports.releaseOwner(rec.peerId);
+        syncLowerBindingsLocked(rec);
     }
 
     private void syncLowerBindingsLocked(PeerRecord rec) {
@@ -850,21 +1114,35 @@ public final class PeerService {
             String pid = up.path("peerId").asText();
             keep.add(pid);
             String bid = rec.bindingIdByUpper.computeIfAbsent(pid, k -> "LB" + bindSeq.incrementAndGet());
-            ObjectNode b = rec.bindingsByUpper.computeIfAbsent(pid, k -> {
-                ObjectNode n = StrictJson.obj()
-                        .put("bindingId", bid)
-                        .put("peerId", pid)
-                        .put("generation", rec.generation)
-                        .put("gbId", up.path("gbId").asText("34020000002000000099"))
-                        .put("state", "IDLE")
-                        .put("heartbeat", "NONE");
-                n.putArray("sharedChannels");
-                return n;
-            });
+            ObjectNode b = rec.bindingsByUpper.computeIfAbsent(pid, key -> StrictJson.obj()
+                    .put("bindingId", bid).put("peerId", pid));
+            if (!"READY".equals(rec.state) || b.path("generation").asLong(-1) != rec.generation) {
+                b.put("state", "IDLE").put("heartbeat", "NONE");
+                b.remove(List.of("issue", "lastAckAt", "leaseId", "expiresAt", "lastHeartbeatAt", "upperGeneration"));
+            }
             b.put("generation", rec.generation);
+            b.put("gbId", up.path("gbId").asText(rec.active.path("gbId").asText()));
+            ArrayNode shared = b.putArray("sharedChannels");
+            for (JsonNode channel : rec.active.path("sharedSources")) {
+                String id = channel.path("channelId").asText();
+                JsonNode selected = null;
+                for (JsonNode grant : up.path("grants")) {
+                    if (id.equals(grant.path("channelId").asText())) selected = grant;
+                }
+                if (selected == null && up.has("grants")) continue;
+                ObjectNode entry = shared.addObject().put("channelId", id);
+                if (selected != null && selected.has("gbId")) entry.put("gbId", selected.path("gbId").asText());
+                else if (channel.has("gbId")) entry.put("gbId", channel.path("gbId").asText());
+            }
         }
         rec.bindingsByUpper.keySet().retainAll(keep);
         rec.bindingIdByUpper.keySet().retainAll(keep);
+    }
+
+    private static void requireLowerReady(PeerRecord rec) {
+        if (!"READY".equals(rec.state)) {
+            throw V2Exception.unprocessable("PRECONDITION", "下级未就绪", "先启动本地国标下级");
+        }
     }
 
     private static ObjectNode findLowerBindingLocked(PeerRecord rec, String bindingId) {
@@ -874,27 +1152,35 @@ public final class PeerService {
         throw V2Exception.notFound("模拟下级未找到绑定: " + bindingId);
     }
 
-    private void validatePeerConfig(ObjectNode cfg) {
-        if (cfg.path("name").asText("").isBlank()) throw V2Exception.invalidInput("测试端名称不能为空白", "/name");
-        String source = cfg.path("source").asText();
-        if ("EXTERNAL".equals(source)) {
-            if (cfg.has("targetRef")) {
-                policy.validateTargetRef(cfg.path("targetRef").asText());
-            } else if (cfg.has("address")) {
-                JsonNode a = cfg.path("address");
-                policy.validateOnvifAddress(a.path("host").asText(), a.path("port").asInt(),
-                        a.path("scheme").asText("HTTP"), a.path("path").asText("/onvif/device_service"));
+    private boolean credentialReady(PeerRecord rec, ObjectNode cfg, String secretId) {
+        try {
+            var launch = prepared(rec, cfg, secretId, defaults).launch();
+            if (launch.secret() != null || cfg.has("credentialRef")) return true;
+            if (cfg.has("targetRef") && !cfg.path("role").asText().startsWith("GB_")) {
+                ObjectNode endpoint = policy.endpoint(cfg.path("targetRef").asText());
+                return endpoint != null && endpoint.path("credentialReady").asBoolean();
             }
-        } else if (isSipPeerRole(cfg.path("role").asText()) && cfg.has("network")) {
-            ObjectNode net = (ObjectNode) cfg.path("network");
-            ports.validateNetworkConfig(net, "/network");
+            return false;
+        } catch (V2Exception unavailable) {
+            return false;
         }
     }
 
-    private ObjectNode toPeerView(PeerRecord rec) {
+    private ObjectNode configView(PeerRecord rec, ObjectNode cfg, String secretId) {
+        ObjectNode out = cfg.deepCopy();
+        if (cfg.path("role").asText().startsWith("GB_")) {
+            if ("LOCAL".equals(cfg.path("source").asText())) PeerConfiguration.applyGbDefaults(out);
+            out.put("passwordConfigured", secretId != null);
+            out.put("credentialReady", credentialReady(rec, cfg, secretId));
+        }
+        return out;
+    }
+
+    private ObjectNode toPeerView(PeerRecord rec, List<ObjectNode> snapshot) {
         ObjectNode out = StrictJson.obj();
-        out.set("saved", rec.saved.deepCopy());
-        out.set("active", rec.active.deepCopy());
+        out.set("saved", configView(rec, rec.saved, rec.savedSecret));
+        ObjectNode active = configView(rec, rec.active, rec.activeSecret);
+        out.set("active", active);
         out.put("revision", rec.revision);
         out.put("activeRevision", rec.activeRevision);
         out.put("applyState", rec.applyState);
@@ -908,8 +1194,25 @@ public final class PeerService {
                 .put("source", source)
                 .put("role", role)
                 .put("state", rec.state)
-                .put("credentialReady", true);
-        st.putArray("associations");
+                .put("generation", rec.generation);
+        if (rec.issue != null) st.set("issue", rec.issue.deepCopy());
+        if (active.has("passwordConfigured")) {
+            st.put("passwordConfigured", active.path("passwordConfigured").asBoolean());
+            st.put("credentialReady", active.path("credentialReady").asBoolean());
+        } else {
+            st.put("credentialReady", credentialReady(rec, rec.active, rec.activeSecret));
+        }
+        if (rec.running != null && isSipPeerRole(role)) {
+            JsonNode net = rec.running.path("network");
+            st.put("transport", net.path("transport").asText());
+            st.putObject("listenAddress").put("ip", net.path("bindIp").asText()).put("port", net.path("sipPort").asInt());
+            st.putObject("advertisedAddress").put("ip", net.path("advertisedIp").asText()).put("port", net.path("sipPort").asInt());
+        }
+        if ("GB_UPPER".equals(role) && "LOCAL".equals(source)) {
+            RegistrationIndex.projectStatus(st, registrationRows(rec, snapshot));
+        }
+        ArrayNode associations = st.putArray("associations");
+        references(rec, snapshot).forEach(associations::add);
         if ("GB_LOWER".equals(role)) {
             ArrayNode bArr = st.putArray("bindings");
             rec.bindingsByUpper.values().forEach(b -> bArr.add(b.deepCopy()));
@@ -918,21 +1221,6 @@ public final class PeerService {
         }
         out.set("status", st);
         return out;
-    }
-
-    private static ObjectNode buildRelation(String id, String protocol, ObjectNode initiator, ObjectNode responder,
-                                            String channelId, String source, String state, boolean eligible) {
-        ObjectNode pair = StrictJson.obj().put("protocol", protocol);
-        pair.set("initiator", initiator);
-        pair.set("responder", responder);
-        if (channelId != null) pair.put("channelId", channelId);
-        ObjectNode r = StrictJson.obj()
-                .put("relationId", id)
-                .put("source", source)
-                .put("state", state)
-                .put("eligible", eligible);
-        r.set("pair", pair);
-        return r;
     }
 
     private Path peerFile(String sceneId, String peerId) {
@@ -946,6 +1234,8 @@ public final class PeerService {
                 .put("revision", rec.revision)
                 .put("activeRevision", rec.activeRevision)
                 .put("applyState", rec.applyState);
+        if (rec.savedSecret != null) doc.put("savedSecretId", rec.savedSecret);
+        if (rec.activeSecret != null) doc.put("activeSecretId", rec.activeSecret);
         doc.set("saved", rec.saved);
         doc.set("active", rec.active);
         store.writeAtomic(peerFile(rec.sceneId, rec.peerId), doc);

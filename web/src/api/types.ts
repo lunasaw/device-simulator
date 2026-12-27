@@ -170,6 +170,42 @@ export interface DS2UpperBindingStatus {
   [k: string]: unknown;
 }
 
+export interface DS2Binding extends DS2UpperBindingStatus {
+  generation: number;
+  gbId: string;
+  heartbeat: string;
+  lastAckAt?: string;
+  upperGeneration?: number;
+  leaseId?: string;
+  expiresAt?: string;
+  transport?: string;
+  sharedChannels: { channelId: string; gbId?: string }[];
+}
+
+interface RegistrationMetadata {
+  origin?: 'LOCAL_DEVICE' | 'LOCAL_LOWER' | 'EXTERNAL_PEER' | 'DYNAMIC_EXTERNAL';
+  resolvedRole?: 'GB_DEVICE' | 'GB_LOWER';
+  runId?: string;
+  upperGeneration?: number;
+  leaseId?: string;
+}
+
+export interface DS2Registration extends RegistrationMetadata {
+  state: DS2Binding;
+  target: DS2Target;
+  authenticated: boolean;
+  deviceGbId?: string;
+  upperPeerId?: string;
+  remoteAddress?: { ip: string; port: number };
+  transport?: string;
+  expiresAt?: string;
+  lastHeartbeatAt?: string;
+  alarmCount?: number;
+  channelCount: number;
+  catalogComplete?: boolean;
+  catalogChannels?: { target: DS2Target; sharedCode?: string; name?: string }[];
+}
+
 export interface DS2DeviceConfig {
   name: string;
   kind: 'IPC' | 'PTZ_DOME' | 'MOBILE' | 'NVR' | string;
@@ -230,8 +266,9 @@ export interface DS2Peer {
   [k: string]: unknown;
 }
 
-export interface DS2Relation {
+export interface DS2Relation extends RegistrationMetadata {
   relationId: string;
+  bindingId?: string;
   pair: {
     protocol?: string;
     initiator?: DS2Target;

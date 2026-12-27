@@ -5,6 +5,7 @@ import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
 import { DS2ApiError } from '@/api/client';
 import type { DS2Backup, DS2Change, DS2ListResponse, DS2Plan, DS2SettingsState } from '@/api/types';
+import AdvertisedIpField from '@/components/AdvertisedIpField.vue';
 import PlanConfirmModal from '@/components/PlanConfirmModal.vue';
 import RevisionConflictModal from '@/components/RevisionConflictModal.vue';
 import { useInstanceStore } from '@/stores/instance';
@@ -40,6 +41,7 @@ const applyMode = ref<'NOW' | 'LATER'>('NOW');
 const form = reactive<SettingsForm>({
   networkMode: '',
   bindIp: '',
+  advertisedIp: '',
   portFirst: 0,
   portLast: 0,
   gbVersion: '',
@@ -339,6 +341,7 @@ async function executePlan() {
                 默认 127.0.0.1；作为未显式指定 bindIp 的本地测试端和新建设备的默认监听地址。使用本机局域网 IP（或可选 0.0.0.0 仅作监听）需启动配置开启 v2.allowPrivate=true；立即生效会重绑继承该默认值的运行中 SIP 测试端。
               </div>
             </a-form-item>
+            <AdvertisedIpField v-model="form.advertisedIp" :bind-ip="form.bindIp" system-default data-testid="settings-advertised-ip" />
             <a-form-item label="GB/T 28181 默认版本">
               <a-select v-model:value="form.gbVersion">
                 <a-select-option value="2016">2016</a-select-option>

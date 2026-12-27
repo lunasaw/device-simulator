@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.v2.engine;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.http.CursorCodec;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
@@ -77,7 +78,7 @@ public final class PlanEngine {
         if (applies != null) node.put("applies", applies);
         if (requiresStop != null) node.put("requiresStop", requiresStop);
 
-        List<ObjectNode> allocList = allocations == null ? List.of() : List.copyOf(allocations);
+        List<ObjectNode> allocList = allocations == null ? List.of() : allocations.stream().map(Redaction::clean).toList();
         if (!allocList.isEmpty()) {
             ArrayNode aArr = node.putArray("allocations");
             int previewLimit = Math.min(allocList.size(), 50);
@@ -85,10 +86,11 @@ public final class PlanEngine {
             node.put("totalAllocations", allocList.size());
         }
 
+        ObjectNode preview = Redaction.clean(node);
         plans.put(planId, new StoredPlan(planId, runId, action, bodyFingerprint, impactSignature,
-                executable, requiresConfirmation, expires, node, allocList,
+                executable, requiresConfirmation, expires, preview, allocList,
                 metadata == null ? StrictJson.obj() : metadata.deepCopy()));
-        return node.deepCopy();
+        return preview.deepCopy();
     }
 
     private static final ThreadLocal<String> HTTP_BODY_FP = new ThreadLocal<>();

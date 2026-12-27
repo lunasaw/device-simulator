@@ -356,3 +356,55 @@ describe('System settings & backup contract (DS2 2.0.0-rc.3)', () => {
     wrapper.unmount();
   });
 });
+
+describe('settings network advertisement', () => {
+  beforeEach(() => setActivePinia(createPinia()));
+  afterEach(() => {
+    ds2Client.setTransport(null);
+    vi.restoreAllMocks();
+  });
+
+  it('loads, edits and clears the nested advertisedIp without changing the bind address or unrelated fields', async () => {
+    const { sent } = recordingMock();
+    const initial = await ds2Client.invoke<DS2SettingsState>('settings');
+    const saved = { ...initial.saved, network: { mode: 'SHARED_IP', bindIp: '127.0.0.1', advertisedIp: '127.0.0.2', sipPort: 3333 } };
+    const form = formFromConfig(saved)!;
+    expect(form.advertisedIp).toBe('127.0.0.2');
+    await saveSettings(ds2Client, { ...initial, saved }, { ...form, advertisedIp: ' 127.0.0.3 ' }, 'LATER');
+    const pending = await ds2Client.invoke<DS2SettingsState>('settings');
+    expect(pending.saved).toEqual({ ...saved, network: { ...saved.network, advertisedIp: '127.0.0.3' } });
+    expect(pending.active).toEqual(initial.active);
+    const writes = sent.filter(r => r.operation.operationId === 'configureSettings');
+    expect(writes.map(r => r.headers['X-DS-Mode'])).toEqual(['PREVIEW', 'EXECUTE']);
+    expect(writes[0].bodyText).toBe(writes[1].bodyText);
+    await saveSettings(ds2Client, pending, { ...form, advertisedIp: '' }, 'NOW');
+    const current = await ds2Client.invoke<DS2SettingsState>('settings');
+    expect(current.active.network).toEqual({ mode: 'SHARED_IP', bindIp: '127.0.0.1', sipPort: 3333 });
+    expect(saved.network.advertisedIp).toBe('127.0.0.2');
+  });
+
+  it.each(['0.0.0.0', '256.0.0.1', 'bad'])('rejects %s before preview', async advertisedIp => {
+    const { sent } = recordingMock();
+    const state = await ds2Client.invoke<DS2SettingsState>('settings');
+    await expect(saveSettings(ds2Client, state, { ...formFromConfig(state.saved)!, advertisedIp }, 'NOW'))
+      .rejects.toThrow(/通告/);
+    expect(sent.some(r => r.operation.isWrite)).toBe(false);
+  });
+
+  it('makes the advertised address editable in Settings and displays the saved value after refresh', async () => {
+    const { sent } = recordingMock();
+    vi.spyOn(message, 'success').mockImplementation(() => (() => {}) as never);
+    const view = mount(SettingsView, { global: { plugins: [Antd] } });
+    try {
+      await flushPromises();
+      const input = '[data-testid="settings-advertised-ip"] input';
+      expect(view.find(input).exists()).toBe(true);
+      await view.get(input).setValue('127.0.0.6');
+      await view.get('[data-testid="settings-save-btn"]').trigger('click');
+      await flushPromises();
+      const writes = sent.filter(r => r.operation.operationId === 'configureSettings');
+      expect(writes.map(r => JSON.parse(r.bodyText!).config.network.advertisedIp)).toEqual(['127.0.0.6', '127.0.0.6']);
+      expect((view.get(input).element as HTMLInputElement).value).toBe('127.0.0.6');
+    } finally { view.unmount(); }
+  });
+});

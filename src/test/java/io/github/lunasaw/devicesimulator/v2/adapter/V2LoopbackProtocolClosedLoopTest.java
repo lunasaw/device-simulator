@@ -219,15 +219,15 @@ class V2LoopbackProtocolClosedLoopTest {
             assertStage(mSig, "FIRST_PACKET", "SKIPPED");
             awaitOp(app, app.labs().stopSession(app.operations(), "stop-sigonly", "fp-stopsig", "S1", mSigId));
 
-            // 10. External unobservable pair -> UNCONFIRMED & omits receiver (never zero-fills)
+            // 10. A local caller cannot impersonate a remote upper. Receiver evidence belongs to an inbound INVITE.
             String extLab = app.labs().openLabDirectly("S1", "V2", gbPair("S1", devId, extUp, "C1"));
-            ObjectNode extPlayOp = awaitOp(app, app.labs().play(app.operations(), "play-ext", "fp-playext", "S1", extLab, playBody));
-            ObjectNode mExt = app.labs().getSession("S1", extPlayOp.path("sessionId").asText());
-            assertThat(mExt.path("receiverObservation").asText()).isEqualTo("UNAVAILABLE");
-            assertThat(mExt.has("receiver")).isFalse();
-            assertStage(mExt, "FIRST_PACKET", "UNCONFIRMED");
-            assertStage(mExt, "DECODE", "UNCONFIRMED");
-            assertStage(mExt, "PRESENT", "UNCONFIRMED");
+            int previousSessions = app.labs().listAllSessions(null).size();
+            int previousSockets = reg.openSocketCount();
+            assertThatThrownBy(() -> app.labs().play(app.operations(), "play-ext", "fp-playext", "S1", extLab, playBody))
+                    .isInstanceOf(V2Exception.class).extracting("httpStatus", "code").containsExactly(422, "ROLE_MISMATCH");
+            assertThat(app.labs().listAllSessions(null)).hasSize(previousSessions);
+            assertThat(reg.openSocketCount()).isEqualTo(previousSockets);
+            assertThat(app.labs().extract("S1", extLab, StrictJson.obj().put("scope", "ALL")).path("steps")).isEmpty();
 
             // 11. Cascade GB_LOWER registers to GB_UPPER with real Digest auth & unregisters cleanly
             ObjectNode lowerCfg = StrictJson.obj().put("name", "级联下级平台").put("source", "LOCAL").put("role", "GB_LOWER");
@@ -976,6 +976,14 @@ class V2LoopbackProtocolClosedLoopTest {
         pair.set("initiator", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
         pair.set("responder", StrictJson.obj().put("kind", "PEER").put("id", peerId).put("sceneId", sceneId));
         return pair;
+    }
+
+    static void assertUnobservableExternalReceiver(ObjectNode mExt) {
+        assertThat(mExt.path("receiverObservation").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(mExt.has("receiver")).isFalse();
+        assertStage(mExt, "FIRST_PACKET", "UNCONFIRMED");
+        assertStage(mExt, "DECODE", "UNCONFIRMED");
+        assertStage(mExt, "PRESENT", "UNCONFIRMED");
     }
 
     private static void assertStage(ObjectNode session, String phase, String expectedState) {

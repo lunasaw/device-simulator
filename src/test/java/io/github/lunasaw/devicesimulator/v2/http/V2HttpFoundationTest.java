@@ -32,7 +32,7 @@ class V2HttpFoundationTest {
         assertThat(catalog.schema("DS2Error")).isNotNull();
 
         // Validate every 200/202/error mock in mock.json against OpenApiSchemaValidator
-        JsonNode mockRoot = StrictJson.MAPPER.readTree(Path.of("docs/contracts/product-v1/mock.json").toFile());
+        JsonNode mockRoot = StrictJson.MAPPER.readTree(Path.of("docs/contracts/product-v1-rc.3/mock.json").toFile());
         var validator = new OpenApiSchemaValidator(catalog);
         int validated = 0;
         var cases = mockRoot.path("cases").fields();

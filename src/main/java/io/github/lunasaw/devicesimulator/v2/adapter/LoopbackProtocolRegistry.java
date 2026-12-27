@@ -1,6 +1,7 @@
 package io.github.lunasaw.devicesimulator.v2.adapter;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
 
@@ -30,9 +31,29 @@ public final class LoopbackProtocolRegistry {
             String deviceId,
             String gbId,
             String bindIp,
+            String advertisedIp,
             int sipPort,
-            long generation
-    ) {}
+            long generation,
+            Map<String, String> bindingIdentities
+    ) {
+        public GbDeviceEndpoint {
+            advertisedIp = advertisedIp == null || advertisedIp.isBlank() ? bindIp : advertisedIp;
+            bindingIdentities = Map.copyOf(bindingIdentities);
+        }
+
+        public GbDeviceEndpoint(String deviceId, String gbId, String bindIp, int sipPort, long generation,
+                                Map<String, String> bindingIdentities) {
+            this(deviceId, gbId, bindIp, bindIp, sipPort, generation, bindingIdentities);
+        }
+
+        public GbDeviceEndpoint(String deviceId, String gbId, String bindIp, int sipPort, long generation) {
+            this(deviceId, gbId, bindIp, bindIp, sipPort, generation, Map.of());
+        }
+
+        public String gbIdFor(String upperPeerId) {
+            return bindingIdentities.getOrDefault(upperPeerId, gbId);
+        }
+    }
 
     public record OnvifDeviceEndpoint(
             String deviceId,
@@ -41,12 +62,30 @@ public final class LoopbackProtocolRegistry {
             URI soapUri,
             InetSocketAddress discoveryAddress,
             String username,
-            String password,
+            @com.fasterxml.jackson.annotation.JsonIgnore String password,
             boolean digestAuth,
             Map<String, URI> mainRtspByChannel,
             Map<String, URI> subRtspByChannel,
-            long generation
-    ) {}
+            long generation,
+            String primaryChannel
+    ) {
+        public OnvifDeviceEndpoint {
+            mainRtspByChannel = Map.copyOf(mainRtspByChannel);
+            subRtspByChannel = Map.copyOf(subRtspByChannel);
+        }
+
+        /** An unordered set of routes can only identify the bare main/sub tokens for a single channel. */
+        public OnvifDeviceEndpoint(String deviceId, String model, String epr, URI soapUri,
+                                   InetSocketAddress discoveryAddress, String username, String password,
+                                   boolean digestAuth, Map<String, URI> main, Map<String, URI> sub, long generation) {
+            this(deviceId, model, epr, soapUri, discoveryAddress, username, password, digestAuth, main, sub, generation,
+                    main.size() == 1 ? main.keySet().iterator().next() : null);
+        }
+
+        @Override public String toString() {
+            return "OnvifDeviceEndpoint[" + deviceId + ", generation=" + generation + "]";
+        }
+    }
 
     public record PeerEndpoint(
             String peerId,
@@ -54,11 +93,15 @@ public final class LoopbackProtocolRegistry {
             String bindIp,
             int sipPort,
             String serverId,
-            String password,
+            @com.fasterxml.jackson.annotation.JsonIgnore String password,
             long generation
-    ) {}
+    ) {
+        @Override public String toString() {
+            return "PeerEndpoint[" + peerId + ", generation=" + generation + "]";
+        }
+    }
 
-    /** Active sender/receiver counters and decoded frame store for a live media session. */
+    /** Per-session observations. Preview and export use encoded access units, independently of decoder output. */
     public static final class SessionMediaBuffer {
         public final String sessionId;
         public final String deviceId;
@@ -69,6 +112,9 @@ public final class LoopbackProtocolRegistry {
         public final AtomicLong recvPackets = new AtomicLong();
         public final AtomicLong recvBytes = new AtomicLong();
         public final AtomicLong decodedFrames = new AtomicLong();
+        private volatile boolean observedEmptyWindow;
+        private volatile boolean readerInterrupted;
+        private volatile long firstPacketNs;
         public final AtomicLong reverseSentPackets = new AtomicLong();
         public final AtomicLong reverseSentBytes = new AtomicLong();
         public final AtomicLong reverseRecvPackets = new AtomicLong();
@@ -87,15 +133,35 @@ public final class LoopbackProtocolRegistry {
             this.protocol = protocol;
         }
 
+        void recordReceivedPacket(int bytes, long receivedNs) {
+            if (recvPackets.get() == 0) firstPacketNs = receivedNs;
+            recvBytes.addAndGet(bytes);
+            recvPackets.incrementAndGet();
+        }
+
+        long firstPacketNs() { return firstPacketNs; }
+
+        void finishReceiveWindow() { observedEmptyWindow = recvPackets.get() == 0; }
+        boolean observedEmptyWindow() { return observedEmptyWindow; }
+        void markReaderInterrupted() { readerInterrupted = true; }
+        boolean readerInterrupted() { return readerInterrupted; }
+
+        /** Legacy name retained for preview callers. Parsed Annex B data is never decoder output. */
         public void recordDecodedVideo(SyntheticMediaCodec.DecodedFrame frame) {
-            if (frame != null && frame.validVideoFrame()) {
+            recordDemuxedVideo(frame);
+        }
+
+        boolean recordDemuxedVideo(SyntheticMediaCodec.DecodedFrame frame) {
+            if (frame != null && frame.validVideoFrame() && frame.hasSps() && frame.hasPps()
+                    && frame.nalCount() >= 3 && frame.annexB() != null && frame.annexB().length > 0) {
                 this.lastDecodedVideo = frame;
                 synchronized (recentVideoFrames) {
                     if (recentVideoFrames.size() >= MAX_RECENT_FRAMES) recentVideoFrames.removeFirst();
                     recentVideoFrames.addLast(frame.annexB().clone());
                 }
-                this.decodedFrames.incrementAndGet();
+                return true;
             }
+            return false;
         }
 
         public List<byte[]> recentDecodedVideoFrames() {
@@ -108,7 +174,6 @@ public final class LoopbackProtocolRegistry {
             if (pcma != null && pcma.length > 0) {
                 if (reverse) this.lastReverseAudioPcma = pcma.clone();
                 else this.lastDecodedAudioPcma = pcma.clone();
-                this.decodedFrames.incrementAndGet();
             }
         }
 
@@ -146,6 +211,7 @@ public final class LoopbackProtocolRegistry {
 
     private final Map<String, GbDeviceEndpoint> gbDevices = new ConcurrentHashMap<>();
     private final Map<String, OnvifDeviceEndpoint> onvifDevices = new ConcurrentHashMap<>();
+    private volatile Map<String, ? extends OnvifClientRuntime> onvifClients;
     private final Map<String, PeerEndpoint> peers = new ConcurrentHashMap<>();
     private final Map<String, GbUpperController> upperControllers = new ConcurrentHashMap<>();
     private final Map<String, SessionMediaBuffer> sessionBuffers = new ConcurrentHashMap<>();
@@ -153,6 +219,27 @@ public final class LoopbackProtocolRegistry {
     private final AtomicInteger openSocketCount = new AtomicInteger();
     private final AtomicInteger activeWorkerThreads = new AtomicInteger();
     private volatile Function<String, ObjectNode> peerConfigLookup;
+    private volatile GbUpperResolver gbUpperResolver;
+
+    /** A single active revision supplies both the destination and its private credential. */
+    public record GbUpper(boolean external, String targetRef, String gbId,
+                          @com.fasterxml.jackson.annotation.JsonIgnore String secret) {
+        @Override public String toString() { return "GbUpper[credentials redacted]"; }
+    }
+
+    @FunctionalInterface
+    public interface GbUpperResolver {
+        GbUpper resolve(String deviceId, String peerId, String bindingCredentialRef);
+    }
+
+    public void setGbUpperResolver(GbUpperResolver resolver) {
+        gbUpperResolver = resolver;
+    }
+
+    GbUpper resolveGbUpper(String deviceId, String peerId, String bindingCredentialRef) {
+        var resolver = gbUpperResolver;
+        return resolver == null ? null : resolver.resolve(deviceId, peerId, bindingCredentialRef);
+    }
 
     public LoopbackProtocolRegistry(DeploymentPolicy policy, Properties deploymentProps, LogRingBuffer logBuffer) {
         this.policy = policy;
@@ -192,15 +279,40 @@ public final class LoopbackProtocolRegistry {
     public GbDeviceEndpoint gbDevice(String deviceId) { return gbDevices.get(deviceId); }
 
     public GbDeviceEndpoint findGbDeviceByGbId(String gbId) {
-        for (GbDeviceEndpoint ep : gbDevices.values()) {
-            if (gbId.equals(ep.gbId())) return ep;
-        }
-        return null;
+        return findGbDeviceByGbId(gbId, null);
     }
 
-    public void registerOnvifDevice(OnvifDeviceEndpoint ep) { onvifDevices.put(ep.deviceId(), ep); }
-    public void unregisterOnvifDevice(String deviceId) { onvifDevices.remove(deviceId); }
-    void unregisterOnvifDevice(OnvifDeviceEndpoint expected) { onvifDevices.remove(expected.deviceId(), expected); }
+    public GbDeviceEndpoint findGbDeviceByGbId(String gbId, String upperPeerId) {
+        if (gbId == null) return null;
+        GbDeviceEndpoint found = null;
+        for (GbDeviceEndpoint ep : gbDevices.values()) {
+            if (upperPeerId != null && !ep.bindingIdentities().isEmpty() && !ep.bindingIdentities().containsKey(upperPeerId)) continue;
+            if (!gbId.equals(upperPeerId == null ? ep.gbId() : ep.gbIdFor(upperPeerId))) continue;
+            if (found != null) return null;
+            found = ep;
+        }
+        return found;
+    }
+
+    public void registerOnvifDevice(OnvifDeviceEndpoint ep) {
+        var previous = onvifDevices.put(ep.deviceId(), ep);
+        if (previous != ep) forgetProfiles(previous);
+    }
+
+    public void unregisterOnvifDevice(String deviceId) {
+        forgetProfiles(onvifDevices.remove(deviceId));
+    }
+
+    void unregisterOnvifDevice(OnvifDeviceEndpoint expected) {
+        onvifDevices.computeIfPresent(expected.deviceId(), (id, current) -> current == expected ? null : current);
+        forgetProfiles(expected);
+    }
+
+    private void forgetProfiles(OnvifDeviceEndpoint ep) {
+        var clients = onvifClients;
+        if (ep != null && clients != null) clients.values().forEach(client -> client.profiles().forget(ep));
+    }
+
     public OnvifDeviceEndpoint onvifDevice(String deviceId) { return onvifDevices.get(deviceId); }
     public List<OnvifDeviceEndpoint> allOnvifDevices() { return new ArrayList<>(onvifDevices.values()); }
 
@@ -209,6 +321,23 @@ public final class LoopbackProtocolRegistry {
     public void registerPeer(PeerEndpoint ep, GbUpperController upperController) {
         peers.put(ep.peerId(), ep);
         if (upperController != null) upperControllers.put(ep.peerId(), upperController);
+    }
+
+    interface OnvifClientRuntime {
+        LocalOnvifProfiles profiles();
+    }
+
+    // The media adapter can also run independently. Once attached, only the peer gateway owns client lifetime.
+    void attachOnvifClients(Map<String, ? extends OnvifClientRuntime> clients) {
+        onvifClients = java.util.Collections.unmodifiableMap(clients);
+    }
+
+    boolean hasOnvifGateway() { return onvifClients != null; }
+
+    LocalOnvifProfiles onvifProfiles(String clientId) {
+        var clients = onvifClients;
+        var client = clients == null ? null : clients.get(clientId);
+        return client == null ? null : client.profiles();
     }
 
     public void unregisterPeer(String peerId) {
@@ -233,6 +362,11 @@ public final class LoopbackProtocolRegistry {
     public void removeSessionBuffer(String sessionId) {
         SessionMediaBuffer buf = sessionBuffers.remove(sessionId);
         if (buf != null) buf.markClosed();
+    }
+
+    void removeSessionBuffer(SessionMediaBuffer expected) {
+        sessionBuffers.remove(expected.sessionId, expected);
+        expected.markClosed();
     }
 
     // ---- Fault signals ----
@@ -265,18 +399,15 @@ public final class LoopbackProtocolRegistry {
 
     public String resolveGbPassword(String credentialRef, String targetPeerId) {
         PeerEndpoint localPeer = targetPeerId == null ? null : peers.get(targetPeerId);
-        if (localPeer != null && localPeer.password() != null) return localPeer.password();
-        if (credentialRef != null && !credentialRef.isBlank()) {
-            String fromProp = readPasswordFromProps("v2.credential." + credentialRef + ".passwordFile");
-            if (fromProp != null) return fromProp;
-            if (credentialRef.startsWith("gb-")) {
-                String alias = credentialRef.substring(3);
-                fromProp = readPasswordFromProps("gb." + alias + ".passwordFile");
-                if (fromProp != null) return fromProp;
-            }
-            if ("gb-local-default".equals(credentialRef)) return DEFAULT_LOCAL_GB_PASSWORD;
+        if (localPeer != null && credentialRef == null) return localPeer.password();
+        if (policy.isLegacyGbCredential(credentialRef)
+                && (targetPeerId == null || localPeer != null && DEFAULT_LOCAL_GB_PASSWORD.equals(localPeer.password()))) {
+            return DEFAULT_LOCAL_GB_PASSWORD;
         }
-        return DEFAULT_LOCAL_GB_PASSWORD;
+        if (credentialRef != null) {
+            return policy.requireCredential(credentialRef, "GB28181", localPeer == null ? "EXTERNAL" : "LOCAL");
+        }
+        throw V2Exception.unprocessable("MISSING_REFERENCE", "国标上级凭据不可用", "检查上级和绑定凭据");
     }
 
     public String[] resolveOnvifCredentials(String credentialRef) {

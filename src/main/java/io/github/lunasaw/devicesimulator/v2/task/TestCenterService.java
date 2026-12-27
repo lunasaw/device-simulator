@@ -9,6 +9,7 @@ import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
 import io.github.lunasaw.devicesimulator.v2.domain.TemplateService;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.peer.PeerService;
@@ -209,7 +210,7 @@ public final class TestCenterService {
             case "IMPORT" -> {
                 String fileId = body.path("fileId").asText();
                 StagedFileStore.StagedEntry meta = files.metaStaged(fileId);
-                byte[] bytes = files.readStaged(fileId, null);
+                byte[] bytes = files.readStaged(fileId, "INVENTORY");
                 TabularCodec.Table table = TabularCodec.parseAuto(meta.format(), meta.format(), bytes);
                 Set<String> seenRowIds = new HashSet<>();
                 for (int i = 0; i < table.rows().size(); i++) {
@@ -312,7 +313,7 @@ public final class TestCenterService {
                 case "IMPORT" -> {
                     String fid = body.path("fileId").asText();
                     StagedFileStore.StagedEntry meta = files.metaStaged(fid);
-                    TabularCodec.Table table = TabularCodec.parseAuto(meta.format(), meta.format(), files.readStaged(fid, null));
+                    TabularCodec.Table table = TabularCodec.parseAuto(meta.format(), meta.format(), files.readStaged(fid, "INVENTORY"));
                     boolean defaultStart = body.path("startNow").asBoolean(false);
                     int ord = 0;
                     for (Map<String, String> row : table.rows()) {
@@ -413,7 +414,7 @@ public final class TestCenterService {
                 Map<String, String> row = new LinkedHashMap<>();
                 row.put("rowId", "R" + idx);
                 row.put("deviceId", devId);
-                row.put("name", d.path("active").path("name").asText());
+                row.put("name", Redaction.text(d.path("active").path("name").asText()));
                 row.put("kind", d.path("active").path("kind").asText());
                 row.put("gbId", d.path("active").path("identity").path("gbId").asText(""));
                 row.put("power", d.path("status").path("power").asText());
@@ -856,7 +857,7 @@ public final class TestCenterService {
                         || cl.path("remaining").size() > 0);
                 if (!pending) continue;
             }
-            out.add(it.deepCopy());
+            out.add(Redaction.clean(it));
         }
         return out;
     }
@@ -1346,7 +1347,7 @@ public final class TestCenterService {
         tr.items.forEach(i -> itemsArr.add(i.deepCopy()));
         ArrayNode metricsArr = envelope.putArray("metrics");
         tr.metrics.forEach(m -> metricsArr.add(m.deepCopy()));
-        store.writeAtomic(store.resolve("scenes", tr.sceneId, "tasks", tr.taskId + ".json"), envelope);
+        store.writeAtomic(store.resolve("scenes", tr.sceneId, "tasks", tr.taskId + ".json"), Redaction.clean(envelope));
     }
 
     private static ObjectNode countsNode(int planned, int executed, int passed, int failed,
@@ -1406,7 +1407,7 @@ public final class TestCenterService {
 
     private static ObjectNode toIssue(Exception ex) {
         if (ex instanceof V2Exception v) return v.toIssueNode();
-        return V2Exception.of(500, "INTERNAL", ex.getMessage() == null ? "执行失败" : ex.getMessage(),
+        return V2Exception.of(500, "INTERNAL", "执行失败: " + ex.getClass().getSimpleName(),
                 "APPLY", true, "检查参数并重试").toIssueNode();
     }
 }

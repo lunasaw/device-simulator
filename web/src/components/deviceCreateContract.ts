@@ -8,7 +8,7 @@ export type DS2NetworkMode = 'SHARED_IP' | 'DEDICATED_IP' | 'SHARED_LISTENER';
 export const ONVIF_PROFILE_OPTIONS: ReadonlyArray<DS2OnvifProfile> = ['S', 'T', 'G', 'M'];
 export const DEFAULT_ONVIF_PROFILES: ReadonlyArray<DS2OnvifProfile> = ['S'];
 const VALID_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
-const IPV4_PATTERN = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+export const IPV4_PATTERN = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 
 export interface DeviceCreateFormState {
   templateId: string;
@@ -20,6 +20,7 @@ export interface DeviceCreateFormState {
   channelCount: number;
   networkMode: DS2NetworkMode;
   bindIp: string;
+  advertisedIp?: string;
   listenerId: string;
   sipPort?: number;
   soapPort?: number;
@@ -31,6 +32,7 @@ export interface DeviceCreateFormState {
 export interface DS2NetworkOverride {
   mode: DS2NetworkMode;
   bindIp?: string;
+  advertisedIp?: string;
   listenerId?: string;
   sipPort?: number;
   soapPort?: number;
@@ -122,15 +124,19 @@ export function readPeerId(peer: DS2Peer): string {
 }
 
 export function readPeerRole(peer: DS2Peer): string {
-  return String(peer.saved?.role || peer.status?.role || '');
+  return String(peer.saved?.role || peer.status?.role || peer.role || '');
 }
 
 export function readPeerSource(peer: DS2Peer): string {
-  return String(peer.saved?.source || peer.status?.source || '');
+  return String(peer.saved?.source || peer.status?.source || peer.source || '');
 }
 
 export function readPeerName(peer: DS2Peer): string {
-  return String(peer.saved?.name || peer.status?.name || readPeerId(peer));
+  return String(peer.saved?.name || peer.status?.name || peer.name || readPeerId(peer));
+}
+
+export function validAdvertisedIp(ip: string): boolean {
+  return IPV4_PATTERN.test(ip) && ip !== '0.0.0.0';
 }
 
 function isValidPort(port: number): boolean {
@@ -171,6 +177,10 @@ export function buildCreateDeviceRequest(
 
   const bindIp = form.bindIp.trim();
   const listenerId = form.listenerId.trim();
+  const advertisedIp = form.advertisedIp?.trim();
+  if (advertisedIp && !validAdvertisedIp(advertisedIp)) {
+    fieldErrors['/overrides/network/advertisedIp'] = '请填写对端可达的 IPv4，不能通告 0.0.0.0';
+  }
   if (form.networkMode === 'DEDICATED_IP' && !bindIp) {
     fieldErrors['/overrides/network/bindIp'] = '独立 IP 模式必须填写本机绑定地址';
   } else if (bindIp && !IPV4_PATTERN.test(bindIp)) {
@@ -231,12 +241,14 @@ export function buildCreateDeviceRequest(
   const networkChanged =
     form.networkMode !== 'SHARED_IP' ||
     Boolean(bindIp) ||
+    Boolean(advertisedIp) ||
     Boolean(listenerId) ||
     form.sipPort !== undefined ||
     form.soapPort !== undefined;
   if (networkChanged) {
     const net: DS2NetworkOverride = { mode: form.networkMode };
     if (bindIp) net.bindIp = bindIp;
+    if (advertisedIp) net.advertisedIp = advertisedIp;
     if (form.networkMode === 'SHARED_LISTENER' && listenerId) net.listenerId = listenerId;
     if (form.sipPort !== undefined) net.sipPort = form.sipPort;
     if (form.soapPort !== undefined) net.soapPort = form.soapPort;

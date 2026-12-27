@@ -2,7 +2,6 @@
 import { Play, Radio, Square, Volume2 } from 'lucide-vue-next';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
-import type { DS2Preview } from '@/api/types';
 import { useInstanceStore } from '@/stores/instance';
 import type { ClientPresentEvidence } from '@/views/lab/labContract';
 
@@ -40,7 +39,6 @@ const emit = defineEmits<{
 const instanceStore = useInstanceStore();
 const playing = ref(false);
 const opening = ref(false);
-const previewObj = ref<DS2Preview | null>(null);
 const openError = ref('');
 const mediaUrl = ref('');
 const mediaRendered = ref(false);
@@ -54,7 +52,19 @@ let leaseTimer: ReturnType<typeof setInterval> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 let fetchAbort: AbortController | null = null;
 let runToken = 0;
-let previewSceneId = '';
+type PreviewLease = { sceneId: string; viewId: string; previewId: string };
+let lease: PreviewLease | undefined;
+
+async function releasePreview({ sceneId, viewId, previewId }: PreviewLease) {
+  try {
+    await ds2Client.executeAndWait('previewLease', {
+      pathParams: { sceneId, previewId },
+      body: { viewId, action: 'RELEASE' },
+    });
+  } catch {
+    // The owning view may already have closed or the lease expired.
+  }
+}
 
 function abortInFlight() {
   if (fetchAbort) {
@@ -136,13 +146,13 @@ const statusMessage = computed(() => {
   return '尚未发起协议点播（进入实验室不自动点播）';
 });
 
-async function fetchMediaBlob(targetSceneId: string, previewId: string, signal?: AbortSignal): Promise<Blob | null> {
+async function fetchMediaBlob({ sceneId, viewId, previewId }: PreviewLease, signal?: AbortSignal): Promise<Blob | null> {
   if (instanceStore.offlineMock) {
     return null;
   }
   const content = await ds2Api.previewContent<unknown>({
-    pathParams: { sceneId: targetSceneId, previewId },
-    query: { viewId: instanceStore.viewId },
+    pathParams: { sceneId, previewId },
+    query: { viewId },
     signal,
   });
   if (typeof Blob !== 'undefined' && content instanceof Blob && content.size > 0) {
@@ -155,13 +165,13 @@ async function fetchMediaBlob(targetSceneId: string, previewId: string, signal?:
   return null;
 }
 
-async function loadNextMediaChunk(token: number, targetSceneId: string, previewId: string, isInitial: boolean) {
+async function loadNextMediaChunk(token: number, current: PreviewLease, isInitial: boolean) {
   if (token !== runToken || !playing.value) return;
   abortInFlight();
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   fetchAbort = controller;
   try {
-    const blob = await fetchMediaBlob(targetSceneId, previewId, controller?.signal);
+    const blob = await fetchMediaBlob(current, controller?.signal);
     if (token !== runToken || !playing.value) return;
     if (!blob) {
       if (isInitial) {
@@ -212,12 +222,11 @@ function handleVideoFrameReady() {
 
 function handleVideoEnded() {
   clearRefreshTimer();
-  const pid = previewObj.value?.previewId;
-  const sid = previewSceneId;
-  if (!playing.value || !pid || !sid || props.mode === 'AUDIO') return;
+  const current = lease;
+  if (!playing.value || !current || props.mode === 'AUDIO') return;
   const token = runToken;
   refreshTimer = setTimeout(() => {
-    void loadNextMediaChunk(token, sid, pid, false);
+    void loadNextMediaChunk(token, current, false);
   }, 120);
 }
 
@@ -242,12 +251,14 @@ function handleMediaError() {
 }
 
 async function startPreview() {
+  if (opening.value || playing.value) return;
   if (props.mode === 'LOCAL' && !props.online) return;
   if (props.mode !== 'LOCAL' && props.receiverState !== 'STREAMING') return;
   if (props.mode !== 'LOCAL' && !props.sessionId) return;
 
   const token = ++runToken;
   const targetSceneId = props.sceneId;
+  const viewId = instanceStore.viewId;
   clearRefreshTimer();
   abortInFlight();
   const openController = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -263,7 +274,7 @@ async function startPreview() {
       pathParams: { sceneId: targetSceneId },
       signal: openController?.signal,
       body: {
-        viewId: instanceStore.viewId,
+        viewId,
         labId: props.labId,
         // DS2PreviewSource discriminates on "source" (LOCAL needs device+channel, RECEIVER/AUDIO need a session).
         source:
@@ -272,39 +283,38 @@ async function startPreview() {
             : { source: props.mode, sessionId: props.sessionId },
       },
     });
-    if (token !== runToken) return;
-    if (op.state && op.state !== 'SUCCEEDED') {
+    if (token !== runToken || (op.state && op.state !== 'SUCCEEDED')) {
+      if (op.previewId) await releasePreview({ sceneId: targetSceneId, viewId, previewId: op.previewId });
+      if (token !== runToken) return;
+      if (op.state === 'UNCONFIRMED') {
+        openError.value = op.issue?.message || '预览未确认，当前没有可用的媒体内容';
+        emitPresent('UNCONFIRMED', { error: openError.value });
+        return;
+      }
       throw new Error(op.issue?.message || `预览未就绪（${op.state}）`);
     }
     openError.value = '';
     if (!op.previewId) {
       throw new Error('openPreview 未返回 previewId');
     }
-    previewSceneId = targetSceneId;
-    previewObj.value = {
-      previewId: op.previewId,
-      viewId: instanceStore.viewId,
-      source: { mode: props.mode },
-      expiresAt: new Date(Date.now() + 30_000).toISOString(),
-      state: 'ACTIVE',
-    };
+    lease = { sceneId: targetSceneId, viewId, previewId: op.previewId };
     playing.value = true;
     renderedBatchCount.value = 0;
 
     if (leaseTimer) clearInterval(leaseTimer);
     leaseTimer = setInterval(async () => {
-      if (!previewObj.value || !previewSceneId || token !== runToken) return;
+      if (!lease || token !== runToken) return;
       try {
         await ds2Client.invoke('previewLease', {
-          pathParams: { sceneId: previewSceneId, previewId: previewObj.value.previewId },
-          body: { viewId: instanceStore.viewId, action: 'RENEW' },
+          pathParams: { sceneId: lease.sceneId, previewId: lease.previewId },
+          body: { viewId: lease.viewId, action: 'RENEW' },
         });
       } catch {
         // Ignore transient renewal errors
       }
     }, 20_000);
 
-    await loadNextMediaChunk(token, targetSceneId, op.previewId, true);
+    await loadNextMediaChunk(token, lease, true);
   } catch (e) {
     if (token !== runToken || isAbortError(e)) return;
     playing.value = false;
@@ -338,52 +348,34 @@ async function stopPreview() {
   videoSize.value = '';
   renderedBatchCount.value = 0;
 
-  const pid = previewObj.value?.previewId;
-  const ownerSceneId = previewSceneId;
-  previewObj.value = null;
-  previewSceneId = '';
+  const previous = lease;
+  lease = undefined;
   playing.value = false;
   emitPresent('IDLE');
-  if (pid && ownerSceneId) {
-    try {
-      await ds2Client.invoke('previewLease', {
-        pathParams: { sceneId: ownerSceneId, previewId: pid },
-        body: { viewId: instanceStore.viewId, action: 'RELEASE' },
-      });
-    } catch {
-      // Best-effort release
-    }
-  }
+  if (previous) await releasePreview(previous);
 }
 
+const previewTarget = computed(() => ({
+  sceneId: props.sceneId, viewId: instanceStore.viewId, labId: props.labId, mode: props.mode,
+  deviceId: props.deviceId, channelId: props.channelId, sessionId: props.sessionId,
+}));
+
 watch(
-  () => [props.autoPlay, props.sceneId, props.channelId, props.online, props.receiverState, props.sessionId, props.mode],
-  async ([auto, curSceneId, , isOnline, rState, sessId, curMode], prev) => {
-    const prevSceneId = prev?.[1];
-    const prevSessId = prev?.[5];
-    const prevMode = prev?.[6];
-    if ((prevSceneId && prevSceneId !== curSceneId) || (prevMode && prevMode !== curMode) || (prevSessId && prevSessId !== sessId)) {
+  [previewTarget, () => props.autoPlay, () => props.online, () => props.receiverState],
+  async ([target, auto, isOnline, rState], [previous], onCleanup) => {
+    let stale = false;
+    onCleanup(() => { stale = true; });
+    if (previous && previous !== target) {
       openError.value = '';
       mediaError.value = '';
       if (playing.value || mediaUrl.value || opening.value) {
         await stopPreview();
+        if (stale) return;
       }
     }
-    if (curMode === 'LOCAL') {
-      if (!isOnline) {
-        await stopPreview();
-      } else if (auto && !playing.value) {
-        await startPreview();
-      }
-    } else if (curMode === 'RECEIVER' || curMode === 'AUDIO') {
-      if (rState === 'STREAMING' && sessId) {
-        if (auto && !playing.value) {
-          await startPreview();
-        }
-      } else if (rState !== 'STREAMING' && (playing.value || mediaUrl.value || opening.value)) {
-        await stopPreview();
-      }
-    }
+    const ready = target.mode === 'LOCAL' ? isOnline : rState === 'STREAMING' && !!target.sessionId;
+    if (ready && auto) await startPreview();
+    else if (!ready && (playing.value || mediaUrl.value || opening.value)) await stopPreview();
   },
   { immediate: true },
 );

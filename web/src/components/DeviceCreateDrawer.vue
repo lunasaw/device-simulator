@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
+import { readAll } from '@/views/peers/peerOperations';
+import AdvertisedIpField from './AdvertisedIpField.vue';
 import { message } from 'ant-design-vue';
 import { useRouter } from 'vue-router';
 import { ds2Api, ds2Client } from '@/api/ds2';
@@ -61,6 +63,7 @@ const form = reactive({
   channelCount: 16,
   networkMode: 'SHARED_IP' as DS2NetworkMode,
   bindIp: '',
+  advertisedIp: '',
   listenerId: '',
   sipPort: undefined as number | undefined,
   soapPort: undefined as number | undefined,
@@ -116,7 +119,7 @@ async function loadMeta() {
   try {
     const [tplResult, peerResult] = await Promise.allSettled([
       ds2Api.templates<DS2ListResponse<DS2Template>>({ query: { type: 'DEVICE' } }),
-      ds2Api.peers<DS2ListResponse<DS2Peer>>({ pathParams: { sceneId: props.sceneId } }),
+      readAll<DS2Peer>('peers', { pathParams: { sceneId: props.sceneId } }),
     ]);
 
     if (tplResult.status === 'fulfilled') {
@@ -130,10 +133,10 @@ async function loadMeta() {
     }
 
     if (peerResult.status === 'fulfilled') {
-      peers.value = peerResult.value.items || [];
+      peers.value = peerResult.value;
       const validIds = new Set(gbUpperPeers.value.map(readPeerId));
       form.peerIds = form.peerIds.filter((id) => validIds.has(id));
-      const defaultLocal = gbUpperPeers.value.find((p) => readPeerSource(p) === 'LOCAL');
+      const defaultLocal = gbUpperPeers.value.length === 1 && gbUpperPeers.value.find((p) => readPeerSource(p) === 'LOCAL');
       if (defaultLocal && form.peerIds.length === 0) {
         form.peerIds = [readPeerId(defaultLocal)];
       }
@@ -183,6 +186,8 @@ function resetAfterSuccess() {
   form.name = '';
   form.networkMode = 'SHARED_IP';
   form.bindIp = '';
+  form.advertisedIp = '';
+  form.peerIds = [];
   form.listenerId = '';
   form.sipPort = undefined;
   form.soapPort = undefined;
@@ -452,6 +457,7 @@ async function handleSubmit() {
                 />
               </a-form-item>
             </div>
+            <AdvertisedIpField v-model="form.advertisedIp" :bind-ip="form.bindIp" :error="fieldErrors['/overrides/network/advertisedIp']" />
             <a-form-item
               v-if="form.enableOnvif"
               label="ONVIF SOAP 端口（可选）"

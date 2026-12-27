@@ -157,7 +157,8 @@ class LanPolicyRegressionTest {
             var original = registry.gbDevice("D1");
             network.put("advertisedIp", "192.168.100.7");
             gateway.startProtocol("D1", "GB28181", config, 2);
-            assertThat(registry.gbDevice("D1").bindIp()).isEqualTo("192.168.100.7");
+            assertThat(registry.gbDevice("D1").bindIp()).isEqualTo("127.0.0.1");
+            assertThat(registry.gbDevice("D1").advertisedIp()).isEqualTo("192.168.100.7");
             assertThat(registry.gbDevice("D1").generation()).isEqualTo(2);
             assertThat(registry.gbDevice("D1").sipPort()).isEqualTo(original.sipPort());
             gateway.stopProtocol("D1", "GB28181", 1);

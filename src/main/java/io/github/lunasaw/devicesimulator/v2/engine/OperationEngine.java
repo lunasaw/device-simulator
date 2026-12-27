@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.http.CursorCodec;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.store.V2FileStore;
@@ -70,9 +71,29 @@ public final class OperationEngine implements AutoCloseable {
     private final String instanceId;
     private final String runId;
     private final AtomicLong seq = new AtomicLong();
+    private volatile boolean closed;
     private final Map<String, LedgerEntry> byRequest = new ConcurrentHashMap<>();
     private final Map<String, LedgerEntry> byOpId = new ConcurrentHashMap<>();
     private final Object ledgerLock = new Object();
+    private final ThreadLocal<List<Runnable>> completion = new ThreadLocal<>();
+
+    /** Run cleanup outside service monitors and before a worker publishes its terminal receipt. */
+    public void afterWork(Runnable cleanup) {
+        List<Runnable> pending = completion.get();
+        if (pending != null) pending.add(cleanup);
+        else if (!workers.isShutdown()) workers.execute(cleanup);
+    }
+
+    private Outcome runWithCleanup(OpHandle handle, Function<OpHandle, Outcome> work) {
+        var pending = new ArrayList<Runnable>();
+        completion.set(pending);
+        try {
+            return work.apply(handle);
+        } finally {
+            completion.remove();
+            for (var cleanup : pending) cleanup.run();
+        }
+    }
     private final ExecutorService workers = Executors.newFixedThreadPool(8, r -> {
         Thread t = new Thread(r, "ds2-op-worker");
         t.setDaemon(true);
@@ -96,7 +117,8 @@ public final class OperationEngine implements AutoCloseable {
             String reqId = item.path("requestId").asText();
             String fp = item.path("fingerprint").asText();
             String opId = item.path("operationId").asText();
-            ObjectNode op = (ObjectNode) item.path("operation").deepCopy();
+            ObjectNode op = Redaction.clean((ObjectNode) item.path("operation"));
+            if (!op.equals(item.path("operation"))) changed = true;
             String state = op.path("state").asText();
             if ("ACCEPTED".equals(state) || "RUNNING".equals(state)) {
                 op.put("state", "UNCONFIRMED");
@@ -154,7 +176,7 @@ public final class OperationEngine implements AutoCloseable {
                     .put("effect", "NONE")
                     .put("acceptedAt", now);
             ArrayNode targetArr = op.putArray("targets");
-            for (ObjectNode t : targets) targetArr.add(t.deepCopy());
+            for (ObjectNode t : targets) targetArr.add(Redaction.clean(t));
             op.putArray("stages");
             op.putArray("results");
 
@@ -175,18 +197,18 @@ public final class OperationEngine implements AutoCloseable {
             entry.operation.put("state", "RUNNING");
         }
         try {
-            Outcome out = work.apply(new OpHandle(entry.operationId, this));
+            Outcome out = runWithCleanup(new OpHandle(entry.operationId, this), work);
             synchronized (ledgerLock) {
-                ObjectNode op = entry.operation;
+                ObjectNode op = entry.operation.deepCopy();
                 op.put("state", out.state());
                 op.put("effect", out.effect());
                 op.put("finishedAt", StrictJson.nowUtc());
                 ArrayNode rArr = op.putArray("results");
-                out.results().forEach(r -> rArr.add(r.deepCopy()));
+                out.results().forEach(rArr::add);
                 ArrayNode sArr = op.putArray("stages");
-                out.stages().forEach(s -> sArr.add(s.deepCopy()));
-                if (out.issue() != null) op.set("issue", out.issue().deepCopy());
-                if (out.cleanup() != null) op.set("cleanup", out.cleanup().deepCopy());
+                out.stages().forEach(sArr::add);
+                if (out.issue() != null) op.set("issue", out.issue());
+                if (out.cleanup() != null) op.set("cleanup", out.cleanup());
                 if (op.path("targets").isEmpty() && !out.results().isEmpty()) {
                     ArrayNode tArr = op.putArray("targets");
                     for (ObjectNode r : out.results()) {
@@ -196,6 +218,7 @@ public final class OperationEngine implements AutoCloseable {
                 for (var kv : out.namedIds().entrySet()) {
                     if (kv.getValue() != null) op.put(kv.getKey(), kv.getValue());
                 }
+                entry.operation = Redaction.clean(op);
                 persistLocked();
             }
         } catch (V2Exception ex) {
@@ -213,7 +236,7 @@ public final class OperationEngine implements AutoCloseable {
                 op.put("state", "FAILED");
                 op.put("effect", "UNKNOWN");
                 op.put("finishedAt", StrictJson.nowUtc());
-                op.set("issue", V2Exception.internal(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()).toIssueNode());
+                op.set("issue", V2Exception.internal("内部处理错误: " + ex.getClass().getSimpleName()).toIssueNode());
                 persistLocked();
             }
         } finally {
@@ -225,7 +248,7 @@ public final class OperationEngine implements AutoCloseable {
         LedgerEntry entry = byOpId.get(opId);
         if (entry == null || value == null) return;
         synchronized (ledgerLock) {
-            entry.operation.put(key, value);
+            entry.operation.setAll(Redaction.clean(StrictJson.obj().put(key, value)));
         }
     }
 
@@ -308,6 +331,7 @@ public final class OperationEngine implements AutoCloseable {
     }
 
     private void persistLocked() {
+        if (closed) return;
         ObjectNode root = StrictJson.obj().put("instanceId", instanceId).put("savedAt", StrictJson.nowUtc());
         ArrayNode arr = root.putArray("entries");
         for (LedgerEntry e : byOpId.values()) {
@@ -322,11 +346,17 @@ public final class OperationEngine implements AutoCloseable {
 
     /** Test helper simulating abrupt JVM termination before pending ops complete. */
     void closeNowForCrashTest() {
-        workers.shutdownNow();
+        close();
     }
 
     @Override
     public void close() {
+        closed = true;
         workers.shutdownNow();
+        try {
+            workers.awaitTermination(2, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

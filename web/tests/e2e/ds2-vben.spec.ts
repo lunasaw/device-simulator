@@ -86,17 +86,35 @@ test.describe('Device Simulator Vben Web Functional Replay (Offline Frozen Contr
 
     // Protocol Lab: switch to specialty, trigger first-packet timeout, verify honest receiver state & readonly extract
     await navTo(page, '协议实验室');
+    await expect(page.getByText('尚未打开调试标签')).toBeVisible();
+    await page.getByTestId('lab-new-tab-btn').click();
+    const pairing = page.getByRole('dialog', { name: '新建或快速配对调试会话' });
+    const select = async (placeholder: string, option: string) => {
+      await pairing.locator('.ant-select-selector').filter({ hasText: placeholder }).click();
+      await page.locator('.ant-select-item-option-content:visible').filter({ hasText: option }).click();
+    };
+    await pairing.getByText('GB28181', { exact: true }).click();
+    await select('选择设备或下级', 'NVR-003');
+    await select('选择主控端', '本地测试上级甲');
+    await expect(pairing.getByText('当前绑定 · REGISTERED')).toBeVisible();
+    await select('暂不选择，仅观察或查询设备', 'ch-dev-nvr-003-05');
+    await pairing.getByRole('button', { name: '进入调试' }).click();
+    await expect(pairing).toBeHidden();
+    await expect(page.getByTestId('lab-left-pane')).toContainText('ch-dev-nvr-003-05');
     await expect(page.getByTestId('lab-timeline-panel')).toBeVisible();
     await page.getByTestId('lab-mode-switcher').getByText('专项调试').click();
     await expect(page.getByTestId('lab-specialty-bar')).toBeVisible();
+    // Leave the duplicate LIVE shortcut so the action below is the controller's own button.
+    await page.getByTestId('lab-specialty-bar').getByRole('button', { name: '目录查询' }).click();
     if ((page.viewportSize()?.width ?? 1440) < 768) {
       await page.getByText(/测试端侧/).click();
     }
     await page.getByRole('button', { name: '验证首包超时' }).click();
+    await expect(page.locator('[data-preview-mode="RECEIVER"]')).toContainText('接收首包超时');
     await expect(page.getByTestId('lab-right-pane')).toContainText('首包超时');
     await page.getByTestId('timeline-extract-btn').click();
     await expect(page.getByText('纯只读提取')).toBeVisible();
-    await page.locator('.ant-modal-close').click();
+    await page.getByRole('dialog', { name: /只读历史提取/ }).getByRole('button', { name: 'Close' }).click();
     await expect(page.getByText('纯只读提取')).toBeHidden();
 
     // Test Center: verify Temporary + Fixed defaults (OpenAPI DS2Pressure enum)
@@ -120,4 +138,30 @@ test.describe('Device Simulator Vben Web Functional Replay (Offline Frozen Contr
     expect(overflow).toBe(false);
     expect(errors).toEqual([]);
   });
+});
+
+test('opens the selected local registration without a default channel and saves an advertised address offline', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.goto('/peers?mock=1');
+  await page.getByTestId('peer-details-peer-gb-upper-local').click();
+  await expect(page.getByTestId('registration-lab-bind-ipc-1')).toBeEnabled();
+  await page.getByTestId('registration-lab-bind-dev-ptz-002-1').click();
+  await expect(page.getByTestId('lab-left-pane')).toContainText('PTZ-002');
+  await expect(page.getByTestId('lab-left-pane')).toContainText('通道: -');
+  if ((page.viewportSize()?.width ?? 1440) < 768) await page.getByText(/测试端侧/).click();
+  await expect(page.getByTestId('lab-right-pane')).toContainText('本地测试上级甲');
+  await expect(page.getByTestId('lab-play-btn')).toBeDisabled();
+  await expect(page.locator('[data-preview-mode]')).toHaveCount(0);
+
+  await navTo(page, '系统设置');
+  const address = page.getByTestId('settings-advertised-ip').locator('input');
+  await address.fill('127.0.0.6');
+  await address.press('Tab');
+  await page.getByTestId('settings-save-btn').click();
+  await expect(page.getByText(/saved v2 \/ active v2/)).toBeVisible();
+  await navTo(page, '测试端');
+  await navTo(page, '系统设置');
+  await expect(address).toHaveValue('127.0.0.6');
+  expect(errors).toEqual([]);
 });

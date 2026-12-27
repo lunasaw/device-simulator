@@ -8,7 +8,9 @@ import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.PlanEngine;
 import io.github.lunasaw.devicesimulator.v2.engine.RevisionGuard;
+import io.github.lunasaw.devicesimulator.v2.http.Redaction;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.OpenApiCatalog;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.lab.LabService;
 import io.github.lunasaw.devicesimulator.v2.lab.TimelineService;
@@ -43,7 +45,7 @@ public final class ReportService {
 
         ReportRecord(String reportId, ObjectNode report) {
             this.reportId = reportId;
-            this.report = report;
+            this.report = Redaction.clean(report);
         }
 
         ObjectNode toDocument() {
@@ -97,7 +99,7 @@ public final class ReportService {
         if (Files.isDirectory(dir)) {
             try (var stream = Files.list(dir)) {
                 for (Path f : stream.filter(p -> p.getFileName().toString().endsWith(".json")).toList()) {
-                    ObjectNode doc = store.readObject(f);
+                    ObjectNode doc = Redaction.clean(store.readObject(f));
                     if (doc == null) continue;
                     ObjectNode r = (ObjectNode) doc.path("report");
                     String rid = r.path("reportId").asText();
@@ -542,6 +544,8 @@ public final class ReportService {
 
     private void storeReportLocked(ReportRecord rr) {
         evictToCapacityLocked(Math.max(0, maxReports - 1));
+        rr.findings.replaceAll(Redaction::clean);
+        rr.evidence.replaceAll(Redaction::clean);
         reports.put(rr.reportId, rr);
         persist(rr);
     }
@@ -604,7 +608,7 @@ public final class ReportService {
         cond.set("standard", standard != null ? standard : StrictJson.obj().put("protocol", "GB28181").put("version", "2022"));
         cond.putArray("targets").add(StrictJson.obj().put("kind", "SCENE").put("id", sceneId));
         cond.putArray("configuration");
-        cond.putArray("versions").add(StrictJson.obj().put("key", "simulator").put("value", "2.0.0-rc.3"));
+        cond.putArray("versions").add(StrictJson.obj().put("key", "simulator").put("value", OpenApiCatalog.load().contractVersion()));
         if (idPolicy != null) cond.put("identityPolicy", idPolicy);
         return cond;
     }

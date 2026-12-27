@@ -6,6 +6,9 @@ import io.github.lunasaw.devicesimulator.v2.http.OpenApiCatalog;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
 import java.util.*;
+import java.util.function.BiConsumer;
+
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
 /** Honest protocol/profile/action capability catalog locked to Sip-Proxy 1.8.12 and Onvif-Proxy 0.1.4. */
 public final class CapabilityCatalog {
@@ -16,12 +19,38 @@ public final class CapabilityCatalog {
 
     private final OpenApiCatalog catalog;
 
+    private final BiConsumer<Map<String, String>, ObjectNode> check;
+
     public CapabilityCatalog(OpenApiCatalog catalog) {
+        this(catalog, (filters, item) -> {
+            if (filters.keySet().stream().anyMatch(k -> k.endsWith("Id"))) {
+                throw V2Exception.unprocessable("PRECONDITION", "未连接目标状态服务", "请通过本实例查询");
+            }
+        });
+    }
+
+    public CapabilityCatalog(OpenApiCatalog catalog, BiConsumer<Map<String, String>, ObjectNode> check) {
         this.catalog = catalog;
+        this.check = check;
     }
 
     public List<ObjectNode> query(String sceneId, String deviceId, String peerId,
                                   String actionFilter, String versionFilter, String networkModeFilter) {
+        Map<String, String> filters = new HashMap<>();
+        if (sceneId != null) filters.put("sceneId", sceneId);
+        if (deviceId != null) filters.put("deviceId", deviceId);
+        if (peerId != null) filters.put("peerId", peerId);
+        if (actionFilter != null) filters.put("action", actionFilter);
+        if (versionFilter != null) filters.put("version", versionFilter);
+        if (networkModeFilter != null) filters.put("networkMode", networkModeFilter);
+        return query(filters);
+    }
+
+    public List<ObjectNode> query(Map<String, String> filters) {
+        String actionFilter = filters.get("action");
+        String versionFilter = filters.get("version");
+        String networkModeFilter = filters.get("networkMode");
+        String profile = filters.get("profile");
         List<ObjectNode> items = new ArrayList<>();
         for (OpenApiCatalog.OpDef op : catalog.operations().values()) {
             if (actionFilter != null && !actionFilter.equals(op.operationId())) continue;
@@ -47,10 +76,11 @@ public final class CapabilityCatalog {
             boolean available;
             String reason = null;
             if (PROTOCOL_ACTIONS.contains(op.operationId())) {
-                if ("2011".equals(versionFilter) || "M".equals(versionFilter)) {
+                if ("2011".equals(versionFilter) || "M".equals(profile) || "M".equals(versionFilter)) {
                     support = "UNVERIFIED";
                     available = false;
-                    reason = "当前锁定 SDK 尚未验证 " + versionFilter + " 标准档位";
+                    reason = "当前锁定 SDK 尚未验证 " + ("M".equals(profile) ? "Profile M" : versionFilter) + " 标准档位";
+                    cap.put("code", "UNSUPPORTED");
                 } else {
                     support = "CONDITIONAL";
                     available = true;
@@ -67,6 +97,15 @@ public final class CapabilityCatalog {
             if (reason != null) cap.put("reason", reason);
             if (versionFilter != null) cap.put("version", versionFilter);
             if (networkModeFilter != null) cap.put("networkMode", networkModeFilter);
+            if (available) {
+                try {
+                    check.accept(filters, cap);
+                } catch (V2Exception unavailable) {
+                    cap.put("available", false).put("code", unavailable.code).put("reason", unavailable.getMessage());
+                    if ("UNSUPPORTED".equals(unavailable.code)) cap.put("support", "UNSUPPORTED");
+                    if (unavailable.next != null && !unavailable.next.isBlank()) prereqs.add(unavailable.next);
+                }
+            }
             items.add(cap);
         }
         return items;

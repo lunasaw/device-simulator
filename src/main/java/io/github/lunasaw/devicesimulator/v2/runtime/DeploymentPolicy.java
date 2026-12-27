@@ -1,13 +1,18 @@
 package io.github.lunasaw.devicesimulator.v2.runtime;
 
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.lunasaw.devicesimulator.v2.Ipv4Literal;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,34 +20,59 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Deployment-level credential aliases (never returning raw secrets), approved endpoints, and network allowlist. */
 public final class DeploymentPolicy {
     private final Map<String, ObjectNode> credentials = new LinkedHashMap<>();
+    private final Map<String, String> credentialFiles = new HashMap<>();
+    private final Set<String> builtIns = new HashSet<>();
     private final Map<String, ObjectNode> endpoints = new ConcurrentHashMap<>();
+    private final Map<String, String> endpointCredentials = new HashMap<>();
     private final boolean allowPrivate;
+    private final Boolean allowOpenRegistration;
+    private final boolean allowNoAuth;
+    private final Map<String, Set<String>> registrationLists = new HashMap<>();
     private final String updatedAt = StrictJson.nowUtc();
 
     public DeploymentPolicy(Properties props) {
         this.allowPrivate = Boolean.parseBoolean(props.getProperty("v2.allowPrivate", "false"));
+        String open = props.getProperty("v2.allowOpenRegistration");
+        this.allowOpenRegistration = open == null ? null : Boolean.parseBoolean(open);
+        this.allowNoAuth = Boolean.parseBoolean(props.getProperty("v2.allowNoAuth", "false"));
+        for (String key : props.stringPropertyNames()) {
+            if (!key.startsWith("v2.allowlist.")) continue;
+            Set<String> ids = new LinkedHashSet<>();
+            for (String part : props.getProperty(key).split(",", -1)) {
+                String id = part.strip();
+                if (!id.matches("[0-9]{20}")) {
+                    ids.clear();
+                    break;
+                }
+                ids.add(id);
+            }
+            if (!ids.isEmpty()) registrationLists.put(key.substring("v2.allowlist.".length()), Set.copyOf(ids));
+        }
         // Always include built-in local lab credential aliases
-        addCredential("gb-local-default", "本地测试上级默认凭据", "GB28181", "LOCAL", true);
-        addCredential("onvif-local-default", "本地 ONVIF 默认凭据", "ONVIF", "LOCAL", true);
+        addCredential("gb-local-default", "本地测试上级默认凭据", "GB28181", "LOCAL", true, null);
+        addCredential("onvif-local-default", "本地 ONVIF 默认凭据", "ONVIF", "LOCAL", true, null);
+
+        builtIns.addAll(credentials.keySet());
 
         // Parse gb.<alias>.* deployment entries
+        Set<String> explicitCredentials = extractAliases(props, "v2.credential.");
         Set<String> gbAliases = extractAliases(props, "gb.");
         for (String alias : gbAliases) {
             String p = "gb." + alias + ".";
             String host = props.getProperty(p + "host", "127.0.0.1");
             String port = props.getProperty(p + "port", "5060");
             String pwFile = props.getProperty(p + "passwordFile");
-            boolean ready = pwFile == null || Files.isRegularFile(Path.of(pwFile));
             String credRef = "gb-" + alias;
-            addCredential(credRef, "国标目标凭据 (" + alias + ")", "GB28181", "EXTERNAL", ready);
+            addCredential(credRef, "国标目标凭据 (" + alias + ")", "GB28181", "EXTERNAL", true, pwFile);
 
             ObjectNode ep = StrictJson.obj()
                     .put("targetRef", alias)
                     .put("alias", props.getProperty(p + "alias", alias))
                     .put("role", props.getProperty(p + "role", "GB_UPPER"))
                     .put("address", host + ":" + port)
-                    .put("credentialReady", ready);
+                    .put("credentialReady", true);
             ep.putArray("credentialRefs").add(credRef);
+            if (pwFile != null || explicitCredentials.contains(credRef)) endpointCredentials.put(alias, credRef);
             String diagUrl = props.getProperty(p + "diagnosticViewUrl");
             if (diagUrl != null && !diagUrl.isBlank()) {
                 ep.put("diagnosticViewUrl", diagUrl.strip());
@@ -60,29 +90,27 @@ public final class DeploymentPolicy {
             String host = props.getProperty(p + "host", props.getProperty(p + "bind", "127.0.0.1"));
             String port = props.getProperty(p + "httpPort", "8080");
             String pwFile = props.getProperty(p + "passwordFile");
-            boolean ready = pwFile == null || Files.isRegularFile(Path.of(pwFile));
             String credRef = "onvif-" + alias;
-            addCredential(credRef, "ONVIF 目标凭据 (" + alias + ")", "ONVIF", "EXTERNAL", ready);
+            addCredential(credRef, "ONVIF 目标凭据 (" + alias + ")", "ONVIF", "EXTERNAL", true, pwFile);
 
             ObjectNode ep = StrictJson.obj()
                     .put("targetRef", alias)
                     .put("alias", props.getProperty(p + "alias", alias))
                     .put("role", "ONVIF_DEVICE")
                     .put("address", "http://" + host + ":" + port + "/onvif/device_service")
-                    .put("credentialReady", ready);
+                    .put("credentialReady", true);
             ep.putArray("credentialRefs").add(credRef);
             endpoints.put(alias, ep);
         }
 
         // Parse explicit v2.credential.<ref>.* and v2.endpoint.<ref>.* entries
-        for (String ref : extractAliases(props, "v2.credential.")) {
+        for (String ref : explicitCredentials) {
             String p = "v2.credential." + ref + ".";
             String pwFile = props.getProperty(p + "passwordFile");
-            boolean ready = Boolean.parseBoolean(props.getProperty(p + "ready",
-                    Boolean.toString(pwFile == null || Files.isRegularFile(Path.of(pwFile)))));
+            boolean ready = Boolean.parseBoolean(props.getProperty(p + "ready", "true"));
             addCredential(ref, props.getProperty(p + "alias", ref),
                     props.getProperty(p + "protocol", "ANY"),
-                    props.getProperty(p + "scope", "EXTERNAL"), ready);
+                    props.getProperty(p + "scope", "EXTERNAL"), ready, pwFile);
         }
         for (String ref : extractAliases(props, "v2.endpoint.")) {
             String p = "v2.endpoint." + ref + ".";
@@ -93,7 +121,11 @@ public final class DeploymentPolicy {
                     .put("address", props.getProperty(p + "address", "127.0.0.1:5060"))
                     .put("credentialReady", Boolean.parseBoolean(props.getProperty(p + "credentialReady", "true")));
             String cRef = props.getProperty(p + "credentialRef");
-            if (cRef != null && !cRef.isBlank()) ep.putArray("credentialRefs").add(cRef);
+            endpointCredentials.remove(ref);
+            if (cRef != null && !cRef.isBlank()) {
+                ep.putArray("credentialRefs").add(cRef);
+                endpointCredentials.put(ref, cRef);
+            }
             String diagUrl = props.getProperty(p + "diagnosticViewUrl");
             if (diagUrl != null && !diagUrl.isBlank()) ep.put("diagnosticViewUrl", diagUrl.strip());
             if (props.containsKey(p + "embedSupport")) ep.put("embedSupport", props.getProperty(p + "embedSupport"));
@@ -101,7 +133,9 @@ public final class DeploymentPolicy {
         }
     }
 
-    private void addCredential(String ref, String alias, String protocol, String scope, boolean ready) {
+    private void addCredential(String ref, String alias, String protocol, String scope, boolean ready, String passwordFile) {
+        builtIns.remove(ref);
+        credentialFiles.put(ref, passwordFile);
         credentials.put(ref, StrictJson.obj()
                 .put("credentialRef", ref)
                 .put("alias", alias)
@@ -116,7 +150,7 @@ public final class DeploymentPolicy {
         for (String key : props.stringPropertyNames()) {
             if (key.startsWith(prefix)) {
                 String rest = key.substring(prefix.length());
-                int dot = rest.indexOf('.');
+                int dot = rest.lastIndexOf('.');
                 if (dot > 0) names.add(rest.substring(0, dot));
             }
         }
@@ -124,32 +158,148 @@ public final class DeploymentPolicy {
     }
 
     public List<ObjectNode> listCredentials() {
-        return credentials.values().stream().map(ObjectNode::deepCopy).toList();
+        return credentials.keySet().stream().map(this::credential).toList();
     }
 
     public ObjectNode credential(String credentialRef) {
         ObjectNode c = credentials.get(credentialRef);
-        return c == null ? null : c.deepCopy();
+        return c == null ? null : c.deepCopy().put("ready", hasReadyCredential(credentialRef));
     }
 
     public boolean hasReadyCredential(String credentialRef) {
         ObjectNode c = credentials.get(credentialRef);
-        return c != null && c.path("ready").asBoolean(false);
+        if (c == null || !c.path("ready").asBoolean(false)) return false;
+        if (builtIns.contains(credentialRef)) return true;
+        return readCredentialFile(credentialRef) != null;
     }
 
-    private final Map<String, ObjectNode> discoveredEndpoints = new LinkedHashMap<>();
+    public boolean isLegacyGbCredential(String ref) {
+        return "gb-local-default".equals(ref) && builtIns.contains(ref);
+    }
+
+    private boolean acceptsCredential(String ref, String protocol, String scope) {
+        ObjectNode c = credentials.get(ref);
+        return c != null && c.path("ready").asBoolean(false)
+                && Set.of(protocol, "ANY").contains(c.path("protocol").asText())
+                && Set.of(scope, "ANY").contains(c.path("scope").asText());
+    }
+
+    /** Resolve an explicit alias for this protocol and deployment scope, without fallback. */
+    public String requireCredential(String ref, String protocol, String scope) {
+        if (acceptsCredential(ref, protocol, scope)) {
+            String value = readCredentialFile(ref);
+            if (value != null) return value;
+            if ("onvif-local-default".equals(ref) && builtIns.contains(ref)) return null;
+        }
+        throw V2Exception.unprocessable("MISSING_REFERENCE", "指定凭据不存在、失效或与对象不匹配", "确认协议、使用范围和部署凭据文件");
+    }
+
+    /** No alias means no supplied secret. A configured but unreadable alias is a hard failure. */
+    public String externalGbCredential(String targetRef) {
+        validateTargetRef(targetRef);
+        String ref = endpointCredentials.get(targetRef);
+        if (ref == null) return null;
+        if (!endpoints.get(targetRef).path("credentialReady").asBoolean()) {
+            throw V2Exception.unprocessable("MISSING_REFERENCE", "目标凭据未启用", "检查部署凭据状态");
+        }
+        return requireCredential(ref, "GB28181", "EXTERNAL");
+    }
+
+    /** OPEN never grants anonymous access. An empty result here always means authorized OPEN. */
+    public Set<String> registrationIds(ObjectNode cfg, boolean loopback) {
+        if ("ALLOWLIST".equals(cfg.path("registrationPolicy").asText())) {
+            Set<String> ids = registrationLists.get(cfg.path("allowlistRef").asText());
+            if (ids == null) throw V2Exception.unprocessable("MISSING_REFERENCE",
+                    "上级准入清单不存在、为空或包含无效编码", "配置有效的 v2.allowlist 清单");
+            return ids;
+        }
+        if (!(allowOpenRegistration == null ? loopback : allowOpenRegistration)) {
+            throw V2Exception.targetDenied("部署未授权此监听地址开放注册");
+        }
+        return Set.of();
+    }
+
+    public void requireNoAuthAllowed() {
+        if (!allowNoAuth) throw V2Exception.targetDenied("部署未授权免鉴权注册");
+    }
+
+    // Never cache file contents or assume readiness persists between preview and execution.
+    private String readCredentialFile(String ref) {
+        String file = credentialFiles.get(ref);
+        if (file == null || file.isBlank()) return null;
+        try {
+            Path path = Path.of(file);
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
+            try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes = input.readNBytes(4097);
+                try {
+                    if (bytes.length > 4096) return null;
+                    // A single UTF-8 line. Only its terminator is formatting, spaces belong to the secret.
+                    String value = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                    if (value.endsWith("\r\n")) value = value.substring(0, value.length() - 2);
+                    else if (value.endsWith("\n") || value.endsWith("\r")) value = value.substring(0, value.length() - 1);
+                    if (value.isBlank() || value.indexOf('\0') >= 0 || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+                        return null;
+                    }
+                    return value;
+                } finally {
+                    Arrays.fill(bytes, (byte) 0);
+                }
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private final Map<String, ObjectNode> discoveredEndpoints = new ConcurrentHashMap<>();
 
     public List<ObjectNode> listEndpoints() {
         Map<String, ObjectNode> merged = new LinkedHashMap<>(endpoints);
         discoveredEndpoints.forEach(merged::putIfAbsent);
         return merged.values().stream()
                 .sorted(Comparator.comparing(n -> n.path("targetRef").asText()))
-                .map(ObjectNode::deepCopy).toList();
+                .map(this::endpointView).toList();
     }
 
     public ObjectNode endpoint(String targetRef) {
         ObjectNode ep = endpoints.get(targetRef);
-        return ep == null ? null : ep.deepCopy();
+        return ep == null ? null : endpointView(ep);
+    }
+
+    private ObjectNode endpointView(ObjectNode ep) {
+        ObjectNode view = ep.deepCopy();
+        if (view.has("diagnosticViewUrl") && !publicHttpUrl(view.path("diagnosticViewUrl").asText())) {
+            view.remove("diagnosticViewUrl");
+            view.put("embedSupport", "UNSUPPORTED");
+        }
+        String address = view.path("address").asText("");
+        if (!address.matches("[A-Za-z0-9.-]+:[0-9]{1,5}") && !publicHttpUrl(address)) {
+            view.put("address", "REDACTED");
+        }
+        if (!view.path("credentialRefs").isEmpty()) {
+            boolean usable = false;
+            String protocol = view.path("role").asText().startsWith("GB_") ? "GB28181" : "ONVIF";
+            for (var ref : view.path("credentialRefs")) {
+                if (acceptsCredential(ref.asText(), protocol, "EXTERNAL") && hasReadyCredential(ref.asText())) {
+                    usable = true;
+                    break;
+                }
+            }
+            view.put("credentialReady", view.path("credentialReady").asBoolean(true) && usable);
+        }
+        return view;
+    }
+
+    private static boolean publicHttpUrl(String address) {
+        try {
+            URI url = URI.create(address);
+            return ("http".equals(url.getScheme()) || "https".equals(url.getScheme()))
+                    && url.getHost() != null && url.getRawUserInfo() == null
+                    && url.getRawQuery() == null && url.getRawFragment() == null
+                    && url.getRawPath().matches("[/A-Za-z0-9._~-]*");
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     public void registerDiscoveredEndpoint(ObjectNode endpoint) {
@@ -158,16 +308,25 @@ public final class DeploymentPolicy {
     }
 
     public void validateTargetRef(String targetRef) {
-        if (!endpoints.containsKey(targetRef)) {
-            throw V2Exception.targetDenied("目标不在部署允许范围内: " + targetRef);
+        ObjectNode endpoint = endpoints.get(targetRef);
+        if (endpoint == null) throw V2Exception.targetDenied("目标不在部署允许范围内");
+        String address = endpoint.path("address").asText();
+        boolean socket = address.matches("[A-Za-z0-9.-]+:[0-9]{1,5}");
+        if (socket || publicHttpUrl(address)) {
+            try {
+                URI uri = URI.create(socket ? "sip://" + address : address);
+                int port = uri.getPort();
+                if (isHostAllowed(uri.getHost()) && ((!socket && port == -1) || (port >= 1 && port <= 65535))) return;
+            } catch (IllegalArgumentException malformed) {
+                // Never echo a deployment address in an error.
+            }
         }
+        throw V2Exception.targetDenied("目标别名的网络地址或端口未获部署授权");
     }
 
-    private static final String IPV4_REGEX = "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$";
-
     public void validateOnvifAddress(String host, int port, String scheme, String path) {
-        if (host == null || !host.matches(IPV4_REGEX)) {
-            throw V2Exception.invalidInput("ONVIF 地址必须为合法 IPv4", "/address/host");
+        if (!Ipv4Literal.matches(host)) {
+            throw V2Exception.invalidInput("ONVIF 地址必须为合法 IPv4", "/address/ip");
         }
         if (port < 1 || port > 65535) {
             throw V2Exception.invalidInput("ONVIF 端口超出范围", "/address/port");
@@ -187,7 +346,7 @@ public final class DeploymentPolicy {
 
     public boolean isHostAllowed(String ip) {
         // Only canonical dotted IPv4. Never use DNS to decide whether a target is local.
-        if (ip == null || !ip.matches(IPV4_REGEX)) return false;
+        if (!Ipv4Literal.matches(ip)) return false;
         if (ip.startsWith("127.")) return true;
         if (!allowPrivate || "0.0.0.0".equals(ip)) return false;
         try {
@@ -200,7 +359,7 @@ public final class DeploymentPolicy {
 
     /** Wildcard 0.0.0.0 is opt-in listener-only (requires v2.allowPrivate=true); never allowed as an outbound target. */
     public boolean isBindAddressAllowed(String ip) {
-        if (ip == null || ip.isBlank() || !ip.matches(IPV4_REGEX)) return false;
+        if (!Ipv4Literal.matches(ip)) return false;
         if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return true;
         if (!allowPrivate) return false;
         if ("0.0.0.0".equals(ip)) return true;
@@ -214,7 +373,7 @@ public final class DeploymentPolicy {
 
     public void validateBindAddress(String ip, String field) {
         if (ip == null || ip.isBlank()) return;
-        if (!ip.matches(IPV4_REGEX)) {
+        if (!Ipv4Literal.matches(ip)) {
             throw V2Exception.invalidInput("绑定地址必须为合法 IPv4: " + ip, field);
         }
         if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return;
@@ -240,7 +399,7 @@ public final class DeploymentPolicy {
     public String resolveAdvertisedIp(String bindIp, com.fasterxml.jackson.databind.JsonNode network) {
         String adv = network == null ? "" : network.path("advertisedIp").asText("").strip();
         if (!adv.isBlank()) {
-            if (!adv.matches(IPV4_REGEX) || "0.0.0.0".equals(adv)) {
+            if (!Ipv4Literal.matches(adv) || "0.0.0.0".equals(adv)) {
                 throw V2Exception.invalidInput("advertisedIp 必须为非通配的合法 IPv4: " + adv, "/network/advertisedIp");
             }
             if (!isHostAllowed(adv)) {

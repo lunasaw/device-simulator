@@ -2,8 +2,8 @@ package io.github.lunasaw.devicesimulator.v2.lab;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.adapter.DeviceProtocolGateway;
+import io.github.lunasaw.devicesimulator.v2.adapter.InProcessCatalogGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.MediaSessionGateway;
-import io.github.lunasaw.devicesimulator.v2.adapter.PeerProtocolGateway;
 import io.github.lunasaw.devicesimulator.v2.adapter.PreviewStreamGateway;
 import io.github.lunasaw.devicesimulator.v2.domain.*;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
@@ -54,7 +54,7 @@ class M5LabSessionTimelineCaptureTest {
         physical.setPlanEngine(plans);
         PreviewService previews = new PreviewService(scenes, devices, PreviewStreamGateway.defaultSyntheticGateway(), Clock.systemUTC());
         PeerService peers = new PeerService(store, rt, plans, settings, policy, scenes, devices, ports,
-                PeerProtocolGateway.defaultLocalGateway());
+                new InProcessController(devices, physical));
 
         TimelineService timeline = new TimelineService(rt.runId(), scenes);
         // Media gateway simulating observable timeout vs unobservable vs normal decode
@@ -81,6 +81,11 @@ class M5LabSessionTimelineCaptureTest {
             String upId = peers.createPeerDirectly("S1", StrictJson.obj().put("name", "本地上级").put("source", "LOCAL").put("role", "GB_UPPER"), true);
             String extId = peers.createPeerDirectly("S1", StrictJson.obj().put("name", "外部平台").put("source", "EXTERNAL")
                     .put("role", "GB_UPPER").put("targetRef", "voglander"), false);
+
+            ObjectNode binding = StrictJson.obj();
+            binding.putArray("uppers").addObject().put("peerId", upId);
+            devices.patchDeviceDirectly("S1", ipcId, binding, "NOW");
+            assertThat(devices.hasRegisteredUpper("S1", ipcId, upId)).isTrue();
 
             // 2. Open lab + reuse same view/pair + start capture
             ObjectNode openBody = StrictJson.obj().put("viewId", "V1");
@@ -187,9 +192,10 @@ class M5LabSessionTimelineCaptureTest {
             assertThat(qpLab.path("pair").path("initiator").path("id").asText()).isEqualTo(ipcId);
             assertThat(qpLab.path("pair").path("responder").path("kind").asText()).isEqualTo("PEER");
 
-            // quickPair with a DEVICE target defaults to its first channel; a role that cannot face a device is rejected
+            // quickPair keeps the explicitly selected channel on a DEVICE target; a role that cannot face a device is rejected
             ObjectNode qpDevBody = StrictJson.obj().put("protocol", "GB28181").put("role", "GB_UPPER").put("viewId", "V4");
-            qpDevBody.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", ipcId).put("sceneId", "S1"));
+            qpDevBody.set("target", StrictJson.obj().put("kind", "DEVICE").put("id", ipcId).put("sceneId", "S1").put("channelId", "C1"));
+            assertThat(validator.validate(catalog.operation("quickPair").requestBodySchema(), qpDevBody)).isEmpty();
             ObjectNode qpDevOp = ops.awaitTerminal(labs.quickPair(ops, "req-qp2", "fp-qp2", "S1", qpDevBody).path("operationId").asText(), 3000);
             assertThat(labs.getLab("S1", qpDevOp.path("labId").asText()).path("pair").path("channelId").asText()).isEqualTo("C1");
             ObjectNode qpBadRole = qpDevBody.deepCopy().put("role", "ONVIF_CLIENT");
@@ -261,5 +267,32 @@ class M5LabSessionTimelineCaptureTest {
                     .doesNotContain(fakeSecrets);
             assertThat(devices.getDevice("S1", ipcId).path("status").path("power").asText()).isEqualTo("ON");
         }
+    }
+
+    /** Explicit isolated protocol dependency. No response is synthesized by the lab service. */
+    private static final class InProcessController extends InProcessCatalogGateway {
+        private final DeviceService devices;
+        private final PhysicalStateService physical;
+        private final java.util.Set<String> subscriptions = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        InProcessController(DeviceService devices, PhysicalStateService physical) {
+            super(() -> devices);
+            this.devices = devices;
+            this.physical = physical;
+        }
+
+        @Override public boolean sendRemotePtz(String scene, String upper, String id, String channel,
+                                               String protocol, ObjectNode command) {
+            if (!started(upper) || !devices.isChannelGrantedToPeer(scene, id, upper, channel)) return false;
+            physical.applyPtzCommand(scene, id, channel, command);
+            return true;
+        }
+
+        @Override public SubscriptionHandle subscribeGb(String scene, String upper, String id, String type, int seconds) {
+            if (!started(upper) || !devices.hasRegisteredUpper(scene, id, upper)) return null;
+            String ref = upper + "-" + id + "-" + type;
+            return subscriptions.add(ref) ? new SubscriptionHandle(ref, null, null, null) : null;
+        }
+        @Override public boolean unsubscribeGb(String upper, String id, String ref) { return subscriptions.remove(ref); }
     }
 }

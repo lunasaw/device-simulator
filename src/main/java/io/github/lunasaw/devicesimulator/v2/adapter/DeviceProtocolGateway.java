@@ -98,14 +98,9 @@ public interface DeviceProtocolGateway {
             }
             @Override public void unregisterBinding(String deviceId, String bindingId, long generation) {}
             @Override public List<ObjectNode> probeOnvifRtspSource(String nvrId, String channelId, String ipcId, long generation) {
-                return List.of(
-                        StrictJson.obj().put("phase", "DISCOVERY").put("state", "SUCCEEDED"),
-                        StrictJson.obj().put("phase", "AUTH").put("state", "SUCCEEDED"),
-                        StrictJson.obj().put("phase", "PROFILE").put("state", "SUCCEEDED"),
-                        StrictJson.obj().put("phase", "STREAM_URI").put("state", "SUCCEEDED"),
-                        StrictJson.obj().put("phase", "SETUP").put("state", "SUCCEEDED"),
-                        StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SUCCEEDED"),
-                        StrictJson.obj().put("phase", "DECODE").put("state", "SUCCEEDED"));
+                return List.of("DISCOVERY", "AUTH", "PROFILE", "STREAM_URI", "SETUP", "FIRST_PACKET", "DECODE")
+                        .stream().map(phase -> StrictJson.obj().put("phase", phase).put("state", "UNCONFIRMED"))
+                        .toList();
             }
         };
     }

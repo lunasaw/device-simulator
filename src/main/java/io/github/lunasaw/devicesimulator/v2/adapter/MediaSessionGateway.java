@@ -2,6 +2,7 @@ package io.github.lunasaw.devicesimulator.v2.adapter;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
 import java.util.List;
 
@@ -16,8 +17,14 @@ public interface MediaSessionGateway {
             String protocol,
             String message,
             long elapsedMs,
-            String rawRedacted
-    ) {}
+            String rawRedacted,
+            String checkpoint
+    ) {
+        public WireStep(String actorSide, String recipientSide, String observation, String protocol,
+                        String message, long elapsedMs, String rawRedacted) {
+            this(actorSide, recipientSide, observation, protocol, message, elapsedMs, rawRedacted, null);
+        }
+    }
 
     record Observation(
             String sessionState,
@@ -27,55 +34,117 @@ public interface MediaSessionGateway {
             ObjectNode receiver,
             ObjectNode issue
     ) {
+        /** Compatibility helper for injected one-second samples. Only a decoder may supply frames. */
         public static Observation decoded(long sentPkts, long sentBytes, long recvPkts, long recvBytes, long frames) {
-            String now = StrictJson.nowUtc();
-            ObjectNode s = StrictJson.obj().put("packets", sentPkts).put("bytes", sentBytes).put("kbps", 1500).put("firstPacketAt", now);
-            ObjectNode r = StrictJson.obj().put("packets", recvPkts).put("bytes", recvBytes).put("kbps", 1500)
-                    .put("decodedFrames", frames).put("firstPacketAt", now).put("firstFrameAt", now);
-            return new Observation("ACTIVE", "OBSERVED", List.of(
-                    StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", 12),
-                    StrictJson.obj().put("phase", "SEND").put("state", "SUCCEEDED").put("elapsedMs", 18),
-                    StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SUCCEEDED").put("elapsedMs", 45),
-                    StrictJson.obj().put("phase", "DECODE").put("state", "SUCCEEDED").put("elapsedMs", 90),
-                    StrictJson.obj().put("phase", "PRESENT").put("state", "UNCONFIRMED")
-            ), s, r, null);
+            return decoded(sentPkts, sentBytes, recvPkts, recvBytes, frames, 1000);
         }
 
+        public static Observation decoded(long sentPkts, long sentBytes, long recvPkts, long recvBytes,
+                                          long frames, int sampleMs) {
+            ObjectNode sender = senderCounters(sentPkts, sentBytes, sampleMs);
+            if (recvPkts <= 0 || recvBytes <= 0) return missingReceiver(sender);
+            ObjectNode receiver = counters(recvPkts, recvBytes, sampleMs);
+            if (frames > 0) receiver.put("decodedFrames", frames);
+            return received(sender, receiver);
+        }
+
+        /** Explicit observation of the full requested window. An unknown sender is omitted. */
         public static Observation firstPacketTimeout(long sentPkts, long sentBytes, int windowMs) {
-            String now = StrictJson.nowUtc();
-            ObjectNode s = StrictJson.obj().put("packets", sentPkts).put("bytes", sentBytes).put("kbps", 1200).put("firstPacketAt", now);
-            ObjectNode r = StrictJson.obj().put("packets", 0).put("bytes", 0).put("kbps", 0).put("decodedFrames", 0);
-            ObjectNode iss = StrictJson.obj().put("code", "TIMEOUT").put("message", "观察窗口内未收到首包")
-                    .put("phase", "FIRST_PACKET").put("retryable", true).put("next", "检查媒体端口、防火墙及故障开关");
+            ObjectNode sender = senderCounters(sentPkts, sentBytes, windowMs);
+            ObjectNode issue = issue("TIMEOUT", "观察窗口内未收到首包", "FIRST_PACKET", true,
+                    "检查媒体端口、防火墙及故障开关");
             return new Observation("INTERRUPTED", "OBSERVED", List.of(
-                    StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", 10),
-                    StrictJson.obj().put("phase", "SEND").put("state", "SUCCEEDED").put("elapsedMs", 20),
-                    StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "TIMEOUT").put("windowMs", windowMs).set("issue", iss.deepCopy()),
-                    StrictJson.obj().put("phase", "DECODE").put("state", "NOT_STARTED"),
-                    StrictJson.obj().put("phase", "PRESENT").put("state", "NOT_STARTED")
-            ), s, r, iss);
+                    stage("SIGNAL", "SUCCEEDED"), sendStage(sender),
+                    stage("FIRST_PACKET", "TIMEOUT").put("windowMs", windowMs).set("issue", issue.deepCopy()),
+                    stage("DECODE", "NOT_STARTED"), stage("PRESENT", "NOT_STARTED")
+            ), sender, counters(0, 0, windowMs), issue);
         }
 
+        /** Compatibility helper for an explicitly supplied one-second sender sample. */
         public static Observation receiverUnobservable(long sentPkts, long sentBytes) {
-            String now = StrictJson.nowUtc();
-            ObjectNode s = StrictJson.obj().put("packets", sentPkts).put("bytes", sentBytes).put("kbps", 1200).put("firstPacketAt", now);
-            return new Observation("ACTIVE", "UNAVAILABLE", List.of(
-                    StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", 10),
-                    StrictJson.obj().put("phase", "SEND").put("state", "SUCCEEDED").put("elapsedMs", 20),
-                    StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "UNCONFIRMED"),
-                    StrictJson.obj().put("phase", "DECODE").put("state", "UNCONFIRMED"),
-                    StrictJson.obj().put("phase", "PRESENT").put("state", "UNCONFIRMED")
-            ), s, null, null);
+            return receiverUnobservable(sentPkts, sentBytes, 1000);
         }
 
+        public static Observation receiverUnobservable(long sentPkts, long sentBytes, int sampleMs) {
+            return missingReceiver(senderCounters(sentPkts, sentBytes, sampleMs));
+        }
+
+        /** Requires a completed signalling exchange. No media lease is applicable. */
         public static Observation signalOnly() {
-            return new Observation("ACTIVE", "NOT_APPLICABLE", List.of(
-                    StrictJson.obj().put("phase", "SIGNAL").put("state", "SUCCEEDED").put("elapsedMs", 8),
-                    StrictJson.obj().put("phase", "SEND").put("state", "SKIPPED"),
-                    StrictJson.obj().put("phase", "FIRST_PACKET").put("state", "SKIPPED"),
-                    StrictJson.obj().put("phase", "DECODE").put("state", "SKIPPED"),
-                    StrictJson.obj().put("phase", "PRESENT").put("state", "SKIPPED")
-            ), null, null, null);
+            return signalResult("ACTIVE", "SUCCEEDED", true, null);
+        }
+
+        static Observation unobserved(boolean signalOnly) {
+            return signalResult("INTERRUPTED", "UNCONFIRMED", signalOnly,
+                    issue("OBSERVATION_MISSING", "当前网关没有信令或媒体观测", "SIGNAL", false,
+                            "使用可观测的协议网关或显式提供测量结果"));
+        }
+
+        static Observation signalFailed(String code, String message, boolean signalOnly) {
+            boolean timeout = "TIMEOUT".equals(code);
+            return signalResult("FAILED", timeout ? "TIMEOUT" : "FAILED", signalOnly,
+                    issue(code, message, "SIGNAL", timeout || "UNREACHABLE".equals(code),
+                            "核对设备在线状态、授权及协议能力"));
+        }
+
+        private static Observation signalResult(String sessionState, String state, boolean signalOnly, ObjectNode issue) {
+            String media = signalOnly ? "SKIPPED" : "UNCONFIRMED".equals(state) ? "UNCONFIRMED" : "NOT_STARTED";
+            ObjectNode signal = stage("SIGNAL", state);
+            if (issue != null) signal.set("issue", issue.deepCopy());
+            return new Observation(sessionState, signalOnly ? "NOT_APPLICABLE" : "UNAVAILABLE", List.of(
+                    signal, stage("SEND", media), stage("FIRST_PACKET", media),
+                    stage("DECODE", media), stage("PRESENT", media)
+            ), null, null, issue);
+        }
+
+        private static Observation missingReceiver(ObjectNode sender) {
+            ObjectNode issue = issue("OBSERVATION_MISSING", "缺少完整的接收端观测", "FIRST_PACKET", true,
+                    "核对接收端与观测窗口");
+            return new Observation("ACTIVE", "UNAVAILABLE", List.of(
+                    stage("SIGNAL", "SUCCEEDED"), sendStage(sender),
+                    stage("FIRST_PACKET", "UNCONFIRMED").set("issue", issue.deepCopy()),
+                    stage("DECODE", "UNCONFIRMED"), stage("PRESENT", "UNCONFIRMED")
+            ), sender, null, issue);
+        }
+
+        private static Observation received(ObjectNode sender, ObjectNode receiver) {
+            boolean decoded = receiver.path("decodedFrames").asLong() > 0;
+            ObjectNode issue = decoded ? null : issue("OBSERVATION_MISSING", "接收端未提供解码输出", "DECODE", false,
+                    "核对接收端解码器的独立观测");
+            ObjectNode decode = stage("DECODE", decoded ? "SUCCEEDED" : "UNCONFIRMED");
+            if (issue != null) decode.set("issue", issue.deepCopy());
+            return new Observation("ACTIVE", "OBSERVED", List.of(
+                    stage("SIGNAL", "SUCCEEDED"), sendStage(sender), stage("FIRST_PACKET", "SUCCEEDED"),
+                    decode, stage("PRESENT", "UNCONFIRMED")
+            ), sender, receiver, issue);
+        }
+
+        static Observation receiverOnly(long packets, long bytes, double sampleMs) {
+            if (packets <= 0 || bytes <= 0 || sampleMs <= 0) return missingReceiver(null);
+            return received(null, counters(packets, bytes, sampleMs));
+        }
+
+        private static ObjectNode senderCounters(long packets, long bytes, int sampleMs) {
+            return packets > 0 && bytes > 0 ? counters(packets, bytes, sampleMs) : null;
+        }
+
+        private static ObjectNode counters(long packets, long bytes, double sampleMs) {
+            if (sampleMs <= 0) throw new IllegalArgumentException("采样窗口必须为正");
+            return StrictJson.obj().put("packets", packets).put("bytes", bytes)
+                    .put("kbps", (long) (bytes * 8.0 / sampleMs));
+        }
+
+        private static ObjectNode sendStage(ObjectNode sender) {
+            return stage("SEND", sender == null ? "UNCONFIRMED" : "SUCCEEDED");
+        }
+
+        private static ObjectNode stage(String phase, String state) {
+            return StrictJson.obj().put("phase", phase).put("state", state);
+        }
+
+        private static ObjectNode issue(String code, String message, String phase, boolean retryable, String next) {
+            return StrictJson.obj().put("code", code).put("message", message).put("phase", phase)
+                    .put("retryable", retryable).put("next", next);
         }
     }
 
@@ -103,7 +172,9 @@ public interface MediaSessionGateway {
         return null;
     }
 
-    default void controlSession(String sessionId, String action, ObjectNode body) {}
+    default void controlSession(String sessionId, String action, ObjectNode body) {
+        throw V2Exception.unprocessable("UNSUPPORTED", "当前媒体网关不支持回放控制", "核对会话及协议能力");
+    }
 
     record ReverseCounters(ObjectNode reverseSender, ObjectNode reverseReceiver) {}
 
@@ -124,14 +195,13 @@ public interface MediaSessionGateway {
 
     default void close() {}
 
+    static boolean signalOnly(ObjectNode mediaInput) {
+        return mediaInput != null && ("SIGNAL_ONLY".equals(mediaInput.path("mode").asText())
+                || "SIGNAL_ONLY".equals(mediaInput.path("type").asText()));
+    }
+
     static MediaSessionGateway defaultLocalGateway() {
-        return (sessionId, protocol, mediaInput, observationMs, receiverObservable) -> {
-            if (mediaInput != null && ("SIGNAL_ONLY".equals(mediaInput.path("mode").asText())
-                    || "SIGNAL_ONLY".equals(mediaInput.path("type").asText()))) {
-                return Observation.signalOnly();
-            }
-            if (!receiverObservable) return Observation.receiverUnobservable(16, 22400);
-            return Observation.decoded(25, 35000, 25, 35000, 12);
-        };
+        return (sessionId, protocol, mediaInput, observationMs, receiverObservable) ->
+                Observation.unobserved(signalOnly(mediaInput));
     }
 }

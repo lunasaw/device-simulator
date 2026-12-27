@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.v2.adapter;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
@@ -24,6 +25,43 @@ public interface PeerProtocolGateway {
         }
     }
 
+    /**
+     * Ephemeral startup material, never a persisted or projected peer configuration.
+     * A missing secret is permitted only for an explicitly authorized NONE policy.
+     */
+    record Launch(String sceneId, String runId, @com.fasterxml.jackson.annotation.JsonIgnore String secret,
+                  java.util.Set<String> allowedGbIds) {
+        public Launch {
+            allowedGbIds = java.util.Set.copyOf(allowedGbIds);
+        }
+        @Override public String toString() { return "Launch[credentials redacted]"; }
+    }
+
+    /** A sanitized protocol observation, including challenges that have no lease. */
+    record UpperEvent(String sceneId, String runId, String upperPeerId, long upperGeneration,
+                      String deviceGbId, String leaseId, String bindingId, String method,
+                      int sipStatus, String observation, String occurredAt, String correlation, String targetId) {
+        public UpperEvent(String sceneId, String runId, String upperPeerId, long upperGeneration,
+                          String deviceGbId, String leaseId, String bindingId, String method, int sipStatus,
+                          String observation, String occurredAt, String correlation) {
+            this(sceneId, runId, upperPeerId, upperGeneration, deviceGbId, leaseId, bindingId, method,
+                    sipStatus, observation, occurredAt, correlation, null);
+        }
+    }
+
+    default void startPeer(String peerId, String role, ObjectNode activeConfig, long generation, Launch launch) {
+        startPeer(peerId, role, activeConfig, generation);
+    }
+
+    /** Current and terminal DS2Registration rows for the requested upper generation only. */
+    default List<ObjectNode> registrations(String peerId, long generation) { return List.of(); }
+    default boolean authoritativeRegistrations() { return false; }
+    default boolean matchesLocalRegistration(String id, String role, long generation, ObjectNode registration) {
+        return id.equals(registration.at("/target/id").asText())
+                && ("GB_DEVICE".equals(role) ? "DEVICE" : "PEER").equals(registration.at("/target/kind").asText());
+    }
+    default void onUpperEvent(java.util.function.Consumer<UpperEvent> observer) {}
+
     void startPeer(String peerId, String role, ObjectNode activeConfig, long generation);
     void stopPeer(String peerId, String role, long generation);
     DeviceProtocolGateway.RegistrationResult registerLowerBinding(String peerId, String bindingId, ObjectNode upper, long generation);
@@ -41,6 +79,49 @@ public interface PeerProtocolGateway {
         List<ObjectNode> entries = queryPeer(sceneId, peerId, deviceId, channelId, protocol, queryType, queryBody);
         return entries == null ? null : QueryOutcome.ok(entries);
     }
+
+    /** A device channel and its wire code must be unique within the same upper binding. */
+    record ChannelGrant(String channelId, String sharedCode) {
+        public static ChannelGrant resolve(List<ObjectNode> grants, String deviceGbId, String channelId, String sharedCode) {
+            for (ObjectNode row : grants) {
+                String id = row.path("channelId").asText("");
+                String code = row.path("gbId").asText("");
+                boolean selected = channelId != null ? channelId.equals(id) : code.equals(sharedCode);
+                if (!selected) continue;
+                if (id.isBlank() || !code.matches("[0-9]{20}") || code.equals(deviceGbId)
+                        || (sharedCode != null && !code.equals(sharedCode))) return null;
+                long matches = grants.stream().filter(other -> id.equals(other.path("channelId").asText())
+                        || code.equals(other.path("gbId").asText())).count();
+                return matches == 1 ? new ChannelGrant(id, code) : null;
+            }
+            return null;
+        }
+    }
+
+    /** Pass the authorized channel alias separately from the local ID and the client request. */
+    default QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
+                                           String sharedCode, String protocol, String queryType, ObjectNode queryBody) {
+        return queryPeerDetailed(sceneId, peerId, deviceId, channelId, protocol, queryType, queryBody);
+    }
+
+    /** Actions representable by a single GB PTZCmd on the local device path. */
+    static boolean supportsGbPtz(JsonNode command) {
+        return switch (command.path("action").asText()) {
+            case "STOP" -> true;
+            case "MOVE" -> command.path("pan").asDouble() != 0 || command.path("tilt").asDouble() != 0
+                    || command.path("zoom").asDouble() != 0;
+            case "SAVE_PRESET", "CALL_PRESET", "DELETE_PRESET" -> gbPresetSlot(command) > 0;
+            default -> false;
+        };
+    }
+
+    static int gbPresetSlot(JsonNode command) {
+        String id = command.path("presetId").asText();
+        if (!id.matches("[Pp]?[1-9][0-9]{0,2}")) return -1;
+        int slot = Integer.parseInt(id.replaceFirst("^[Pp]", ""));
+        return slot <= 255 ? slot : -1;
+    }
+
     default boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
                                   String protocol, ObjectNode command) {
         return false;
@@ -66,6 +147,17 @@ public interface PeerProtocolGateway {
                                      String protocol, ObjectNode body) {
         return false;
     }
+    /** Current, authorized Profile mappings. This lookup must never issue network I/O. */
+    default List<ObjectNode> onvifProfiles(String sceneId, String clientId, String managedId) {
+        return List.of();
+    }
+
+    default SubscriptionHandle subscribeGb(String sceneId, String upperPeerId, String managedId, String type,
+                                            int leaseSeconds) { return null; }
+    default SubscriptionHandle renewGb(String upperPeerId, String managedId, String subscriptionRef,
+                                        int leaseSeconds) { return null; }
+    default boolean unsubscribeGb(String upperPeerId, String managedId, String subscriptionRef) { return false; }
+
     default SubscriptionHandle subscribeOnvifEvents(String sceneId, String peerId, String deviceId, int leaseSeconds) {
         return null;
     }

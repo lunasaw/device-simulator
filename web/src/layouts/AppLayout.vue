@@ -19,6 +19,7 @@ import {
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
+import { DS2_CONTRACT_VERSION } from '@/api/catalog';
 import { NAV_ITEMS } from '@/router';
 import { useInstanceStore } from '@/stores/instance';
 import { useSceneStore } from '@/stores/scene';
@@ -156,7 +157,7 @@ async function handleSwitchOfflineMock() {
 
       <div class="p-2 border-t border-[var(--ds-border)] flex items-center justify-between">
         <span v-if="!uiStore.sidebarCollapsed" class="ds-caption px-2 truncate ds-mono">
-          {{ instanceStore.instance?.contractVersion || 'DS2 2.0.0-rc.3' }}
+          {{ instanceStore.instance?.contractVersion || 'DS2 ' + DS2_CONTRACT_VERSION }}
         </span>
         <a-button
           type="text"
