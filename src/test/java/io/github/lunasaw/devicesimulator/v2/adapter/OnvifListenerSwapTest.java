@@ -9,8 +9,6 @@ import io.github.lunasaw.devicesimulator.v2.runtime.SettingsService;
 import io.github.lunasaw.devicesimulator.v2.store.V2FileStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -274,13 +272,9 @@ class OnvifListenerSwapTest {
         b.assertFree();
     }
 
-    // KNOWN LINUX GAP: the in-place same-port rebind opens the candidate while the original UDP listener still holds the
-    // port. BSD/macOS (SO_REUSEADDR) permits that; Linux rejects it with EADDRINUSE, so the swap cannot commit there.
-    // Re-enable once the gateway releases/hands over the original listener before binding the replacement.
-    @DisabledOnOs(value = OS.LINUX, disabledReason = "same-port UDP double bind is rejected on Linux; tracked follow-up")
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void samePortSipWildcardTransitionCommitsOrRestoresTheOriginalListener(boolean reject) throws IOException {
+    /** The SIP socket is always wildcard, so switching bindIp (127.0.0.1 <-> 0.0.0.0) keeps the same listener and port. */
+    @Test
+    void sipBindIpSwitchKeepsTheSameWildcardListenerWithoutRebinding() throws IOException {
         Properties props = new Properties();
         props.setProperty("v2.allowPrivate", "true");
         var isolated = new LoopbackProtocolRegistry(new DeploymentPolicy(props), props, null);
@@ -289,68 +283,33 @@ class OnvifListenerSwapTest {
         ObjectNode config = StrictJson.obj();
         ObjectNode network = config.putObject("network").put("mode", "SHARED_IP").put("sipPort", port)
                 .put("bindIp", "127.0.0.1");
-        // Map both wildcard directions to a real, loopback-only socket. No non-loopback listener is opened.
-        try (var wildcard = new LoopbackBind(reject); var back = new LoopbackBind(false)) {
+        try {
             devices.startProtocol("A", "GB28181", config, 1);
+            assertThat(isolated.gbDevice("A").sipPort()).isEqualTo(port);
+            assertUdpBusy(port);
+
             network.put("bindIp", "0.0.0.0").put("advertisedIp", "192.168.100.7");
-            var wildcardChannel = channelFor(wildcard);
-            var backChannel = channelFor(back);
-            try (var channels = mockStatic(DatagramChannel.class)) {
-                channels.when(() -> DatagramChannel.open(StandardProtocolFamily.INET))
-                        .thenReturn(wildcardChannel, backChannel);
-                if (reject) {
-                    assertThatThrownBy(() -> devices.startProtocol("A", "GB28181", config, 2))
-                            .isInstanceOf(IllegalStateException.class).hasCauseInstanceOf(BindException.class);
-                    assertThat(isolated.gbDevice("A").generation()).isEqualTo(1);
-                } else {
-                    assertThatCode(() -> devices.startProtocol("A", "GB28181", config, 2))
-                            .doesNotThrowAnyException();
-                    devices.stopProtocol("A", "GB28181", 1);
-                    assertThat(isolated.gbDevice("A").generation()).isEqualTo(2);
-                    assertThat(isolated.gbDevice("A").bindIp()).isEqualTo("0.0.0.0");
-                    assertThat(isolated.gbDevice("A").advertisedIp()).isEqualTo("192.168.100.7");
-                    assertThat(wildcard.getLocalPort()).isEqualTo(port);
-                    network.put("bindIp", "127.0.0.1").remove("advertisedIp");
-                    devices.startProtocol("A", "GB28181", config, 3);
-                }
-            }
-            assertThat(wildcard.requestedIp).isEqualTo("0.0.0.0");
-            assertThat(wildcard.isClosed()).isTrue();
-            assertThat(back.requestedIp).isEqualTo("127.0.0.1");
-            assertThat(back.getLocalPort()).isEqualTo(port);
+            devices.startProtocol("A", "GB28181", config, 2);
+            assertThat(isolated.gbDevice("A").generation()).isEqualTo(2);
+            assertThat(isolated.gbDevice("A").bindIp()).isEqualTo("0.0.0.0");
+            assertThat(isolated.gbDevice("A").advertisedIp()).isEqualTo("192.168.100.7");
+            assertThat(isolated.gbDevice("A").sipPort()).isEqualTo(port);
+            assertThat(isolated.openSocketCount()).isOne();
+
+            network.put("bindIp", "127.0.0.1").remove("advertisedIp");
+            devices.startProtocol("A", "GB28181", config, 3);
+            assertThat(isolated.gbDevice("A").generation()).isEqualTo(3);
             assertThat(isolated.gbDevice("A").bindIp()).isEqualTo("127.0.0.1");
             assertThat(isolated.gbDevice("A").advertisedIp()).isEqualTo("127.0.0.1");
+            assertThat(isolated.gbDevice("A").sipPort()).isEqualTo(port);
             assertThat(isolated.openSocketCount()).isOne();
-            devices.stopProtocol("A", "GB28181", 2);
             assertUdpBusy(port);
-            devices.stopProtocol("A", "GB28181", reject ? 1 : 3);
+
+            devices.stopProtocol("A", "GB28181", 3);
             assertUdpFree(port);
             assertThat(isolated.openSocketCount()).isZero();
         } finally {
             devices.close();
-        }
-    }
-
-    private static DatagramChannel channelFor(DatagramSocket socket) {
-        DatagramChannel channel = mock(DatagramChannel.class);
-        when(channel.socket()).thenReturn(socket);
-        return channel;
-    }
-
-    private static final class LoopbackBind extends DatagramSocket {
-        private final boolean reject;
-        private String requestedIp;
-
-        LoopbackBind(boolean reject) throws SocketException {
-            super((SocketAddress) null);
-            this.reject = reject;
-        }
-
-        @Override public void bind(SocketAddress address) throws SocketException {
-            InetSocketAddress target = (InetSocketAddress) address;
-            requestedIp = target.getAddress().getHostAddress();
-            if (reject) throw new BindException("fixture port conflict");
-            super.bind(new InetSocketAddress("127.0.0.1", target.getPort()));
         }
     }
 
