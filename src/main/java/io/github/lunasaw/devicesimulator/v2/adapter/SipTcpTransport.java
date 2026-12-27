@@ -4,6 +4,7 @@ import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetAddress;
@@ -18,12 +19,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * RFC 3261 SIP-over-TCP streaming framer, connection lifecycle, multi-client server,
@@ -583,31 +586,7 @@ final class SipTcpTransport {
                 existing = currentConnection();
                 if (existing != null) return existing;
 
-                if (!registry.policy().isHostAllowed(remoteHost) || remotePort < 1 || remotePort > 65535) {
-                    throw V2Exception.targetDenied("SIP TCP 目标地址未获部署授权");
-                }
-
-                Socket sock = new Socket();
-                try {
-                    if (sourcePort > 0) {
-                        // A simulator with one fixed outbound endpoint reuses the same four-tuple after
-                        // unregister/restart. Retire the old connection without leaving it in TIME_WAIT.
-                        sock.setReuseAddress(true);
-                        sock.setSoLinger(true, 0);
-                        InetAddress source = shouldBindLocal(bindIp, remoteHost) ? InetAddress.getByName(bindIp) : null;
-                        sock.bind(new InetSocketAddress(source, sourcePort));
-                    } else if (shouldBindLocal(bindIp, remoteHost)) {
-                        sock.bind(new InetSocketAddress(InetAddress.getByName(bindIp), 0));
-                    }
-                    sock.setTcpNoDelay(true);
-                    sock.setKeepAlive(true);
-                    sock.connect(new InetSocketAddress(InetAddress.getByName(remoteHost), remotePort), connectTimeoutMs);
-                } catch (IOException | RuntimeException ex) {
-                    closeQuietly(sock);
-                    if (ex instanceof IOException io) throw io;
-                    throw new IOException("SIP TCP connect failed", ex);
-                }
-
+                Socket sock = connectSocket(Socket::new);
                 long epoch = epochSeq.incrementAndGet();
                 String cid = "tcp-cli-" + ownerId + "-g" + ownerGeneration + "-e" + epoch;
                 TcpConnection conn = new TcpConnection(cid, ownerGeneration, epoch, sock, registry);
@@ -634,6 +613,53 @@ final class SipTcpTransport {
                         this::handleConnectionClosed,
                         "v2-sip-tcp-rx-" + cid);
                 return conn;
+            }
+        }
+
+        Socket connectSocket(Supplier<Socket> factory) throws IOException {
+            if (!registry.policy().isHostAllowed(remoteHost) || remotePort < 1 || remotePort > 65535) {
+                throw V2Exception.targetDenied("SIP TCP 目标地址未获部署授权");
+            }
+
+            boolean fixed = sourcePort > 0;
+            boolean bindLocal = shouldBindLocal(bindIp, remoteHost);
+            var local = new InetSocketAddress(bindLocal ? InetAddress.getByName(bindIp) : null, Math.max(0, sourcePort));
+            var peer = new InetSocketAddress(InetAddress.getByName(remoteHost), remotePort);
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(connectTimeoutMs);
+            for (int delayMs = 2; ; delayMs *= 2) {
+                Socket sock = factory.get();
+                boolean connected = false;
+                try {
+                    if (fixed) {
+                        sock.setReuseAddress(true);
+                        sock.setSoLinger(true, 0);
+                    }
+                    if (fixed || bindLocal) sock.bind(local);
+                    sock.setTcpNoDelay(true);
+                    sock.setKeepAlive(true);
+                    try {
+                        int remainingMs = (int) TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                        sock.connect(peer, Math.max(1, remainingMs));
+                        connected = true;
+                        return sock;
+                    } catch (BindException retiring) {
+                        // After a successful bind, Linux can still reject connect while the old
+                        // reader releases the same four-tuple. Never retry a failed bind or change ports.
+                        if (!fixed || delayMs > 32 || deadline - System.nanoTime() <= TimeUnit.MILLISECONDS.toNanos(delayMs)) {
+                            throw retiring;
+                        }
+                    }
+                } catch (RuntimeException ex) {
+                    throw new IOException("SIP TCP connect failed", ex);
+                } finally {
+                    if (!connected) closeQuietly(sock);
+                }
+                try {
+                    TimeUnit.MILLISECONDS.sleep(delayMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("SIP TCP reconnect interrupted");
+                }
             }
         }
 

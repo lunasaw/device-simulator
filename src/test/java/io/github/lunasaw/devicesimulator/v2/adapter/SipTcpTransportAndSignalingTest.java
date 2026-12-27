@@ -27,8 +27,11 @@ import javax.sip.message.Response;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.BindException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -620,6 +623,44 @@ class SipTcpTransportAndSignalingTest {
             }
             assertThat(app.peers().registrations(SCENE, tcpUpperId)).isEmpty();
         }
+    }
+
+    @Test
+    void fixedPortRetriesOnlyTransientConnectConflict() throws Exception {
+        Properties options = new Properties();
+        var registry = new LoopbackProtocolRegistry(new DeploymentPolicy(options), options, null);
+        var attempts = new ArrayList<Socket>();
+        try (var server = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            int source = findFreePort();
+            try (var client = new SipTcpTransport.SipTcpClient("handoff", "127.0.0.1", source, "127.0.0.1",
+                         server.getLocalPort(), 1L, registry, SipTcpTransport.DEFAULT_MAX_FRAME_BYTES, 500, (c, f) -> {}, null)) {
+                try (Socket connected = client.connectSocket(() -> {
+                    Socket next = new Socket() {
+                        @Override public void connect(SocketAddress endpoint, int timeout) throws IOException {
+                            assertThat(getLocalPort()).isEqualTo(source);
+                            assertThat(((InetSocketAddress) endpoint).getPort()).isEqualTo(server.getLocalPort());
+                            if (attempts.size() == 1) throw new BindException("previous connection still closing");
+                            super.connect(endpoint, timeout);
+                        }
+                    };
+                    attempts.add(next);
+                    return next;
+                })) {
+                    assertThat(connected.isConnected()).isTrue();
+                    assertThat(attempts).hasSize(2);
+                    assertThat(attempts.get(0).isClosed()).isTrue();
+                }
+                AtomicInteger bindCalls = new AtomicInteger();
+                assertThatThrownBy(() -> client.connectSocket(() -> new Socket() {
+                    @Override public void bind(SocketAddress endpoint) throws IOException {
+                        bindCalls.incrementAndGet();
+                        throw new BindException("port in use");
+                    }
+                })).isInstanceOf(BindException.class).hasMessage("port in use");
+                assertThat(bindCalls).hasValue(1);
+            }
+        }
+        assertThat(registry.openSocketCount()).isZero();
     }
 
     @Test
