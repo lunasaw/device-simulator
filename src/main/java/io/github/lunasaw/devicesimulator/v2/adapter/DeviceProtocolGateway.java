@@ -38,6 +38,120 @@ public interface DeviceProtocolGateway {
         }
     }
 
+    /** Inbound SIP INVITE accepted into NEGOTIATING (pre-ACK). */
+    record InboundInviteEvent(
+            String deviceId,
+            String bindingId,
+            String peerId,
+            long deviceGeneration,
+            boolean externalUpper,
+            String dialogKey,
+            String callId,
+            String fromTag,
+            String toTag,
+            String channelId,
+            String channelGbId,
+            String mediaType,
+            String stream,
+            String transport,
+            boolean signalOnly,
+            long ssrc,
+            String remoteHost,
+            int remotePort,
+            String mediaHost,
+            int mediaPort,
+            String rawRedacted
+    ) {}
+
+    /** Inbound SIP ACK confirming dialog -> ACTIVE and starting real media sending. */
+    record InboundAckEvent(
+            String deviceId,
+            String bindingId,
+            String peerId,
+            long deviceGeneration,
+            boolean externalUpper,
+            String dialogKey,
+            String callId,
+            String fromTag,
+            String toTag,
+            String channelId,
+            String rawRedacted
+    ) {}
+
+    /** Real sender packet/byte counters measured on outbound RTP sends of an inbound dialog. */
+    record InboundSenderStats(
+            String deviceId,
+            String dialogKey,
+            long deviceGeneration,
+            long sentPackets,
+            long sentBytes,
+            long elapsedMs
+    ) {}
+
+    /** Inbound SIP CANCEL (early in NEGOTIATING) or ACK timeout ending reservation. */
+    record InboundCancelEvent(
+            String deviceId,
+            String bindingId,
+            String peerId,
+            long deviceGeneration,
+            boolean externalUpper,
+            String dialogKey,
+            String callId,
+            String reason,
+            String rawRedacted
+    ) {}
+
+    /** Inbound SIP BYE or local teardown (UNREGISTER / DEVICE_STOPPED / REVOKED / TEARDOWN) ending dialog. */
+    record InboundByeEvent(
+            String deviceId,
+            String bindingId,
+            String peerId,
+            long deviceGeneration,
+            boolean externalUpper,
+            String dialogKey,
+            String callId,
+            boolean remoteInitiated,
+            String reason,
+            long sentPackets,
+            long sentBytes,
+            long elapsedMs,
+            String rawRedacted
+    ) {}
+
+    /** Verified inbound SIP MESSAGE (Query / Control) from an authorized registered binding. */
+    record InboundMessageEvent(
+            String deviceId,
+            String bindingId,
+            String peerId,
+            long deviceGeneration,
+            boolean externalUpper,
+            String root,
+            String cmdType,
+            String sn,
+            String targetGbId,
+            String channelId,
+            int sipStatus,
+            String remoteHost,
+            int remotePort,
+            String rawRedacted
+    ) {}
+
+    /** Verified inbound SIP SUBSCRIBE from an authorized registered binding. */
+    record InboundSubscribeEvent(
+            String deviceId,
+            String bindingId,
+            String peerId,
+            long deviceGeneration,
+            boolean externalUpper,
+            String callId,
+            String eventType,
+            int expiresSeconds,
+            int sipStatus,
+            String remoteHost,
+            int remotePort,
+            String rawRedacted
+    ) {}
+
     /** Read/write bridge back to V2 DeviceService and PhysicalStateService so both protocols share one physical state. */
     interface DeviceStateBridge {
         ObjectNode deviceView(String deviceId);
@@ -48,6 +162,18 @@ public interface DeviceProtocolGateway {
         boolean isChannelGranted(String deviceId, String peerId, String channelId);
         List<ObjectNode> archiveSegments(String deviceId, String channelId, String fromIso, String toIso);
         boolean isFaultActive(String deviceId, String channelId, String faultType);
+
+        default void onInboundInvite(InboundInviteEvent event) {}
+        default void onInboundAck(InboundAckEvent event) {}
+        default void onInboundSenderProgress(InboundSenderStats stats) {}
+        default void onInboundCancel(InboundCancelEvent event) {}
+        default void onInboundBye(InboundByeEvent event) {}
+        default void onInboundMessage(InboundMessageEvent event) {}
+        default void onInboundSubscribe(InboundSubscribeEvent event) {}
+    }
+
+    default boolean stopInboundDialog(String deviceId, String dialogKey, long generation) {
+        return false;
     }
 
     void startProtocol(String deviceId, String protocol, ObjectNode activeConfig, long generation);

@@ -344,6 +344,20 @@ public final class DeploymentPolicy {
         }
     }
 
+    public void validateGbAddress(String ip, int port) {
+        if (!Ipv4Literal.matches(ip)) {
+            throw V2Exception.invalidInput("国标地址必须为合法 IPv4", "/address/ip");
+        }
+        if (port < 1 || port > 65535) {
+            throw V2Exception.invalidInput("国标端口超出范围", "/address/port");
+        }
+        if (!isHostAllowed(ip)) {
+            throw new V2Exception(403, "TARGET_DENIED", "国标直连地址未获部署授权", "AUTH",
+                    false, "核对部署允许访问范围（禁止 0.0.0.0 及未获准地址）", "NONE",
+                    "/address/ip", null, null, null, null, null);
+        }
+    }
+
     public boolean isHostAllowed(String ip) {
         // Only canonical dotted IPv4. Never use DNS to decide whether a target is local.
         if (!Ipv4Literal.matches(ip)) return false;

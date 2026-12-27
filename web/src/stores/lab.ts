@@ -78,7 +78,9 @@ export const useLabStore = defineStore('lab', () => {
   const lastOptions = ref<LabRefreshOptions>({});
   let timelineKey = '';
   let timelineReqSeq = 0;
+  let timelineAbort: AbortController | null = null;
   let labsReqSeq = 0;
+  let labsAbort: AbortController | null = null;
   const MAX_TIMELINE_EVENTS = 500;
 
   const activeTab = computed(() => tabs.value.find((t) => t.lab.labId === activeLabId.value) || null);
@@ -112,9 +114,13 @@ export const useLabStore = defineStore('lab', () => {
     const key = [scene, labId || '', opts.includeHeartbeat ? 'hb' : ''].join('|');
     const incremental = key === timelineKey && timelineMeta.value.nextAfter > 0;
     const reqSeq = ++timelineReqSeq;
+    timelineAbort?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    timelineAbort = controller;
     const tlRes = await ds2Api
       .timeline<DS2TimelineResponse>({
         pathParams: { sceneId: scene },
+        signal: controller?.signal,
         query: {
           labId,
           includeHeartbeat: opts.includeHeartbeat ? true : undefined,
@@ -123,7 +129,8 @@ export const useLabStore = defineStore('lab', () => {
         },
       })
       .catch(() => null);
-    if (!tlRes || reqSeq !== timelineReqSeq) return;
+    if (timelineAbort === controller) timelineAbort = null;
+    if (!tlRes || reqSeq !== timelineReqSeq || controller?.signal.aborted) return;
     const items = tlRes.items || [];
     events.value = (incremental ? [...events.value, ...items] : items).slice(-MAX_TIMELINE_EVENTS);
     timelineKey = key;
@@ -138,6 +145,9 @@ export const useLabStore = defineStore('lab', () => {
   async function loadSceneLabs(scene: string, opts: LabRefreshOptions = lastOptions.value, focus?: string): Promise<void> {
     if (!scene) return;
     const request = ++labsReqSeq;
+    labsAbort?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    labsAbort = controller;
     if (scene !== sceneId.value || opts.viewId !== lastOptions.value.viewId) {
       sessions.value = [];
       tabs.value = [];
@@ -146,18 +156,21 @@ export const useLabStore = defineStore('lab', () => {
       events.value = [];
       timelineKey = '';
       timelineReqSeq += 1;
+      timelineAbort?.abort();
+      timelineAbort = null;
       timelineMeta.value = { earliestSeq: 0, lastSeq: 0, nextAfter: 0 };
     }
     lastOptions.value = opts;
     const [labRes, sessRes] = await Promise.all([
       ds2Api
-        .labs<DS2ListResponse<DS2Lab>>({ pathParams: { sceneId: scene }, query: { viewId: opts.viewId, limit: 200 } })
+        .labs<DS2ListResponse<DS2Lab>>({ pathParams: { sceneId: scene }, query: { viewId: opts.viewId, limit: 200 }, signal: controller?.signal })
         .catch(() => ({ items: [] as DS2Lab[] })),
       ds2Api
-        .sessions<DS2ListResponse<DS2Session>>({ pathParams: { sceneId: scene }, query: { limit: 200 } })
+        .sessions<DS2ListResponse<DS2Session>>({ pathParams: { sceneId: scene }, query: { limit: 200 }, signal: controller?.signal })
         .catch(() => ({ items: [] as DS2Session[] })),
     ]);
-    if (request !== labsReqSeq) return;
+    if (labsAbort === controller) labsAbort = null;
+    if (request !== labsReqSeq || controller?.signal.aborted) return;
     const openLabs = (labRes.items || []).filter((lab) => !lab.closedAt && lab.sceneId === scene
       && (!opts.viewId || lab.viewId === opts.viewId));
     for (const lab of openLabs) upsertTab(lab);

@@ -84,13 +84,34 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     private Observation runGbSession(SessionContext ctx, boolean signalOnly, String type) {
         long startNs = System.nanoTime();
         var upper = ctx.peerId() == null ? null : registry.upperController(ctx.peerId());
+        var upperPeer = ctx.peerId() == null ? null : registry.peer(ctx.peerId());
         var device = ctx.deviceId() == null ? null : registry.gbDevice(ctx.deviceId());
-        if (upper == null || device == null || registry.isNetworkDown(ctx.deviceId())
-                || !upper.isDeviceRegistered(device.gbIdFor(ctx.peerId()))) {
+        if (upper == null) {
             return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
         }
-        String channel = resolveChannelGbId(ctx);
+        String deviceGbId;
+        String channel;
+        if (device != null) {
+            if (registry.isNetworkDown(ctx.deviceId())) {
+                return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
+            }
+            deviceGbId = device.gbIdFor(ctx.peerId());
+            if (!upper.isDeviceRegistered(deviceGbId)) {
+                return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
+            }
+            channel = resolveChannelGbId(ctx);
+        } else {
+            deviceGbId = resolveExternalDeviceGbId(ctx);
+            if (deviceGbId == null || !upper.isDeviceRegistered(deviceGbId)) {
+                return signalFailed("UNREACHABLE", "设备或上级未就绪，或设备没有有效注册", signalOnly);
+            }
+            channel = resolveExternalChannelGbId(ctx);
+        }
         if (channel == null) return signalFailed("PRECONDITION", "缺少授权的国标通道编码", signalOnly);
+        String rxBindIp = resolveReceiverBindIp(upperPeer);
+        if (rxBindIp == null) {
+            return signalFailed("TARGET_DENIED", "接收端绑定地址未获部署授权", signalOnly);
+        }
         boolean sub = ctx.mediaInput() != null && "SUB".equals(ctx.mediaInput().path("stream").asText());
         long ssrc = ThreadLocalRandom.current().nextInt(100000, 99999999);
         List<WireStep> steps = new CopyOnWriteArrayList<>();
@@ -100,23 +121,30 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
         boolean owned = false;
         try {
             if (!signalOnly) {
-                socket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+                socket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName(rxBindIp), 0));
                 registry.onSocketOpened();
                 socket.setSoTimeout(150);
                 socket.setReceiveBufferSize(256 * 1024);
             }
-            invite = upper.inviteLive(device.gbIdFor(ctx.peerId()), channel, signalOnly ? 0 : socket.getLocalPort(), ssrc,
-                    ctx.transport(), type + (sub ? ":SUB" : ":MAIN"), Math.min(2000, ctx.observationMs()), steps::add);
+            int rxPort = signalOnly ? 0 : socket.getLocalPort();
+            String mediaMode = type + (sub ? ":SUB" : ":MAIN");
+            int inviteTimeout = Math.min(2000, ctx.observationMs());
+            invite = device == null
+                    ? upper.inviteLease(ctx.leaseId(), deviceGbId, channel, rxPort, ssrc,
+                            ctx.transport(), mediaMode, inviteTimeout, steps::add)
+                    : upper.inviteLive(deviceGbId, channel, rxPort, ssrc,
+                            ctx.transport(), mediaMode, inviteTimeout, steps::add);
             long signalMs = elapsedMs(startNs);
             if (invite == null || invite.sipStatus() != 200 || invite.dialogId() == null || invite.dialogId().isBlank()) {
                 return inviteFailed(invite, signalOnly);
             }
-            if (!"127.0.0.1".equals(invite.remoteIp()) || invite.ssrc() != ssrc
+            if (invite.remoteIp() == null || !registry.policy().isHostAllowed(invite.remoteIp())
+                    || invite.ssrc() != ssrc
                     || invite.negotiatedPt() != SyntheticMediaCodec.PS_PAYLOAD_TYPE
                     || (signalOnly ? invite.remotePort() != 0 : invite.remotePort() <= 0 || invite.remotePort() > 65535)) {
                 return signalFailed("PEER_REJECTED", "国标应答的媒体参数与本次协商不匹配", signalOnly);
             }
-            if (socket != null) socket.connect(InetAddress.getByName("127.0.0.1"), invite.remotePort());
+            if (socket != null) socket.connect(InetAddress.getByName(invite.remoteIp()), invite.remotePort());
             if (closed.get()) return signalFailed("UNREACHABLE", "媒体网关已关闭", signalOnly);
             SessionMediaBuffer buffer = signalOnly ? null : registry.registerSessionBuffer(
                     new SessionMediaBuffer(ctx.sessionId(), ctx.deviceId(), ctx.channelId(), "GB28181"));
@@ -493,6 +521,44 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     }
 
     public int activeSessionCount() { return activeSessions.size(); }
+
+    private String resolveReceiverBindIp(LoopbackProtocolRegistry.PeerEndpoint upperPeer) {
+        String bindIp = (upperPeer == null || upperPeer.bindIp() == null || upperPeer.bindIp().isBlank())
+                ? "127.0.0.1" : upperPeer.bindIp().strip();
+        try {
+            registry.policy().validateBindAddress(bindIp, "/network/bindIp");
+        } catch (V2Exception denied) {
+            return null;
+        }
+        if ("0.0.0.0".equals(bindIp)) {
+            String adv = upperPeer == null ? null : upperPeer.advertisedIp();
+            if (adv != null && !adv.isBlank() && !"0.0.0.0".equals(adv)
+                    && registry.policy().isHostAllowed(adv) && registry.policy().isLocalInterfaceIp(adv)) {
+                return adv;
+            }
+            return "0.0.0.0";
+        }
+        return bindIp;
+    }
+
+    private String resolveExternalDeviceGbId(SessionContext ctx) {
+        if (ctx.remoteGbId() != null && ctx.remoteGbId().matches("[0-9]{20}")) return ctx.remoteGbId();
+        if (ctx.deviceId() != null) {
+            ObjectNode cfg = registry.lookupPeerConfig(ctx.deviceId());
+            if (cfg != null) {
+                String gb = cfg.path("gbId").asText("");
+                if (gb.matches("[0-9]{20}")) return gb;
+            }
+            if (ctx.deviceId().matches("[0-9]{20}")) return ctx.deviceId();
+        }
+        return null;
+    }
+
+    private String resolveExternalChannelGbId(SessionContext ctx) {
+        if (ctx.channelGbId() != null && ctx.channelGbId().matches("[0-9]{20}")) return ctx.channelGbId();
+        if (ctx.channelId() != null && ctx.channelId().matches("[0-9]{20}")) return ctx.channelId();
+        return null;
+    }
 
     private String resolveChannelGbId(SessionContext ctx) {
         var bridge = registry.stateBridge();

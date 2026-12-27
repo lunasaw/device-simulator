@@ -1,4 +1,4 @@
-import type { DS2Peer, DS2Relation, DS2Target } from '@/api/types';
+import type { DS2Peer, DS2Registration, DS2Relation, DS2Target } from '@/api/types';
 import { readPeerId, readPeerRole, readPeerSource } from '@/components/deviceCreateContract';
 import type { Upper } from './peerConfig';
 
@@ -45,17 +45,48 @@ export function entryForPeer(peer: DS2Peer, peers: DS2Peer[], relations: DS2Rela
   return query;
 }
 
+export function entryForRegistration(
+  sceneId: string,
+  upperPeerId: string,
+  r: DS2Registration,
+  managedRole: 'GB_DEVICE' | 'GB_LOWER',
+  channelId?: string,
+) {
+  const target = r.target;
+  const leaseId = r.leaseId || r.state.leaseId;
+  const upperGeneration = r.upperGeneration ?? r.state.upperGeneration;
+  const query: Record<string, string> = {
+    sceneId,
+    protocol: 'GB28181',
+    peerId: upperPeerId,
+    controllerPeerId: upperPeerId,
+    role: 'GB_UPPER',
+    [target.kind === 'DEVICE' ? 'deviceId' : 'managedPeerId']: target.id!,
+    bindingId: r.state.bindingId,
+    managedRole,
+  };
+  if (leaseId) query.leaseId = leaseId;
+  if (r.state.generation != null) query.generation = String(r.state.generation);
+  if (upperGeneration != null) query.upperGeneration = String(upperGeneration);
+  if (r.runId) query.runId = r.runId;
+  if (r.origin === 'DYNAMIC_EXTERNAL' || r.origin === 'EXTERNAL_PEER') query.origin = r.origin;
+  if (channelId) query.channelId = channelId;
+  return query;
+}
+
 export function entryForRelation(rel: DS2Relation) {
   const { managed, controller } = sides(rel.pair);
   if (controller?.kind !== 'PEER' || !controller.id || !managed?.id ||
     !['DEVICE', 'PEER'].includes(managed.kind) || !rel.pair.protocol || !rel.eligible ||
-    rel.state === 'EXPIRED' || rel.origin === 'DYNAMIC_EXTERNAL' || (rel.leaseId && rel.source !== 'LOCAL')) return;
+    rel.state === 'EXPIRED') return;
+  if (rel.origin === 'DYNAMIC_EXTERNAL' && (!rel.resolvedRole || !rel.leaseId)) return;
   return {
     protocol: rel.pair.protocol, relationId: rel.relationId, peerId: controller.id,
     role: rel.pair.protocol === 'ONVIF' ? 'ONVIF_CLIENT' : 'GB_UPPER', controllerPeerId: controller.id,
     [managed.kind === 'DEVICE' ? 'deviceId' : 'managedPeerId']: managed.id,
     ...(rel.leaseId && { sceneId: controller.sceneId, bindingId: rel.bindingId, leaseId: rel.leaseId,
       runId: rel.runId, upperGeneration: rel.upperGeneration?.toString(), managedRole: rel.resolvedRole }),
+    ...(rel.origin === 'DYNAMIC_EXTERNAL' || rel.origin === 'EXTERNAL_PEER' ? { origin: rel.origin } : {}),
     channelId: rel.pair.channelId || managed.channelId, profileToken: rel.pair.profileToken as string | undefined,
   };
 }

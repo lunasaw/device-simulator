@@ -23,10 +23,21 @@ export function loadRelations(sceneId: string) {
   }));
 }
 
-export function loadRegistrations(sceneId: string, peerId: string, bindingId: string) {
+export function loadRegistrations(sceneId: string, peerId: string, bindingId?: string) {
   return allPages(cursor => ds2Api.registrations<DS2ListResponse<DS2Registration>>({
-    pathParams: { sceneId, peerId }, query: { bindingId, cursor, limit: 200 },
+    pathParams: { sceneId, peerId }, query: { ...(bindingId ? { bindingId } : {}), cursor, limit: 200 },
   }));
+}
+
+export async function loadUpperRegistrations(sceneId: string, peers: DS2Peer[]) {
+  const uppers = peers.filter(p => p.active?.source === 'LOCAL' && p.active?.role === 'GB_UPPER');
+  const pages = await Promise.all(
+    uppers.map(p => {
+      const id = peerIdOf(p);
+      return id ? loadRegistrations(sceneId, id).catch(() => [] as DS2Registration[]) : Promise.resolve([] as DS2Registration[]);
+    }),
+  );
+  return pages.flat();
 }
 
 // The rc.4 lists return state rows. Old offline transports already supply the

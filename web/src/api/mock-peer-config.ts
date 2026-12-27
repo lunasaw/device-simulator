@@ -126,7 +126,14 @@ function legacyDigest(input: Json, old?: Json) {
   return !!old && (input.gbId ?? old.gbId) === old.gbId && security.every(key => input[key] === old[key]);
 }
 
-export function peerConfig(input: Json, peers: DS2Peer[], devices: DS2Device[], ordinal: number, old?: Json): Json {
+export function peerConfig(
+  input: Json,
+  peers: DS2Peer[],
+  devices: DS2Device[],
+  ordinal: number,
+  old?: Json,
+  opts?: { allowRegistrationRef?: boolean },
+): Json {
   const p = old ? '/config' : '';
   check(input && typeof input === 'object', p || '/');
   const { role, source, name, password, clearPassword, ...rest } = input;
@@ -158,7 +165,18 @@ export function peerConfig(input: Json, peers: DS2Peer[], devices: DS2Device[], 
   }
   if (!local) {
     check([cfg.address, cfg.targetRef, cfg.upperPeerId].filter(v => v !== undefined).length === 1, p + '/targetRef');
-    if (cfg.registrationRef !== undefined) throw new Refusal(410, 'EXPIRED', '本次离线运行没有对应的动态租约');
+    if (cfg.registrationRef !== undefined) {
+      check(!old && cfg.upperPeerId !== undefined && ['GB_DEVICE', 'GB_LOWER'].includes(role), p + '/registrationRef');
+      const ref = cfg.registrationRef;
+      fields(ref, ['target', 'runId', 'upperGeneration', 'leaseId'], p + '/registrationRef');
+      fields(ref.target, ['kind', 'id', 'sceneId', 'generation', 'bindingId', 'peerId', 'protocol'], p + '/registrationRef/target');
+      check(ref.target.kind === 'PEER' && isId(ref.target.id) && isId(ref.target.sceneId), p + '/registrationRef/target');
+      if (ref.target.protocol !== undefined) check(ref.target.protocol === 'GB28181', p + '/registrationRef/target/protocol');
+      if (ref.target.generation !== undefined) check(Number.isInteger(ref.target.generation) && ref.target.generation >= 1, p + '/registrationRef/target/generation');
+      check(isId(ref.runId) && Number.isInteger(ref.upperGeneration) && ref.upperGeneration >= 1 && isId(ref.leaseId), p + '/registrationRef');
+      if (!opts?.allowRegistrationRef) throw new Refusal(410, 'EXPIRED', '本次离线运行没有对应的动态租约');
+      delete cfg.registrationRef;
+    }
     if (cfg.upperPeerId !== undefined) {
       check(['GB_DEVICE', 'GB_LOWER'].includes(role) && isGb(cfg.gbId), p + '/upperPeerId');
       const owner = found(peers.find(item => item.status.peerId === cfg.upperPeerId));
@@ -168,8 +186,8 @@ export function peerConfig(input: Json, peers: DS2Peer[], devices: DS2Device[], 
     } else {
       const addr = cfg.address;
       check(role !== 'ONVIF_CLIENT' && addr, p + '/address');
-      loopback(addr.ip, p + '/address/ip');
       fields(addr, gb ? ['ip', 'port'] : ['ip', 'port', 'scheme', 'path'], p + '/address');
+      loopback(addr.ip, p + '/address/ip');
       check(port(addr.port), p + '/address/port');
       if (!gb) {
         check(['HTTP', 'HTTPS'].includes(addr.scheme), p + '/address/scheme');

@@ -150,8 +150,11 @@ class PeerAdmissionTest extends PeerConfigFixture {
         open();
         denied(upper().put("version", "2011"), 422, "UNSUPPORTED");
         denied(upper().set("network", network("127.0.0.1", 10018).put("transport", "TCP")), 422, "UNSUPPORTED");
-        denied(upper().put("source", "EXTERNAL").set("address", obj().put("ip", "127.0.0.1").put("port", 5060)),
-                422, "UNSUPPORTED");
-        denied(upper().put("source", "EXTERNAL").put("role", "GB_DEVICE").put("upperPeerId", "P1"), 422, "UNSUPPORTED");
+        denied(upper().put("source", "EXTERNAL").put("transport", "TCP")
+                .set("address", obj().put("ip", "127.0.0.1").put("port", 5060)), 422, "UNSUPPORTED");
+        denied(upper().put("source", "EXTERNAL").set("address", obj().put("ip", "0.0.0.0").put("port", 5060)),
+                403, "TARGET_DENIED");
+        denied(upper().put("source", "EXTERNAL").put("role", "GB_DEVICE").put("upperPeerId", "P1"),
+                422, "MISSING_REFERENCE");
     }
 }

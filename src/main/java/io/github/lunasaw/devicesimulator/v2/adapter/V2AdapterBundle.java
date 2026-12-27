@@ -3,6 +3,7 @@ package io.github.lunasaw.devicesimulator.v2.adapter;
 import io.github.lunasaw.devicesimulator.v2.runtime.DeploymentPolicy;
 import io.github.lunasaw.devicesimulator.v2.runtime.LogRingBuffer;
 
+import java.time.Clock;
 import java.util.Properties;
 
 /**
@@ -39,10 +40,14 @@ public final class V2AdapterBundle implements AutoCloseable {
     }
 
     public static V2AdapterBundle loopback(DeploymentPolicy policy, Properties props, LogRingBuffer logBuffer) {
+        return loopback(policy, props, logBuffer, Clock.systemUTC());
+    }
+
+    public static V2AdapterBundle loopback(DeploymentPolicy policy, Properties props, LogRingBuffer logBuffer, Clock clock) {
         LoopbackProtocolRegistry reg = new LoopbackProtocolRegistry(policy, props, logBuffer);
         return new V2AdapterBundle(Mode.LOOPBACK, reg,
                 new LoopbackDeviceProtocolGateway(reg),
-                new LoopbackPeerProtocolGateway(reg),
+                new LoopbackPeerProtocolGateway(reg, clock == null ? Clock.systemUTC() : clock),
                 new LoopbackPreviewStreamGateway(reg),
                 new LoopbackMediaSessionGateway(reg));
     }

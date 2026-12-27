@@ -3,18 +3,32 @@ package io.github.lunasaw.devicesimulator.v2.adapter;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import gov.nist.javax.sip.message.SIPMessage;
+import gov.nist.javax.sip.parser.StringMsgParser;
 import io.github.lunasaw.devicesimulator.v2.V2Application;
 import io.github.lunasaw.devicesimulator.v2.http.OpenApiCatalog;
 import io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidator;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.sip.common.entity.FromDevice;
+import io.github.lunasaw.sip.common.entity.ToDevice;
+import io.github.lunasaw.sip.common.transmit.request.SipRequestBuilderFactory;
+import io.github.lunasaw.sip.common.utils.SipRequestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.sip.header.CSeqHeader;
+import javax.sip.header.CallIdHeader;
+import javax.sip.header.ToHeader;
+import javax.sip.header.ViaHeader;
+import javax.sip.message.Request;
+import javax.sip.message.Response;
+import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -22,6 +36,11 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Properties;
+import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -45,15 +64,20 @@ class V2LoopbackProtocolClosedLoopTest {
 
     @Test
     void gb28181MultiUpperRegisterCatalogPtzAlarmManualOffLiveStopTimeoutSignalOnlyAndCascade(@TempDir Path dir) throws Exception {
-        Properties props = new Properties();
-        props.setProperty("gb.extplat.host", "127.0.0.1");
-        props.setProperty("gb.extplat.port", "59999");
-
+        String extServerId = "34020000002000009999";
+        Path extPwFile = Files.writeString(dir.resolve("extplat.pass"), "ext-secret-123\n");
         OpenApiCatalog catalog = OpenApiCatalog.load();
         OpenApiSchemaValidator validator = new OpenApiSchemaValidator(catalog);
 
         LoopbackProtocolRegistry reg;
-        try (V2Application app = V2Application.withLoopbackAdapters(dir, "run-gb", "tok-gb", "pg-gb", false, props)) {
+        try (var extStub = new LoopbackExternalUpperStub(extServerId)) {
+            Properties props = new Properties();
+            props.setProperty("gb.extplat.host", "127.0.0.1");
+            props.setProperty("gb.extplat.port", String.valueOf(extStub.port()));
+            props.setProperty("gb.extplat.serverId", extServerId);
+            props.setProperty("gb.extplat.passwordFile", extPwFile.toString());
+
+            try (V2Application app = V2Application.withLoopbackAdapters(dir.resolve("state"), "run-gb", "tok-gb", "pg-gb", false, props)) {
             reg = app.adapterBundle().registry();
             var peerGw = (LoopbackPeerProtocolGateway) app.adapterBundle().peerGateway();
 
@@ -229,6 +253,11 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(reg.openSocketCount()).isEqualTo(previousSockets);
             assertThat(app.labs().extract("S1", extLab, StrictJson.obj().put("scope", "ALL")).path("steps")).isEmpty();
 
+            // 10b (§8.3 Phase 2A). Real external inbound INVITE + ACK + BYE produces EXTERNAL_INBOUND session,
+            // real sender counters, UNAVAILABLE receiverObservation, omitted receiver, UNCONFIRMED receiver stages,
+            // PLATFORM/EXTERNAL extract step, and clean RELEASED + socket release on BYE.
+            verifySection83InboundInviteAndBye(app, reg, extStub, extUp, playBody, catalog, validator);
+
             // 11. Cascade GB_LOWER registers to GB_UPPER with real Digest auth & unregisters cleanly
             ObjectNode lowerCfg = StrictJson.obj().put("name", "级联下级平台").put("source", "LOCAL").put("role", "GB_LOWER");
             lowerCfg.putArray("uppers").add(StrictJson.obj().put("peerId", up1));
@@ -247,6 +276,7 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(app.peers().getPeer("S1", lowerId).path("status").path("bindings").get(0).path("state").asText())
                     .isEqualTo("MANUAL_OFF");
             assertThat(peerGw.upperRegisteredCount(up1)).isZero();
+            }
         }
         // After try-with-resources V2Application.close(): zero leaked sockets & endpoints!
         assertThat(reg.openSocketCount()).isZero();
@@ -971,6 +1001,115 @@ class V2LoopbackProtocolClosedLoopTest {
         }
     }
 
+    @Test
+    void externalUpperRoleMismatchAndRealInboundInviteAckBye(@TempDir Path dir) throws Exception {
+        String extServerId = "34020000002000009998";
+        Path extPwFile = Files.writeString(dir.resolve("extplat83.pass"), "ext-secret-83\n");
+        OpenApiCatalog catalog = OpenApiCatalog.load();
+        OpenApiSchemaValidator validator = new OpenApiSchemaValidator(catalog);
+        LoopbackProtocolRegistry reg;
+        try (var extStub = new LoopbackExternalUpperStub(extServerId)) {
+            Properties props = new Properties();
+            props.setProperty("gb.extplat.host", "127.0.0.1");
+            props.setProperty("gb.extplat.port", String.valueOf(extStub.port()));
+            props.setProperty("gb.extplat.serverId", extServerId);
+            props.setProperty("gb.extplat.passwordFile", extPwFile.toString());
+
+            try (V2Application app = V2Application.withLoopbackAdapters(dir.resolve("state"), "run-83", "tok-83", "pg-83", false, props)) {
+                reg = app.adapterBundle().registry();
+                String extUp = app.peers().createPeerDirectly("S1", StrictJson.obj()
+                        .put("name", "外部不可观测上级").put("source", "EXTERNAL").put("role", "GB_UPPER")
+                        .put("targetRef", "extplat"), false);
+                ObjectNode playBody = StrictJson.obj().put("observationMs", 1500).put("transport", "UDP");
+                playBody.set("media", StrictJson.obj().put("type", "LIVE").put("stream", "MAIN"));
+                verifySection83InboundInviteAndBye(app, reg, extStub, extUp, playBody, catalog, validator);
+            }
+        }
+        assertThat(reg.openSocketCount()).isZero();
+        assertThat(reg.activeGbDeviceCount()).isZero();
+        assertThat(reg.activeSessionBufferCount()).isZero();
+    }
+
+    private static void verifySection83InboundInviteAndBye(V2Application app, LoopbackProtocolRegistry reg,
+                                                           LoopbackExternalUpperStub extStub, String extUp,
+                                                           ObjectNode playBody, OpenApiCatalog catalog,
+                                                           OpenApiSchemaValidator validator) throws Exception {
+        ObjectNode extDevReq = StrictJson.obj().put("name", "入站联调球机").put("templateId", "ptz")
+                .put("channelCount", 1).put("startNow", true);
+        extDevReq.putObject("overrides").putArray("uppers").add(StrictJson.obj().put("peerId", extUp));
+        String extDevId = app.devices().createDeviceDirectly("S1", extDevReq, null);
+        ObjectNode extDevView = app.devices().getDevice("S1", extDevId);
+        assertThat(extDevView.at("/status/bindings/0/state").asText()).isEqualTo("REGISTERED");
+        String extChGbId = extDevView.at("/status/bindings/0/sharedChannels/0/gbId").asText();
+        String extInbLab = app.labs().openLabDirectly("S1", "V2", gbPair("S1", extDevId, extUp, "C1"));
+
+        // §8.3 group 1: external upper view MUST reject local play with 422 ROLE_MISMATCH, zero sessions, zero sockets, empty extract
+        int previousSessions = app.labs().listAllSessions(null).size();
+        int previousSockets = reg.openSocketCount();
+        assertThatThrownBy(() -> app.labs().play(app.operations(), "play-ext-inb", "fp-playextinb", "S1", extInbLab, playBody))
+                .isInstanceOf(V2Exception.class).extracting("httpStatus", "code").containsExactly(422, "ROLE_MISMATCH");
+        assertThat(app.labs().listAllSessions(null)).hasSize(previousSessions);
+        assertThat(reg.openSocketCount()).isEqualTo(previousSockets);
+        assertThat(app.labs().extract("S1", extInbLab, StrictJson.obj().put("scope", "ALL")).path("steps")).isEmpty();
+
+        // §8.3 group 2: real external inbound INVITE + ACK + BYE
+        try (DatagramSocket extRtpRx = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))) {
+            extRtpRx.setSoTimeout(2000);
+            int devSipPort = reg.gbDevice(extDevId).sipPort();
+            String inbCallId = "ext-inb-83-" + UUID.randomUUID() + "@127.0.0.1";
+            Response invResp = extStub.sendInvite("127.0.0.1", devSipPort, extChGbId, "127.0.0.1",
+                    extRtpRx.getLocalPort(), inbCallId, "ext-from-83", "0100008301");
+            assertThat(invResp.getStatusCode()).isEqualTo(200);
+            String toTag = ((ToHeader) invResp.getHeader(ToHeader.NAME)).getTag();
+
+            extStub.sendAck("127.0.0.1", devSipPort, extChGbId, inbCallId, "ext-from-83", toTag, 1L);
+            DatagramPacket rxPkt = new DatagramPacket(new byte[2048], 2048);
+            extRtpRx.receive(rxPkt);
+            assertThat(rxPkt.getLength()).isGreaterThan(12);
+
+            ObjectNode mExt = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (System.nanoTime() < deadline) {
+                for (ObjectNode s : app.labs().listSessions("S1", null, extInbLab, null)) {
+                    if ("EXTERNAL_INBOUND".equals(s.path("initiatedBy").asText())
+                            && "ACTIVE".equals(s.path("state").asText())
+                            && s.path("sender").path("packets").asLong(0) > 0) {
+                        mExt = s;
+                        break;
+                    }
+                }
+                if (mExt != null) break;
+                Thread.sleep(25);
+            }
+            assertThat(mExt).isNotNull();
+            assertThat(validator.validate(catalog.schema("DS2Session"), mExt)).isEmpty();
+            assertThat(mExt.path("initiatedBy").asText()).isEqualTo("EXTERNAL_INBOUND");
+            assertThat(mExt.path("operationId").asText()).isNotBlank();
+            assertThat(app.operations().getOperation(mExt.path("operationId").asText()).path("initiatedBy").asText())
+                    .isEqualTo("EXTERNAL_INBOUND");
+            assertThat(mExt.path("sender").path("packets").asLong()).isGreaterThan(0);
+            assertThat(mExt.path("sender").path("bytes").asLong()).isGreaterThan(0);
+            assertUnobservableExternalReceiver(mExt);
+
+            ObjectNode extExtract = app.labs().extract("S1", extInbLab, StrictJson.obj().put("scope", "ALL"));
+            assertThat(validator.validate(catalog.schema("DS2Extract"), extExtract)).isEmpty();
+            assertThat(extExtract.path("steps")).anySatisfy(step -> {
+                assertThat(step.path("owner").asText()).isEqualTo("PLATFORM");
+                assertThat(step.path("client").asText()).isEqualTo("EXTERNAL");
+            });
+
+            Response byeResp = extStub.sendBye("127.0.0.1", devSipPort, extChGbId, inbCallId, "ext-from-83", toTag, 2L);
+            assertThat(byeResp.getStatusCode()).isEqualTo(200);
+            String mExtId = mExt.path("sessionId").asText();
+            ObjectNode mExtReleased = app.labs().getSession("S1", mExtId);
+            assertThat(mExtReleased.path("state").asText()).isEqualTo("RELEASED");
+            assertThat(mExtReleased.path("cleanup").path("local").asText()).isEqualTo("RELEASED");
+            assertThat(mExtReleased.path("cleanup").path("remote").asText()).isEqualTo("CONFIRMED");
+            assertThat(mExtReleased.path("cleanup").path("remaining")).isEmpty();
+            assertThat(reg.openSocketCount()).isEqualTo(previousSockets);
+        }
+    }
+
     private static ObjectNode gbPair(String sceneId, String deviceId, String peerId, String chId) {
         ObjectNode pair = StrictJson.obj().put("protocol", "GB28181").put("channelId", chId);
         pair.set("initiator", StrictJson.obj().put("kind", "DEVICE").put("id", deviceId).put("sceneId", sceneId));
@@ -1018,5 +1157,110 @@ class V2LoopbackProtocolClosedLoopTest {
         return StrictJson.obj().put("previewId", pvId)
                 .put("contentType", payload.contentType())
                 .put("bytesLen", payload.bytes().length);
+    }
+
+    private static final class LoopbackExternalUpperStub implements AutoCloseable {
+        private final String serverId;
+        private final DatagramSocket socket;
+        private final BlockingQueue<Response> responses = new LinkedBlockingQueue<>();
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        LoopbackExternalUpperStub(String serverId) throws Exception {
+            this.serverId = serverId;
+            this.socket = new DatagramSocket(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            Thread t = new Thread(this::loop, "closed-loop-ext-upper-" + socket.getLocalPort());
+            t.setDaemon(true);
+            t.start();
+        }
+
+        int port() { return socket.getLocalPort(); }
+
+        private void loop() {
+            byte[] buf = new byte[16384];
+            while (!closed.get() && !socket.isClosed()) {
+                try {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    socket.receive(pkt);
+                    byte[] raw = java.util.Arrays.copyOf(pkt.getData(), pkt.getLength());
+                    SIPMessage msg = new StringMsgParser().parseSIPMessage(raw, true, false, null);
+                    if (msg instanceof Response resp) {
+                        responses.offer(resp);
+                    } else if (msg instanceof Request req) {
+                        Response ok = SipRequestUtils.createResponse(200, req);
+                        ToHeader to = (ToHeader) ok.getHeader(ToHeader.NAME);
+                        if (to != null && to.getTag() == null) to.setTag("ext-srv-83");
+                        byte[] out = ok.toString().getBytes(StandardCharsets.UTF_8);
+                        socket.send(new DatagramPacket(out, out.length, pkt.getAddress(), pkt.getPort()));
+                    }
+                } catch (Exception ignored) {
+                    if (closed.get() || socket.isClosed()) break;
+                }
+            }
+        }
+
+        Response sendInvite(String devIp, int devPort, String chGbId, String rtpIp, int rtpPort,
+                            String callId, String fromTag, String ssrc) throws Exception {
+            responses.clear();
+            FromDevice from = FromDevice.getInstance(serverId, "127.0.0.1", port(), "UDP");
+            ToDevice to = ToDevice.getInstance(chGbId, devIp, devPort, "UDP");
+            String sdp = "v=0\r\n"
+                    + "o=" + serverId + " 0 0 IN IP4 " + rtpIp + "\r\n"
+                    + "s=Play\r\n"
+                    + "c=IN IP4 " + rtpIp + "\r\n"
+                    + "t=0 0\r\n"
+                    + "m=video " + rtpPort + " RTP/AVP 96\r\n"
+                    + "a=recvonly\r\n"
+                    + "a=rtpmap:96 PS/90000\r\n"
+                    + "y=" + ssrc + "\r\n";
+            Request req = SipRequestBuilderFactory.createInviteRequest(from, to, sdp,
+                    chGbId + ":0," + serverId + ":0", callId);
+            req.setRequestURI(SipRequestUtils.createSipUri(chGbId, devIp + ":" + devPort));
+            ((ViaHeader) req.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-83inv-" + UUID.randomUUID().toString().substring(0, 8));
+            ((javax.sip.header.FromHeader) req.getHeader(javax.sip.header.FromHeader.NAME)).setTag(fromTag);
+            ((CSeqHeader) req.getHeader(CSeqHeader.NAME)).setSeqNumber(1L);
+            byte[] out = req.toString().getBytes(StandardCharsets.UTF_8);
+            socket.send(new DatagramPacket(out, out.length, new InetSocketAddress(devIp, devPort)));
+            Response r = responses.poll(3, TimeUnit.SECONDS);
+            assertThat(r).as("INVITE response").isNotNull();
+            return r;
+        }
+
+        void sendAck(String devIp, int devPort, String chGbId, String callId,
+                     String fromTag, String toTag, long cseq) throws Exception {
+            FromDevice from = FromDevice.getInstance(serverId, "127.0.0.1", port(), "UDP");
+            ToDevice to = ToDevice.getInstance(chGbId, devIp, devPort, "UDP");
+            Request req = SipRequestBuilderFactory.createAckRequest(from, to, callId);
+            req.setRequestURI(SipRequestUtils.createSipUri(chGbId, devIp + ":" + devPort));
+            ((ViaHeader) req.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-83ack-" + UUID.randomUUID().toString().substring(0, 8));
+            ((javax.sip.header.FromHeader) req.getHeader(javax.sip.header.FromHeader.NAME)).setTag(fromTag);
+            ((ToHeader) req.getHeader(ToHeader.NAME)).setTag(toTag);
+            ((CSeqHeader) req.getHeader(CSeqHeader.NAME)).setSeqNumber(cseq);
+            byte[] out = req.toString().getBytes(StandardCharsets.UTF_8);
+            socket.send(new DatagramPacket(out, out.length, new InetSocketAddress(devIp, devPort)));
+        }
+
+        Response sendBye(String devIp, int devPort, String chGbId, String callId,
+                         String fromTag, String toTag, long cseq) throws Exception {
+            responses.clear();
+            FromDevice from = FromDevice.getInstance(serverId, "127.0.0.1", port(), "UDP");
+            ToDevice to = ToDevice.getInstance(chGbId, devIp, devPort, "UDP");
+            Request req = SipRequestBuilderFactory.createByeRequest(from, to, callId);
+            req.setRequestURI(SipRequestUtils.createSipUri(chGbId, devIp + ":" + devPort));
+            ((ViaHeader) req.getHeader(ViaHeader.NAME)).setBranch("z9hG4bK-83bye-" + UUID.randomUUID().toString().substring(0, 8));
+            ((javax.sip.header.FromHeader) req.getHeader(javax.sip.header.FromHeader.NAME)).setTag(fromTag);
+            ((ToHeader) req.getHeader(ToHeader.NAME)).setTag(toTag);
+            ((CSeqHeader) req.getHeader(CSeqHeader.NAME)).setSeqNumber(cseq);
+            byte[] out = req.toString().getBytes(StandardCharsets.UTF_8);
+            socket.send(new DatagramPacket(out, out.length, new InetSocketAddress(devIp, devPort)));
+            Response r = responses.poll(3, TimeUnit.SECONDS);
+            assertThat(r).as("BYE response").isNotNull();
+            return r;
+        }
+
+        @Override
+        public void close() {
+            closed.set(true);
+            socket.close();
+        }
     }
 }

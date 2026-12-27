@@ -190,20 +190,41 @@ interface RegistrationMetadata {
   leaseId?: string;
 }
 
+export interface DS2GbAddress {
+  ip: string;
+  port: number;
+}
+
+export interface DS2RegistrationRef {
+  target: {
+    kind: 'PEER';
+    id: string;
+    sceneId: string;
+    generation?: number;
+    bindingId?: string;
+    peerId?: string;
+    protocol?: 'GB28181';
+  };
+  runId: string;
+  upperGeneration: number;
+  leaseId: string;
+}
+
 export interface DS2Registration extends RegistrationMetadata {
   state: DS2Binding;
   target: DS2Target;
   authenticated: boolean;
   deviceGbId?: string;
   upperPeerId?: string;
-  remoteAddress?: { ip: string; port: number };
+  remoteAddress?: DS2GbAddress;
   transport?: string;
   expiresAt?: string;
   lastHeartbeatAt?: string;
   alarmCount?: number;
+  lastInteractionAt?: string;
   channelCount: number;
   catalogComplete?: boolean;
-  catalogChannels?: { target: DS2Target; sharedCode?: string; name?: string }[];
+  catalogChannels?: { target: DS2Target; sharedCode?: string; name?: string; online?: boolean }[];
 }
 
 export interface DS2DeviceConfig {
@@ -285,7 +306,7 @@ export interface DS2Relation extends RegistrationMetadata {
   [k: string]: unknown;
 }
 
-export interface DS2Lab {
+export interface DS2Lab extends RegistrationMetadata {
   labId: string;
   sceneId: string;
   viewId: string;
@@ -294,6 +315,9 @@ export interface DS2Lab {
     initiator?: DS2Target;
     responder?: DS2Target;
     channelId?: string;
+    managedRole?: 'GB_DEVICE' | 'GB_LOWER';
+    leaseId?: string;
+    profileToken?: string;
     [k: string]: unknown;
   };
   openedAt: string;
@@ -304,8 +328,22 @@ export interface DS2Lab {
   previewIds?: string[];
   subscriptionIds?: string[];
   relationId?: string;
-  externalView: Record<string, unknown>;
+  bindingId?: string;
+  externalView: Record<string, unknown> | string;
   externalViewUrl?: string;
+  [k: string]: unknown;
+}
+
+export interface DS2StreamCounters {
+  packets: number;
+  bytes: number;
+  kbps: number;
+  decodedFrames?: number;
+  levelDbfs?: number;
+  firstPacketAt?: string;
+  firstFrameAt?: string;
+  lossPercent?: number;
+  jitterMs?: number;
   [k: string]: unknown;
 }
 
@@ -323,10 +361,10 @@ export interface DS2Session {
   taskId?: string;
   state: string;
   stages: DS2Stage[];
-  sender?: Record<string, unknown>;
-  receiver?: Record<string, unknown>;
-  reverseSender?: Record<string, unknown>;
-  reverseReceiver?: Record<string, unknown>;
+  sender?: DS2StreamCounters;
+  receiver?: DS2StreamCounters;
+  reverseSender?: DS2StreamCounters;
+  reverseReceiver?: DS2StreamCounters;
   stream?: string;
   startedAt: string;
   endedAt?: string;
@@ -336,9 +374,15 @@ export interface DS2Session {
   issue?: DS2Issue;
   cleanup?: Record<string, unknown>;
   rate?: number;
-  audio?: Record<string, unknown>;
+  audio?: Record<string, unknown> | string;
   direction?: string;
-  receiverObservation?: string;
+  receiverObservation?: 'OBSERVED' | 'UNAVAILABLE' | 'NOT_APPLICABLE' | string;
+  initiatedBy?: 'LOCAL_CONTROLLER' | 'EXTERNAL_INBOUND';
+  mediaEngine?: 'BUILTIN' | 'ZLM';
+  tcpMode?: 'TCP_PASSIVE' | 'TCP_ACTIVE';
+  leaseId?: string;
+  upperGeneration?: number;
+  profileToken?: string;
   [k: string]: unknown;
 }
 

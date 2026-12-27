@@ -104,6 +104,13 @@ public interface PeerProtocolGateway {
         return queryPeerDetailed(sceneId, peerId, deviceId, channelId, protocol, queryType, queryBody);
     }
 
+    /** Lease-aware query entry supporting C3/C6 external registered endpoints without breaking existing mocks. */
+    default QueryOutcome queryPeerDetailed(String sceneId, String peerId, String deviceId, String channelId,
+                                           String sharedCode, String leaseId, String protocol,
+                                           String queryType, ObjectNode queryBody) {
+        return queryPeerDetailed(sceneId, peerId, deviceId, channelId, sharedCode, protocol, queryType, queryBody);
+    }
+
     /** Actions representable by a single GB PTZCmd on the local device path. */
     static boolean supportsGbPtz(JsonNode command) {
         return switch (command.path("action").asText()) {
@@ -125,6 +132,12 @@ public interface PeerProtocolGateway {
     default boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
                                   String protocol, ObjectNode command) {
         return false;
+    }
+
+    /** Lease-aware PTZ entry supporting C3/C6 external endpoints using confirmed catalog shared codes. */
+    default boolean sendRemotePtz(String sceneId, String peerId, String deviceId, String channelId,
+                                  String sharedCode, String leaseId, String protocol, ObjectNode command) {
+        return sendRemotePtz(sceneId, peerId, deviceId, channelId, protocol, command);
     }
     record EventNotificationRecord(
             String topic,

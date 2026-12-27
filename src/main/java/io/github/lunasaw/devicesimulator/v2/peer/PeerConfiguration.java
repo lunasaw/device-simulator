@@ -13,6 +13,7 @@ import io.github.lunasaw.devicesimulator.v2.runtime.ResourceRegistry;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 
 /** Shared validation for create, plan, activation, restart and settings-induced listener changes. */
 final class PeerConfiguration {
@@ -65,6 +66,7 @@ final class PeerConfiguration {
         ObjectNode cfg = input.deepCopy();
         cfg.remove("password");
         cfg.remove("clearPassword");
+        cfg.remove("registrationRef");
         if (local && role.startsWith("GB_")) {
             assignGbId(cfg, peerId, previous);
             // A cleared, copied or lost rc.4 secret must never turn into a legacy default.
@@ -110,6 +112,11 @@ final class PeerConfiguration {
     }
 
     Prepared prepare(String sceneId, ObjectNode cfg, String localPassword, ObjectNode defaults) {
+        return prepare(sceneId, cfg, localPassword, defaults, id -> null);
+    }
+
+    Prepared prepare(String sceneId, ObjectNode cfg, String localPassword, ObjectNode defaults,
+                     Function<String, ObjectNode> peerInScene) {
         ObjectNode effective = cfg.deepCopy();
         String role = cfg.path("role").asText();
         String source = cfg.path("source").asText();
@@ -118,7 +125,7 @@ final class PeerConfiguration {
         boolean upper = local && "GB_UPPER".equals(role);
         boolean loopback = true;
         Set<String> allowed = Set.of();
-        if (!local) validateExternal(cfg);
+        if (!local) validateExternal(cfg, peerInScene);
         if (gb) checkSupport(cfg);
         if (local && gb) {
             ObjectNode net = effective.has("network") ? (ObjectNode) effective.get("network") : effective.putObject("network");
@@ -199,8 +206,62 @@ final class PeerConfiguration {
         }
     }
 
-    private void validateExternal(ObjectNode cfg) {
+    private void validateExternal(ObjectNode cfg, Function<String, ObjectNode> peerInScene) {
         String role = cfg.path("role").asText();
+        boolean gb = role.startsWith("GB_");
+        if (gb) {
+            boolean hasRef = cfg.has("targetRef");
+            boolean hasAddr = cfg.has("address");
+            boolean hasPassive = cfg.has("upperPeerId");
+            int branches = (hasRef ? 1 : 0) + (hasAddr ? 1 : 0) + (hasPassive ? 1 : 0);
+            if (branches == 0 && legacyEndpoint(cfg)) return;
+            if (branches != 1) {
+                throw V2Exception.invalidInput("外部国标目标在 targetRef、address、被动身份三分支中必须且仅选其一", "/address");
+            }
+            if (cfg.has("gbId") && !cfg.path("gbId").asText("").matches("[0-9]{20}")) {
+                throw V2Exception.invalidInput("国标编码必须为 20 位数字", "/gbId");
+            }
+            if (cfg.has("realm")) {
+                String realm = cfg.path("realm").asText("");
+                if (realm.isBlank() || realm.length() > 64
+                        || realm.chars().anyMatch(c -> Character.isISOControl(c) || c == '"' || c == '\\')) {
+                    throw V2Exception.invalidInput("国标域不能包含控制字符或引号", "/realm");
+                }
+            }
+            if (hasRef) {
+                String ref = cfg.path("targetRef").asText();
+                policy.validateTargetRef(ref);
+                ObjectNode ep = policy.endpoint(ref);
+                if (!role.equals(ep.path("role").asText())) {
+                    throw V2Exception.unprocessable("ROLE_MISMATCH", "外部角色与部署目标不匹配", "选择对应角色的目标别名");
+                }
+                if ("REDACTED".equals(ep.path("address").asText())) throw V2Exception.targetDenied("部署目标地址不可用");
+            } else if (hasAddr) {
+                JsonNode a = cfg.path("address");
+                policy.validateGbAddress(a.path("ip").asText(""), a.path("port").asInt(-1));
+            } else {
+                if (!"GB_DEVICE".equals(role) && !"GB_LOWER".equals(role)) {
+                    throw V2Exception.unprocessable("ROLE_MISMATCH", "仅被动外部 GB_DEVICE 或 GB_LOWER 支持 upperPeerId",
+                            "外部 GB_UPPER 请使用 targetRef 或直连 address");
+                }
+                if (!cfg.has("gbId")) {
+                    throw V2Exception.invalidInput("被动外部国标目标必须提供 20 位 gbId", "/gbId");
+                }
+                String upperPeerId = cfg.path("upperPeerId").asText("");
+                ObjectNode upperCfg = peerInScene == null ? null : peerInScene.apply(upperPeerId);
+                if (upperCfg == null) {
+                    throw V2Exception.unprocessable("MISSING_REFERENCE",
+                            "被动外部目标指向的本地上级不存在于当前场景: " + upperPeerId,
+                            "请先在同场景创建本地 GB_UPPER");
+                }
+                if (!"LOCAL".equals(upperCfg.path("source").asText()) || !"GB_UPPER".equals(upperCfg.path("role").asText())) {
+                    throw V2Exception.unprocessable("ROLE_MISMATCH",
+                            "被动外部目标的 upperPeerId 必须指向同场景本地 GB_UPPER",
+                            "请选择同场景本地国标上级");
+                }
+            }
+            return;
+        }
         if (cfg.has("targetRef")) {
             String ref = cfg.path("targetRef").asText();
             policy.validateTargetRef(ref);
@@ -214,10 +275,7 @@ final class PeerConfiguration {
             policy.validateOnvifAddress(a.path("ip").asText(), a.path("port").asInt(), a.path("scheme").asText(),
                     a.path("path").asText("/onvif/device_service"));
         } else if (!legacyEndpoint(cfg)) {
-            if (cfg.has("address") && !policy.isHostAllowed(cfg.at("/address/ip").asText())) {
-                throw V2Exception.targetDenied("国标地址未获部署授权");
-            }
-            throw V2Exception.unprocessable("UNSUPPORTED", "本阶段尚未开放国标直连或动态保存", "选择已授权的部署别名");
+            throw V2Exception.invalidInput("外部 ONVIF 目标缺少有效别名或地址", "/targetRef");
         }
     }
 

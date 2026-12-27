@@ -11,10 +11,10 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 
 | 汇总项 | 数值 |
 | --- | --- |
-| 登记能力项 | 21 |
-| 去重 JUnit 方法数 | 424 |
-| JUnit 总调用次数 | 747 |
-| 当前状态分布 | 已实现，待独立 QA 21 |
+| 登记能力项 | 25 |
+| 去重 JUnit 方法数 | 443 |
+| JUnit 总调用次数 | 766 |
+| 当前状态分布 | 已实现，待独立 QA 25 |
 
 ## Phase 1
 
@@ -290,3 +290,57 @@ python3 -B docs/capabilities/matrix.py --surefire-dir target/surefire-reports --
 - **反向拒绝**：未授权服务、非法/未发布/重复 token、跨通道错配、停机客户端省略 token、迟到回复与设备注销后复用端点均被拒绝且不保留旧授权或泄露凭据
 - **适用边界**：仅覆盖本地 C7a Profile 解析与隔离控制，外部 C7b/C8 SOAP/RTSP 归于 ONVIF 专项
 - **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#bareTokensUseThePublishedPrimaryChannelWithoutAssumingC1OrQueryOrder` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#capabilityAndDispatchUseTheLabSelectionWithoutChangingTheRequest` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#channelAndProfileMustMatchBeforeControlOrReadingAStream` ×3；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#deniedRestartCannotDisplaceLocalClient` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#deniedSceneOrNetworkNeverStartsProfileDiscovery` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#displayNameChangesDoNotChangeTheSelectedStream` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#duplicateTokensAreNotDistinctAuthorizedProfiles` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#failedSoapRefreshCannotLeakCredentialsOrReuseAnEarlierGrant` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#invalidOrUnpublishedTokensCannotLeaveAnEarlierGrantInPlace` ×6；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#lateProfileReplyCannotAuthorizeAReplacementDevice` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#lateStatusCannotReadPresetsFromANewDevice` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#localProfileIsAvailableAfterSuccessfulProfilesQuery` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#profileQueryUsesActualChannelsEvenWhenALabChannelAndDisplayNamesDisagree` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#ptzStreamAndMediaUseTheSameExplicitSecondaryChannelSubstream` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#recordingQueryAndReplayOnlyUseTheSelectedProfilesChannel` ×3；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#scopeIncludesSceneClientDeviceAndBothRuntimeGenerations` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#staleSetupReleasesOnlyItsReaderBeforePublishingMedia` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#stoppedClientCannotPlayByDroppingItsProfileToken` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#unauthorizedMediaServiceIsNeverAskedForProfiles` ×2；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#unregisteringADeviceDiscardsProfilesEvenWhenTheEndpointIsReused` ×1；`io.github.lunasaw.devicesimulator.v2.adapter.LocalOnvifProfileTest#wrongStreamAddressCannotBeReturnedOrPlayed` ×1
+
+## Phase 2A
+
+<a id="tc-pl-022"></a>
+
+### TC-PL-022 · 动态外部注册生命周期、三互斥国标直连与幂等保存
+
+- **模块 / 阶段 / 状态**：`LEASE` · Phase 2A · 已实现，待独立 QA
+- **适用路径**：C2、C3、C5、C6
+- **rc.4 操作**：`createPeer`、`configurePeer`、`deletePeer`、`registrations`、`openLab`、`registration`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/peer/PeerService.java`
+- **正向验收**：外部 GB_* 支持 targetRef、获准 address(ip, port) 与被动 (gbId, upperPeerId) 三互斥配置，设备可向直连外部上级注册；动态注册临时目标 (dyn-*) 可带明确 managedRole 进入对应上级实验室且不自动持久化；createPeer 携带 registrationRef 幂等保存为外部引用并在注册表转为 EXTERNAL_PEER，同号跨上级隔离且过期重注册发新租约
+- **反向拒绝**：禁止靠编码前缀/IP 猜测角色、跨上级复用动态租约、通配或未授权直连 IP、三分支混用及删除仍被被动引用的本地上级；角色冲突、多候选或过期租约保存被拒；复制、导入、备份恢复绝不复活旧租约
+- **适用边界**：仅覆盖隔离内存 UDP 与部署策略验证，不含跨公网/外网真实设备联调
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#allowPrivatePermitsPrivateDirectIpWhileStillForbiddingWildcardAndPublicAndDirectExternalDeviceMatchesSource` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#backupRestoreNeverResurrectsLiveLeaseAndPassiveUpperCannotBeDeletedWhileReferenced` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#dynamicTargetRequiresExplicitRoleCannotSwitchUpperAndBrowsingDoesNotPersist` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#expiredLeaseReRegistrationIssuesNewLeaseAndOldLabCannotSilentlyRedirect` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#externalGbDirectAddressValidationEditMutualExclusivityAndDeviceRegistration` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#idempotentSaveOfDynamicRegistrationConflictExpiryHistoryAndCopyRestoreIsolation` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#sameDeviceGbIdIsolatedAcrossTwoLocalUppersAndIndependentExpiryAndSave` ×1
+
+<a id="tc-pl-023"></a>
+
+### TC-PL-023 · 多批 Catalog 汇集、租约目录缓存与 C3/C6 外部被管端控制
+
+- **模块 / 阶段 / 状态**：`LEASE` · Phase 2A · 已实现，待独立 QA
+- **适用路径**：C3、C6
+- **rc.4 操作**：`query`、`queryResult`、`remotePtz`、`remoteDevice`、`registrations`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java`
+- **正向验收**：本地上级按 (upperPeerId, leaseId, generation, deviceGbId, SN) 依据 SumNum 汇集多批 Catalog 并去重，明确 SumNum=0 记 complete=true，写入当前租约目录缓存；C3/C6 外部已注册设备/下级可按有效 leaseId 接收查询与 PTZ 并提供按租约点播入口
+- **反向拒绝**：缺批或超时保留已收项并记 complete=false；迟到批次或旧查询超时不可覆盖新目录；注销/过期/停机清空目录缓存；未公布通道控制与对外部目标 remoteDevice 一律拒绝
+- **适用边界**：隔离内存 UDP 替身验证，真实外部设备兼容性需专项联调
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#c3AndC6ExternalManagedQueriesPtzChannelGuardRemoteDeviceDeniedAndInviteForLease` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#concurrentOlderCatalogTimeoutCannotOverwriteNewerCompletedCatalog` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#multiBatchCatalogAggregationEmptyMissingBatchLateBatchAndClearOnUnregister` ×1
+
+<a id="tc-pl-024"></a>
+
+### TC-PL-024 · 外部入站操作/会话归属、授权本地 UDP 收发与 §8.3 双向断言
+
+- **模块 / 阶段 / 状态**：`IN` · Phase 2A · 已实现，待独立 QA
+- **适用路径**：C1、C2、C3、C6
+- **rc.4 操作**：`play`、`stopSession`、`session`、`sessions`、`operation`、`byRequest`、`timeline`、`extract`
+- **主要实现**：`src/main/java/io/github/lunasaw/devicesimulator/v2/lab/LabService.java`
+- **正向验收**：外部入站 INVITE 创建 EXTERNAL_INBOUND 系统操作与会话，零/多视图共享同一事实且省略任意 labId 绑定；重传幂等去重、ACK 前静默、ACK 后 ACTIVE 实报发送统计并标记外部接收 receiverObservation=UNAVAILABLE 与 extract(PLATFORM/EXTERNAL)；C3/C6 本地接收端按上级获准 bindIp 实收 PS/RTP 与 DEMUX 且不伪造解码
+- **反向拒绝**：外部上级视图主动 play 返回 422 ROLE_MISMATCH；早期 CANCEL 与 ACK 超时释放预留，已成立对话忽略迟到 CANCEL；未获准 SDP 目标、错源/未注册/未授权/旧代请求一律拒绝；BYE、撤权与停机幂等释放
+- **适用边界**：内置 UDP 隔离回环与内存统计验证，不含 ZLM 引擎或真实浏览器解码呈现
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.adapter.V2LoopbackProtocolClosedLoopTest#externalUpperRoleMismatchAndRealInboundInviteAckBye` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#ackTimeoutEndsNegotiatingReservationAndReleasesSocket` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#c3ExternalRegisteredDeviceMediaUsesUpperBindIpAndRecordsRealFirstPacketAndDemuxWithoutFakeDecode` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#earlyCancelReleasesReservationWhileLateCancelAfterAckNeverStopsActiveSession` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#inviteRetransmissionIsIdempotentAndNeverCreatesDuplicateOperationOrSession` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#section83ExternalUpperPlayRejectedAndRealInboundInviteAckByePlusMessagesAndExtract` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#unauthorizedSdpDestinationRejectedWithNoSessionAndNoMediaSent` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#wrongSourceUnregisteredStaleGenRejectedAndByeRevokeDeviceStopReleaseIdempotently` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#zeroLabAndMultiLabExternalInboundInviteShareSingleFactWithoutArbitraryLabBinding` ×1
+
+<a id="tc-pl-025"></a>
+
+### TC-PL-025 · Web2 双栏自适应实验室、外部国标直连与动态注册交互
+
+- **模块 / 阶段 / 状态**：`WEB2` · Phase 2A · 已实现，待独立 QA
+- **适用路径**：C1、C2、C3、C4、C5、C6、C7a、C7b、C8
+- **rc.4 操作**：`createPeer`、`configurePeer`、`registrations`、`openLab`、`labView`、`session`、`sessions`、`previewLease`、`closeLab`、`stopSession`
+- **主要实现**：`web/src/views/lab/ProtocolLabView.vue`
+- **正向验收**：前端开放外部 GB 三互斥表单与上级详情动态注册选角色入实验/幂等保存引用；新建配对弹窗按 4 组左栏分组过滤 9 条合法路径；双栏按角色与来源自适应渲染可操作与仅观察面板，外部主控隐藏代发并展示 EXTERNAL_INBOUND 会话；媒体页按精确 sessionId 回读并用 AbortController/请求代次取消旧请求
+- **反向拒绝**：未选角色禁止动态项入实验或保存；动态项锁定所属上级防跨上级复用；非法地址与互斥字段混填拦截；切标签/切通道迟到响应不覆盖当前视图
+- **适用边界**：OfflineSurefire XML 核对后端动态租约与入站会话 JUnit，前端 410 单测与 10 项双视口离线回放在 web/ 单独核验
+- **关联 JUnit 证据**：`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#dynamicTargetRequiresExplicitRoleCannotSwitchUpperAndBrowsingDoesNotPersist` ×1；`io.github.lunasaw.devicesimulator.v2.lab.DynamicLeaseAndExternalGbTest#idempotentSaveOfDynamicRegistrationConflictExpiryHistoryAndCopyRestoreIsolation` ×1；`io.github.lunasaw.devicesimulator.v2.lab.InboundSessionAndUdpMediaTest#zeroLabAndMultiLabExternalInboundInviteShareSingleFactWithoutArbitraryLabBinding` ×1；前端单测（独立 Vitest）：`web/tests/unit/web2-lab-adaptive.spec.ts`、`web/tests/unit/peer-lab-regression.spec.ts`、`web/tests/unit/lab-pairing-permissions.spec.ts`

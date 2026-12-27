@@ -462,6 +462,7 @@ function onGraphPointerUp() {
               <div v-if="p.readFailed">配置回读失败，请重新获取详情</div>
               <div v-if="addressText(p.status.advertisedAddress)">通告 {{ addressText(p.status.advertisedAddress) }}</div>
               <div v-if="addressText(p.saved?.address)">目标 {{ addressText(p.saved.address) }}</div>
+              <div v-if="p.saved?.upperPeerId">所属上级: {{ p.saved.upperPeerId }}</div>
               <div v-if="peerRoleOf(p) === 'GB_UPPER' && p.status.registeredCount != null">已注册 {{ p.status.registeredCount }} · 最近心跳 {{ p.status.lastHeartbeatAt || '暂无记录' }}</div>
               <div v-if="p.status.credentialReady === false" class="text-amber-700">凭据未就绪，请检查设置</div>
               <div v-if="p.saved?.targetRef">获准目标别名: {{ p.saved.targetRef }}</div>

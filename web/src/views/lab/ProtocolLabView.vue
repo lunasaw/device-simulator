@@ -12,17 +12,17 @@ import {
 } from 'lucide-vue-next';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { loadLabDevices, loadLabPeers, loadRegistrations, loadRelations } from './labData';
+import { loadLabDevices, loadLabPeers, loadRegistrations, loadRelations, loadUpperRegistrations } from './labData';
 import { capabilityTarget, labAccess, type LabCapability } from './labAccess';
 import {
-  bindingOf, currentRegistration, isRegistrationLink, labDirectory, labEntry, legalSides, managedKey, matchesLabLink,
-  matchesProtocol, observation, resolvePair, selectedChannels,
+  MANAGED_GROUP_LABELS, MANAGED_GROUP_ORDER, bindingOf, currentRegistration, isRegistrationLink, labDirectory,
+  labEntry, legalSides, managedKey, matchesLabLink, matchesProtocol, observation, resolvePair, selectedChannels,
   type LabSelection,
 } from './labPairing';
 import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
 import { DS2ApiError } from '@/api/client';
-import type { DS2Capture, DS2Device, DS2Extract, DS2ListResponse, DS2Operation, DS2Peer, DS2Session } from '@/api/types';
+import type { DS2Capture, DS2Device, DS2Extract, DS2ListResponse, DS2Operation, DS2Peer, DS2Registration, DS2Session } from '@/api/types';
 import PreviewPlayer from '@/components/PreviewPlayer.vue';
 import PtzControlPanel from '@/components/PtzControlPanel.vue';
 import TimelinePanel from '@/components/TimelinePanel.vue';
@@ -47,6 +47,7 @@ import {
   deviceIdOf,
   deviceNameOf,
   evidenceToTimelineItem,
+  findStage,
   groupTimelineItems,
   historyScopeBody,
   isDeviceOn,
@@ -86,6 +87,7 @@ const sceneId = computed(() => sceneStore.currentSceneId);
 const v2Unavailable = computed(() => instanceStore.entryMode === 'console' && !instanceStore.offlineMock);
 
 const peers = ref<DS2Peer[]>([]);
+const upperRegistrations = ref<DS2Registration[]>([]);
 const busy = ref<string | null>(null);
 const pairModalOpen = ref(false);
 const pairForm = reactive({
@@ -93,6 +95,7 @@ const pairForm = reactive({
   managedKey: undefined as string | undefined,
   channelId: undefined as string | undefined,
   controllerId: undefined as string | undefined,
+  managedRole: undefined as 'GB_DEVICE' | 'GB_LOWER' | undefined,
   quick: false,
 });
 
@@ -108,9 +111,19 @@ const queryOpen = ref(false);
 const queryResult = ref<QueryResultSummary | null>(null);
 const clientPresentBySession = ref<Record<string, ClientPresentEvidence>>({});
 const activeSubByLab = ref<Record<string, { subscriptionId: string; expiresAt?: string; pulledCount?: number }>>({});
+const approvedChannelsByLab = ref<Record<string, Array<{ channelId: string; name: string; sharedCode?: string; profileToken?: string }>>>({});
+const localPlayerRef = ref<{ abortActive: () => Promise<void> } | null>(null);
 const receiverPlayerRef = ref<{ abortActive: () => Promise<void> } | null>(null);
 const manualStepNote = ref('');
 const manualStepIntent = ref<string>('VERIFY_RESULT');
+
+// Exact sessionId media evidence readback with race protection
+const selectedSessionId = ref('');
+const sessionDetail = ref<DS2Session | null>(null);
+const sessionDetailLoading = ref(false);
+const sessionDetailError = ref('');
+let sessionReadSeq = 0;
+let sessionReadAbort: AbortController | null = null;
 
 const SPECIALTIES: Array<{ key: LabSpecialty; label: string }> = [
   { key: 'REGISTER', label: '注册保活' },
@@ -147,11 +160,11 @@ function nameOfTarget(target: Record<string, unknown> | undefined): string {
 
 const activeTab = computed(() => labStore.activeTab);
 const activeLabId = computed(() => activeTab.value?.lab.labId || '');
-const directory = computed(() => labDirectory(sceneId.value, workspaceStore.devices, peers.value));
+const directory = computed(() => labDirectory(sceneId.value, workspaceStore.devices, peers.value, upperRegistrations.value));
 const activePair = computed(() => {
   const lab = activeTab.value?.lab;
-  if (!lab || lab.sceneId !== sceneId.value || lab.viewId !== instanceStore.viewId || lab.closedAt || lab.leaseId) return;
-  return resolvePair(directory.value, lab.pair);
+  if (!lab || lab.sceneId !== sceneId.value || lab.viewId !== instanceStore.viewId || lab.closedAt) return;
+  return resolvePair(directory.value, lab.pair, lab);
 });
 const activeDevice = computed(() => activePair.value?.managed.device);
 const activeDeviceId = computed(() => deviceIdOf(activeDevice.value));
@@ -164,7 +177,64 @@ const peerIsExternal = computed(() => isExternalPeer(activePeer.value));
 const deviceName = computed(() => activePair.value?.managed.name || '被管对象已失效');
 const peerName = computed(() => peerNameOf(activePeer.value) || '主控端已失效');
 const capabilities = ref<LabCapability[]>([]);
-const access = computed(() => labAccess(activePair.value, capabilities.value));
+
+const externalChannelChoices = computed(() => {
+  const out = new Map<string, { channelId: string; name: string; sharedCode?: string; profileToken?: string }>();
+  const dyn = activePair.value?.managed.dynamic;
+  if (dyn?.catalogChannels) {
+    for (const ch of dyn.catalogChannels) {
+      const cid = String(ch.target.channelId || ch.target.id || '');
+      if (!cid) continue;
+      out.set(cid, { channelId: cid, name: ch.name || cid, sharedCode: ch.sharedCode });
+    }
+  }
+  for (const ch of approvedChannelsByLab.value[activeLabId.value] || []) {
+    out.set(ch.channelId, ch);
+  }
+  return [...out.values()];
+});
+
+function matchesInboundSession(s: DS2Session): boolean {
+  if (s.labId === activeLabId.value) return true;
+  if (s.labId || s.initiatedBy !== 'EXTERNAL_INBOUND') return false;
+  const pair = activePair.value;
+  if (!pair || s.peerId !== activePeerId.value) return false;
+  if (s.protocol && s.protocol !== pair.protocol) return false;
+  const t = s.target;
+  const managedId = pair.managed.id;
+  const ownerMatches = pair.managed.device
+    ? (t.deviceId === managedId || (t.kind === 'DEVICE' && t.id === managedId))
+    : (t.peerId === managedId || (t.kind === 'PEER' && t.id === managedId));
+  if (!ownerMatches) return false;
+  if (activeChannelId.value && t.kind === 'CHANNEL') {
+    const targetCh = String(t.channelId || t.id || '');
+    if (targetCh && targetCh !== activeChannelId.value) return false;
+  }
+  return true;
+}
+
+const labSessions = computed<DS2Session[]>(() =>
+  labStore.sessions
+    .filter((s) => matchesInboundSession(s))
+    .slice()
+    .sort((a, b) => compareSessionIds(a.sessionId, b.sessionId)),
+);
+const inboundSessions = computed<DS2Session[]>(() =>
+  labSessions.value.filter((s) => s.initiatedBy === 'EXTERNAL_INBOUND'),
+);
+const access = computed(() =>
+  labAccess(activePair.value, capabilities.value, {
+    hasSessions: labSessions.value.length > 0,
+    approvedExternalChannels: externalChannelChoices.value.map((c) => c.channelId),
+  }),
+);
+const managedIsExternal = computed(() => access.value.managedIsExternal);
+const managedIsDynamic = computed(() => Boolean(activePair.value?.managed.dynamic));
+const managedIsLocalLower = computed(() => access.value.managedIsLocalLower);
+const externalViewStatus = computed(() => {
+  const ev = activeTab.value?.lab.externalView;
+  return typeof ev === 'string' ? ev : String((ev as Record<string, unknown> | undefined)?.state || 'UNSELECTED');
+});
 
 let capabilityScope = '';
 watch(activePair, async (pair, _, onCleanup) => {
@@ -179,15 +249,19 @@ watch(activePair, async (pair, _, onCleanup) => {
   const read = (query: Record<string, string | number | undefined>) =>
     ds2Api.capabilities<DS2ListResponse<LabCapability>>({ query, signal: abort.signal })
       .then(result => result.items || []).catch(() => []);
-  // Registration is initiated by the local GB device, even when the upper is external.
-  const [controller, registration] = await Promise.all([
+  // Registration is initiated by the local GB device or local GB lower, even when the upper is external.
+  const isLocalLower = Boolean(pair.managed.peer && !isExternalPeer(pair.managed.peer) && target.protocol === 'GB28181');
+  const [controller, registration, lowerReg] = await Promise.all([
     read({ ...target, limit: 200 }),
     'deviceId' in target && target.protocol === 'GB28181'
       ? read({ ...target, action: 'registration', role: 'GB_DEVICE', source: 'LOCAL' }) : [],
+    isLocalLower
+      ? read({ ...target, action: 'lowerRegistration', role: 'GB_LOWER', source: 'LOCAL' }) : [],
   ]);
   if (!abort.signal.aborted) capabilities.value = [
-    ...controller.filter(row => row.action !== 'registration'),
+    ...controller.filter(row => row.action !== 'registration' && row.action !== 'lowerRegistration'),
     ...registration.filter(row => row.action === 'registration'),
+    ...lowerReg.filter(row => row.action === 'lowerRegistration'),
   ];
 }, { immediate: true });
 
@@ -198,7 +272,7 @@ const supportsAudio = computed(() => {
   return Array.isArray(caps) && caps.includes('AUDIO');
 });
 const specialties = computed(() => SPECIALTIES.filter(({ key }) => {
-  if (key === 'REGISTER') return activeProtocol.value === 'GB28181' && !!activeDevice.value;
+  if (key === 'REGISTER') return activeProtocol.value === 'GB28181' && (!!activeDevice.value || managedIsLocalLower.value);
   if (key === 'FAULT' || key === 'ALARM') return !!activeDevice.value;
   if (peerIsExternal.value || !activePair.value) return false;
   if (key === 'POSITION' || key === 'AUDIO') return activeProtocol.value === 'GB28181';
@@ -213,24 +287,121 @@ function tabLabel(tab: LabTabState): string {
   return `${tab.lab.pair.protocol} · ${dev || '设备'} ↔ ${peer || '测试端'}${tab.lab.pair.channelId ? ` · ${tab.lab.pair.channelId}` : ''}`;
 }
 
-const labSessions = computed<DS2Session[]>(() =>
-  labStore.sessions
-    .filter((s) => s.labId === activeLabId.value)
-    .slice()
-    .sort((a, b) => compareSessionIds(a.sessionId, b.sessionId)),
-);
 /** All live media sessions of this tab so repeated plays/broadcasts are never orphaned. */
 const activeSessions = computed<DS2Session[]>(() => labSessions.value.filter((s) => isSessionLive(s)));
 /** Live media session of this tab (primary stop target). */
 const activeSession = computed<DS2Session | null>(() => activeSessions.value[activeSessions.value.length - 1] || null);
 /** Latest session (live or failed) keeps honest receiver evidence such as a first-packet timeout visible. */
 const latestSession = computed<DS2Session | null>(() => labSessions.value[labSessions.value.length - 1] || null);
+const displayedSession = computed<DS2Session | null>(() => {
+  if (sessionDetail.value && sessionDetail.value.sessionId === selectedSessionId.value) return sessionDetail.value;
+  return labSessions.value.find((s) => s.sessionId === selectedSessionId.value) || latestSession.value;
+});
+const displayedDemuxEvidence = computed(() => {
+  const sid = displayedSession.value?.sessionId;
+  if (!sid) return [];
+  return labStore.events.filter((ev) => String(ev.sessionId || '') === sid && ev.checkpoint === 'DEMUX');
+});
 const latestIsAudio = computed(() => latestSession.value?.type === 'TALK' || latestSession.value?.type === 'BROADCAST');
 const receiverEvidenceState = computed(() => {
   const s = latestSession.value;
   if (!s || s.state === 'RELEASED' || s.state === 'STOPPED') return 'IDLE' as const;
   return receiverEvidenceOf(s);
 });
+
+function cancelSessionDetailRead() {
+  sessionReadSeq += 1;
+  if (sessionReadAbort) {
+    sessionReadAbort.abort();
+    sessionReadAbort = null;
+  }
+  sessionDetailLoading.value = false;
+}
+
+async function readSessionById(
+  sid: string,
+  targetScene = sceneId.value,
+  targetLab = activeLabId.value,
+  targetChannel = activeChannelId.value,
+) {
+  cancelSessionDetailRead();
+  if (!sid || !targetScene) {
+    sessionDetail.value = null;
+    sessionDetailError.value = '';
+    return;
+  }
+  const seq = sessionReadSeq;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  sessionReadAbort = controller;
+  sessionDetailLoading.value = true;
+  sessionDetailError.value = '';
+  try {
+    const detail = await ds2Api.session<DS2Session>({
+      pathParams: { sceneId: targetScene, sessionId: sid },
+      signal: controller?.signal,
+    });
+    if (seq !== sessionReadSeq || controller?.signal.aborted) return;
+    if (sceneId.value !== targetScene || activeLabId.value !== targetLab || activeChannelId.value !== targetChannel) return;
+    if (detail.sessionId !== sid) return;
+    sessionDetail.value = detail;
+  } catch (e) {
+    if (seq !== sessionReadSeq || controller?.signal.aborted) return;
+    if (e && typeof e === 'object' && (e as { name?: string }).name === 'AbortError') return;
+    sessionDetailError.value = errorText(e);
+  } finally {
+    if (sessionReadAbort === controller) sessionReadAbort = null;
+    if (seq === sessionReadSeq) sessionDetailLoading.value = false;
+  }
+}
+
+watch([sceneId, activeLabId, activeChannelId], () => {
+  cancelSessionDetailRead();
+  sessionDetail.value = null;
+  sessionDetailError.value = '';
+  void localPlayerRef.value?.abortActive?.();
+  void receiverPlayerRef.value?.abortActive?.();
+  selectedSessionId.value = latestSession.value?.sessionId || '';
+});
+
+watch(
+  () => labSessions.value.map((s) => s.sessionId).join(','),
+  () => {
+    const current = selectedSessionId.value;
+    if (!current || !labSessions.value.some((s) => s.sessionId === current)) {
+      selectedSessionId.value = latestSession.value?.sessionId || '';
+    }
+  },
+);
+
+watch(
+  [sceneId, activeLabId, activeChannelId, selectedSessionId],
+  ([sc, lid, ch, sid]) => {
+    if (!sid || !sc || !lid) {
+      cancelSessionDetailRead();
+      sessionDetail.value = null;
+      return;
+    }
+    void readSessionById(sid, sc, lid, ch);
+  },
+  { immediate: true },
+);
+
+function stageStateText(s: DS2Session | null, phase: string): string {
+  const st = findStage(s, phase);
+  return st ? String(st.state || 'UNCONFIRMED') : 'UNCONFIRMED';
+}
+
+function presentSummary(s: DS2Session | null): string {
+  if (!s) return '未开始';
+  const livePresent = clientPresentBySession.value[s.sessionId];
+  if (livePresent?.state === 'PRESENTED') {
+    const size = livePresent.width && livePresent.height ? ` (${livePresent.width}×${livePresent.height})` : '';
+    return livePresent.historical ? `曾呈现（已停播）${size}` : `播放器已呈现${size}`;
+  }
+  if (livePresent?.state === 'FAILED') return `呈现失败：${livePresent.error || '解码失败'}`;
+  const state = stageStateText(s, 'PRESENT');
+  return state === 'UNCONFIRMED' ? '未确认（等待真实播放器帧）' : state;
+}
 
 const sessionsById = computed<Record<string, DS2Session>>(() => {
   const out: Record<string, DS2Session> = {};
@@ -272,9 +443,23 @@ const modalSelection = computed<LabSelection>(() => ({
   managed: directory.value.managed.get(pairForm.managedKey || ''),
   controller: directory.value.controllers.get(pairForm.controllerId || ''),
   channelId: pairForm.channelId,
+  managedRole: pairForm.managedRole,
 }));
 const managedOptions = computed(() => [...directory.value.managed.values()].filter(managed =>
-  legalSides({ ...modalSelection.value, managed })));
+  legalSides({ ...modalSelection.value, managed, controller: managed.dynamic ? undefined : modalSelection.value.controller })));
+const groupedManagedOptions = computed(() =>
+  MANAGED_GROUP_ORDER
+    .map(group => ({
+      group,
+      label: MANAGED_GROUP_LABELS[group],
+      items: managedOptions.value.filter(item => item.group === group),
+    }))
+    .filter(section => section.items.length > 0),
+);
+const isDynamicModalSelection = computed(() => Boolean(modalSelection.value.managed?.dynamic));
+const modalNeedsRoleConfirm = computed(() =>
+  Boolean(modalSelection.value.managed?.dynamic && !modalSelection.value.managed.managedRole),
+);
 const modalPeers = computed(() => [...directory.value.controllers.values()].filter(controller =>
   legalSides({ ...modalSelection.value, controller })));
 const modalChannels = computed(() => selectedChannels(modalSelection.value));
@@ -375,6 +560,21 @@ async function initLabData() {
     return;
   }
 
+  let prefetchedRegRows: DS2Registration[] | null = null;
+  const controllerParam = typeof query.controllerPeerId === 'string'
+    ? query.controllerPeerId
+    : typeof query.peerId === 'string' && directory.value.controllers.has(query.peerId) ? query.peerId : '';
+  const isDynamicEntry = query.origin === 'DYNAMIC_EXTERNAL' || (
+    typeof query.managedPeerId === 'string' && typeof query.leaseId === 'string' && Boolean(controllerParam) &&
+    !directory.value.managed.has('PEER:' + query.managedPeerId)
+  );
+  if (isDynamicEntry && controllerParam) {
+    const bindingParam = typeof query.bindingId === 'string' ? query.bindingId : undefined;
+    prefetchedRegRows = await loadRegistrations(scene, controllerParam, bindingParam).catch(() => null);
+    if (scene !== sceneId.value || query !== route.query) return;
+    upperRegistrations.value = prefetchedRegRows || [];
+  }
+
   const choice = labEntry(directory.value, relations ? query : { ...query, openModal: '1' }, relations || []);
   if (!choice) {
     entryError.value = invalid;
@@ -391,7 +591,7 @@ async function initLabData() {
   }
   if (choice.registration) {
     const sequence = loadSequence;
-    const rows = await loadRegistrations(scene, peerIdOf(choice.controller), choice.registration.bindingId).catch(() => null);
+    const rows = prefetchedRegRows ?? await loadRegistrations(scene, peerIdOf(choice.controller), choice.registration.bindingId).catch(() => null);
     if (sequence !== loadSequence || scene !== sceneId.value || query !== route.query) return;
     if (!rows || !currentRegistration(scene, choice, rows, instanceStore.instance?.runId)) {
       entryError.value = '无法确认当前注册关系或租约已失效，请刷新上级详情后重新选择';
@@ -423,6 +623,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   loadSequence++;
+  cancelSessionDetailRead();
   if (pollTimer) clearInterval(pollTimer);
 });
 
@@ -471,10 +672,19 @@ function onSplitPointerUp(e: PointerEvent) {
 function showPairModal(selection: LabSelection) {
   pairForm.protocol = selection.protocol;
   pairForm.managedKey = managedKey(selection.managed);
-  pairForm.controllerId = peerIdOf(selection.controller) || undefined;
+  pairForm.controllerId = selection.managed?.dynamic
+    ? selection.managed.upperPeerId
+    : peerIdOf(selection.controller) || undefined;
+  pairForm.managedRole = selection.managedRole ?? (selection.managed?.dynamic ? selection.managed.managedRole : undefined);
   pairForm.quick = false;
   pairForm.channelId = selection.channelId;
   pairModalOpen.value = true;
+  const targetScene = sceneId.value;
+  if (targetScene && peers.value.some(p => p.active?.source === 'LOCAL' && p.active?.role === 'GB_UPPER')) {
+    void loadUpperRegistrations(targetScene, peers.value).then(rows => {
+      if (sceneId.value === targetScene) upperRegistrations.value = rows;
+    });
+  }
 }
 
 function openPairModal() {
@@ -484,9 +694,29 @@ function openPairModal() {
 function changeProtocol(protocol: LabProtocol) {
   pairForm.protocol = protocol;
   const { managed, controller } = modalSelection.value;
-  if (managed && !matchesProtocol(managed, protocol)) pairForm.managedKey = undefined;
+  if (managed && !matchesProtocol(managed, protocol)) {
+    pairForm.managedKey = undefined;
+    pairForm.managedRole = undefined;
+  }
   if (controller && peerRoleOf(controller) !== peerRoleForProtocol(protocol)) pairForm.controllerId = undefined;
   resetChannel();
+}
+
+function onManagedChange() {
+  resetChannel();
+  const managed = directory.value.managed.get(pairForm.managedKey || '');
+  if (managed?.dynamic) {
+    pairForm.controllerId = managed.upperPeerId;
+    pairForm.managedRole = managed.managedRole;
+  } else {
+    pairForm.managedRole = undefined;
+    if (pairForm.controllerId) {
+      const controller = directory.value.controllers.get(pairForm.controllerId);
+      if (controller && managed && !legalSides({ protocol: pairForm.protocol, managed, controller })) {
+        pairForm.controllerId = undefined;
+      }
+    }
+  }
 }
 
 function resetChannel() {
@@ -500,6 +730,10 @@ async function handleCreateLabTab() {
   const choice = modalSelection.value;
   const { managed, protocol, channelId } = choice;
   if (!managed || !legalSides(choice) || (channelId && !modalChannels.value.includes(channelId))) return;
+  if (modalNeedsRoleConfirm.value && !pairForm.managedRole) {
+    message.warning('动态注册对象角色待确认，请先明确选择国标设备或国标下级平台');
+    return;
+  }
   await run('pair', async () => {
     if (pairForm.quick && canQuickPair.value) {
       const op = requireSucceeded(
@@ -528,7 +762,79 @@ async function handleCreateLabTab() {
 }
 
 async function handleCloseTab(labId: string) {
+  if (labId === activeLabId.value) {
+    cancelSessionDetailRead();
+    await localPlayerRef.value?.abortActive?.();
+    await receiverPlayerRef.value?.abortActive?.();
+  }
   await run('close', () => labStore.closeTab(sceneId.value, labId, instanceStore.viewId));
+}
+
+async function chooseExternalChannel(channelId?: string) {
+  const pair = activePair.value;
+  if (!pair || !managedIsExternal.value) return;
+  const choice = externalChannelChoices.value.find(c => c.channelId === channelId);
+  const nextPair = observation(sceneId.value, {
+    ...pair,
+    channelId: channelId || undefined,
+    profileToken: choice?.profileToken,
+  });
+  if (!nextPair) return;
+  cancelSessionDetailRead();
+  await receiverPlayerRef.value?.abortActive?.();
+  await run('pair', async () => {
+    await labStore.openOrReuseLab(sceneId.value, instanceStore.viewId, nextPair);
+  });
+}
+
+async function reportExternalView(state: 'UNSELECTED' | 'AVAILABLE' | 'UNAVAILABLE' | 'EXPIRED') {
+  const tab = activeTab.value;
+  if (!tab || !peerIsExternal.value) return;
+  await run('extView', async () => {
+    requireSucceeded(
+      await ds2Client.executeAndWait('labExternalView', {
+        pathParams: { sceneId: sceneId.value, labId: tab.lab.labId },
+        body: { viewId: instanceStore.viewId, state },
+      }),
+      '更新诊断视图状态',
+    );
+    await labStore.refresh();
+  });
+}
+
+async function stopLocalDevice() {
+  if (!activeDeviceId.value || !access.value.canDeviceStop) return;
+  await run('power:STOP', async () => {
+    requireSucceeded(
+      await ds2Client.executeAndWait('power', {
+        pathParams: { sceneId: sceneId.value, deviceId: activeDeviceId.value },
+        body: { action: 'STOP' },
+      }),
+      '设备停机',
+    );
+    await Promise.all([labStore.refresh(), refreshTargets()]);
+    message.success('设备已停机（观察标签与其他会话保持独立）');
+  });
+}
+
+async function sendLowerRegistration(action: 'REGISTER' | 'UNREGISTER' | 'PAUSE_HEARTBEAT' | 'RESUME_HEARTBEAT') {
+  const tab = activeTab.value;
+  const pair = activePair.value;
+  if (!tab || !pair || !managedIsLocalLower.value || !access.value.canLowerRegister) return;
+  const binding = bindingOf(pair.managed, pair.controller);
+  if (!binding?.bindingId) return;
+  await run(`lreg:${action}`, async () => {
+    const op = await ds2Client.executeAndWait('lowerRegistration', {
+      pathParams: { sceneId: sceneId.value, peerId: pair.managed.id, bindingId: binding.bindingId },
+      body: registrationBody(action, tab.lab.labId),
+    });
+    await Promise.all([labStore.refresh(), refreshTargets()]);
+    const refreshed = activePair.value ? bindingOf(activePair.value.managed, activePair.value.controller) : undefined;
+    const fb = registrationFeedback(action, op.state, refreshed as unknown as Record<string, unknown>, op.issue?.message);
+    if (fb.level === 'error') message.error(fb.message);
+    else if (fb.level === 'warning') message.warning(fb.message);
+    else message.success(fb.message);
+  });
 }
 
 // ---------------------------------------------------------------- peer-side actions
@@ -554,6 +860,24 @@ async function sendQuery(type: string = defaultQueryType(activeProtocol.value)) 
       throw new Error(op.issue?.message || `协议查询未完成（${op.state}）`);
     }
     queryResult.value = res;
+    if ((type === 'CATALOG' || type === 'PROFILES') && res.entries?.length && managedIsExternal.value) {
+      const parsed = res.entries
+        .map((entry) => {
+          const t = entry.target as Record<string, unknown> | undefined;
+          const cid = String(t?.channelId || t?.id || '');
+          if (!cid) return null;
+          return {
+            channelId: cid,
+            name: String(entry.name || cid),
+            sharedCode: typeof entry.sharedCode === 'string' ? entry.sharedCode : undefined,
+            profileToken: typeof entry.profileToken === 'string' ? entry.profileToken : undefined,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+      if (parsed.length) {
+        approvedChannelsByLab.value = { ...approvedChannelsByLab.value, [tab.lab.labId]: parsed };
+      }
+    }
     profileResultReady.value = type === 'PROFILES' && op.state === 'SUCCEEDED' && res.type === type
       && res.complete && !res.issue;
     queryOpen.value = true;
@@ -573,11 +897,12 @@ watch(activeLabId, () => {
 function profilePair(entry: Record<string, unknown>) {
   const selected = activePair.value;
   const target = entry.target as Record<string, unknown> | undefined;
-  if (!profileResultReady.value || !selected?.managed.device || selected.protocol !== 'ONVIF'
+  if (!profileResultReady.value || !selected || selected.protocol !== 'ONVIF'
       || !access.value.canQuery('PROFILES') || !target || target.kind !== 'CHANNEL'
-      || target.deviceId !== selected.managed.id || target.sceneId !== sceneId.value
+      || (selected.managed.device ? target.deviceId !== selected.managed.id : (target.peerId !== selected.managed.id && target.deviceId !== selected.managed.id))
+      || target.sceneId !== sceneId.value
       || typeof target.id !== 'string' || !target.id || typeof entry.profileToken !== 'string' || !entry.profileToken) return;
-  const pair = observation(sceneId.value, { ...selected, channelId: target.id });
+  const pair = observation(sceneId.value, { ...selected, channelId: target.id, profileToken: entry.profileToken });
   if (pair) return { ...pair, profileToken: entry.profileToken };
 }
 
@@ -663,7 +988,7 @@ async function stopActiveSession(sessionId?: string) {
   if (!session || !access.value.canStop || session.initiatedBy === 'EXTERNAL_INBOUND') return;
   await run(`stop:${session.sessionId}`, async () => {
     if (latestSession.value?.sessionId === session.sessionId) {
-      await receiverPlayerRef.value?.abortActive();
+      await receiverPlayerRef.value?.abortActive?.();
     }
     requireSucceeded(
       await ds2Client.executeAndWait('stopSession', {
@@ -688,7 +1013,7 @@ async function stopAllActiveSessions() {
   const targets = activeSessions.value.filter(s => s.initiatedBy !== 'EXTERNAL_INBOUND').map(s => s.sessionId);
   if (!targets.length || !access.value.canStop) return;
   await run('stop:all', async () => {
-    await receiverPlayerRef.value?.abortActive();
+    await receiverPlayerRef.value?.abortActive?.();
     for (const sid of targets) {
       await ds2Client.executeAndWait('stopSession', {
         pathParams: { sceneId: sceneId.value, sessionId: sid },
@@ -1105,10 +1430,18 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
           <div class="flex flex-wrap items-center gap-2 px-1 pb-1 text-xs" data-testid="lab-specialty-actions">
             <span v-if="!specialties.some(s => s.key === activeTab?.specialty)" class="ds-caption">{{ access.reason || '请选择调试项' }}</span>
             <template v-else-if="activeTab.specialty === 'REGISTER'">
+              <template v-if="activeDevice">
                 <a-button size="small" :loading="busy === 'reg:REGISTER'" :disabled="!access.canRegister" @click="sendRegistration('REGISTER')">注册</a-button>
                 <a-button size="small" :loading="busy === 'reg:UNREGISTER'" :disabled="!access.canRegister" @click="sendRegistration('UNREGISTER')">注销</a-button>
                 <a-button size="small" :loading="busy === 'reg:PAUSE_HEARTBEAT'" :disabled="!access.canRegister" @click="sendRegistration('PAUSE_HEARTBEAT')">暂停心跳</a-button>
                 <a-button size="small" :loading="busy === 'reg:RESUME_HEARTBEAT'" :disabled="!access.canRegister" @click="sendRegistration('RESUME_HEARTBEAT')">恢复心跳</a-button>
+              </template>
+              <template v-else-if="managedIsLocalLower">
+                <a-button size="small" :loading="busy === 'lreg:REGISTER'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('REGISTER')">下级注册</a-button>
+                <a-button size="small" :loading="busy === 'lreg:UNREGISTER'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('UNREGISTER')">下级注销</a-button>
+                <a-button size="small" :loading="busy === 'lreg:PAUSE_HEARTBEAT'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('PAUSE_HEARTBEAT')">暂停心跳</a-button>
+                <a-button size="small" :loading="busy === 'lreg:RESUME_HEARTBEAT'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('RESUME_HEARTBEAT')">恢复心跳</a-button>
+              </template>
             </template>
 
             <template v-else-if="activeTab.specialty === 'CATALOG'">
@@ -1218,16 +1551,17 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
                 <div class="font-semibold text-sm">设备侧 · {{ deviceName }}</div>
                 <div class="ds-caption ds-mono">
                   通道: {{ activeChannelId || '-' }} · 协议: {{ activeProtocol }}
-                  · {{ activeDevice ? (isDeviceOn(activeDevice) ? '运行中' : '未运行') : activePair?.managed.peer?.active.role }}
+                  · {{ activeDevice ? (isDeviceOn(activeDevice) ? '运行中' : '未运行') : (activePair?.managedRole || activePair?.managed.peer?.active.role || '被管对象') }}
                 </div>
               </div>
-              <a-tag v-if="activePair" color="blue" class="m-0">
-                {{ isExternalPeer(activePair.managed.peer) ? '外部只读' : '本地模拟' }}
+              <a-tag v-if="activePair" :color="managedIsDynamic ? 'orange' : managedIsExternal ? 'geekblue' : 'blue'" class="m-0">
+                {{ managedIsDynamic ? '动态注册 · 只读' : managedIsExternal ? '外部只读' : managedIsLocalLower ? '本地下级' : '本地模拟' }}
               </a-tag>
             </div>
 
             <PreviewPlayer
-              v-if="access.canPreview"
+              v-if="access.canPreviewLocal"
+              ref="localPlayerRef"
               :scene-id="sceneId"
               :lab-id="activeLabId"
               :device-id="activeDeviceId"
@@ -1258,6 +1592,55 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
                 <RotateCcw class="w-3.5 h-3.5 inline mr-1" />
                 恢复断流
               </a-button>
+              <a-button
+                size="small"
+                danger
+                data-testid="lab-device-stop-btn"
+                :loading="busy === 'power:STOP'"
+                :disabled="!access.canDeviceStop"
+                @click="stopLocalDevice"
+              >
+                设备停机
+              </a-button>
+            </div>
+
+            <div v-else-if="managedIsLocalLower" class="space-y-2">
+              <div class="ds-caption">本地国标下级：按绑定独立控制注册与保活，共享源映射以已生效配置为准。</div>
+              <div class="flex flex-wrap gap-2">
+                <a-button size="small" :loading="busy === 'lreg:REGISTER'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('REGISTER')">发送注册</a-button>
+                <a-button size="small" :loading="busy === 'lreg:UNREGISTER'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('UNREGISTER')">注销</a-button>
+                <a-button size="small" :loading="busy === 'lreg:PAUSE_HEARTBEAT'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('PAUSE_HEARTBEAT')">暂停心跳</a-button>
+                <a-button size="small" :loading="busy === 'lreg:RESUME_HEARTBEAT'" :disabled="!access.canLowerRegister" @click="sendLowerRegistration('RESUME_HEARTBEAT')">恢复心跳</a-button>
+              </div>
+            </div>
+
+            <div v-else-if="managedIsExternal" class="space-y-2.5" data-testid="lab-external-managed-panel">
+              <div class="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)] p-2.5 text-xs space-y-1">
+                <div class="font-medium">外部被管端（只读观察）</div>
+                <div class="ds-caption">
+                  外部设备或下级由外部实体运行，不提供本地启停、报警或故障注入。请从右栏发起查询获取目录或 Profile，并在此选择已获准通道。
+                </div>
+                <div v-if="activePair?.managed.dynamic" class="ds-mono text-[11px] text-[var(--ds-text-secondary)]">
+                  国标编码: {{ activePair.managed.dynamic.deviceGbId || '-' }} · 租约: {{ activePair.managed.leaseId }}
+                  <span v-if="activePair.managed.dynamic.remoteAddress"> · 远端: {{ activePair.managed.dynamic.remoteAddress.ip }}:{{ activePair.managed.dynamic.remoteAddress.port }}</span>
+                </div>
+              </div>
+              <div class="space-y-1">
+                <div class="text-xs font-medium">选择已获准目录通道 / Profile</div>
+                <a-select
+                  :value="activeChannelId || undefined"
+                  allow-clear
+                  size="small"
+                  class="w-full"
+                  data-testid="lab-external-channel-select"
+                  placeholder="先在右栏查询目录或 Profile，或选择已有获准通道"
+                  @change="(val: string | undefined) => chooseExternalChannel(val)"
+                >
+                  <a-select-option v-for="ch in externalChannelChoices" :key="ch.channelId" :value="ch.channelId">
+                    {{ ch.name }}（{{ ch.sharedCode || ch.profileToken || ch.channelId }}）
+                  </a-select-option>
+                </a-select>
+              </div>
             </div>
 
             <PtzControlPanel
@@ -1296,7 +1679,7 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
               <div>
                 <div class="font-semibold text-sm">对端侧 · {{ peerName }}</div>
                 <div class="ds-caption">
-                  {{ peerIsExternal ? '外部目标（平台侧独立登录与选记录）' : '本地可观测测试端' }}
+                  {{ peerIsExternal ? '外部主控端（仅观测真实入站信令与本地发送证据）' : '本地可观测主控端' }}
                 </div>
               </div>
               <a-tag :color="peerIsExternal ? 'orange' : 'green'" class="m-0">
@@ -1304,78 +1687,229 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
               </a-tag>
             </div>
 
-            <!-- Honest Receiver Preview (NEVER falls back to local device source image - AC-44/72) -->
-            <div v-if="access.reason" class="ds-caption" role="status">{{ access.reason }}</div>
-            <PreviewPlayer
-              v-if="!peerIsExternal && access.canPreview"
-              ref="receiverPlayerRef"
-              :scene-id="sceneId"
-              :lab-id="activeLabId"
-              :device-id="activeDeviceId"
-              :device-name="deviceName"
-              :channel-id="activeChannelId"
-              :session-id="latestSession?.sessionId"
-              :session-type="latestSession?.type"
-              :stream="latestSession?.stream"
-              :mode="latestIsAudio ? 'AUDIO' : 'RECEIVER'"
-              :receiver-state="receiverEvidenceState"
-              :auto-play="receiverEvidenceState === 'STREAMING'"
-              compact
-              @present-state="handleReceiverPresent"
-            />
+            <!-- External Controller Panel (C2 / C5 / C8): NO proxy query/play/PTZ/timeout controls -->
+            <template v-if="peerIsExternal">
+              <a-alert
+                type="info"
+                show-icon
+                data-testid="lab-external-guidance"
+                message="请在外部系统发起协议动作（查询、点播、云台或停播）"
+                description="当前主控端为外部目标：模拟器仅记录真实入站信令（EXTERNAL_INBOUND）与本地发送证据，不代查、不代播、不代控，也不伪造首包超时。"
+              />
 
-            <!-- Real downloadable MP4 file for DOWNLOAD sessions -->
-            <div v-if="latestSession?.type === 'DOWNLOAD'" class="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)]">
-              <span v-if="latestSession.fileId" class="ds-mono">
-                已封装录像文件（{{ latestSession.fileId }} · loopback 合成帧）
-              </span>
-              <span v-else class="text-amber-600">未生成可下载录像文件（未收到可封装视频帧）</span>
-              <a-button v-if="latestSession.fileId" size="small" type="primary" ghost :loading="busy === `dl:${latestSession.sessionId}`" @click="downloadSessionRecording(latestSession)">
-                下载 MP4
-              </a-button>
-            </div>
+              <div class="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)] p-2.5 text-xs space-y-1.5" data-testid="lab-external-diagnostic-view">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-medium">获准诊断视图</span>
+                  <a-tag class="m-0">{{ externalViewStatus }}</a-tag>
+                </div>
+                <div v-if="activeTab.lab.externalViewUrl" class="ds-mono text-[11px] break-all">
+                  <a :href="activeTab.lab.externalViewUrl" target="_blank" rel="noopener noreferrer">{{ activeTab.lab.externalViewUrl }}</a>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <a-button size="small" :loading="busy === 'extView'" @click="reportExternalView('AVAILABLE')">标记可见</a-button>
+                  <a-button size="small" :loading="busy === 'extView'" @click="reportExternalView('UNAVAILABLE')">标记不可用</a-button>
+                  <a-button size="small" :loading="busy === 'extView'" @click="reportExternalView('EXPIRED')">标记已过期</a-button>
+                </div>
+              </div>
 
-            <!-- All active sessions strip so duplicate clicks never leave orphaned sessions hidden -->
-            <div v-if="activeSessions.length" class="flex flex-wrap items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)]">
-              <span class="font-medium text-[var(--ds-text-muted)]">活动会话（{{ activeSessions.length }}）：</span>
-              <a-tag
-                v-for="s in activeSessions"
-                :key="s.sessionId"
-                :closable="access.canStop && s.initiatedBy !== 'EXTERNAL_INBOUND'"
-                class="m-0 ds-mono"
-                @close.prevent="stopActiveSession(s.sessionId)"
-              >
-                {{ s.sessionId }} · {{ s.type }}{{ s.stream ? `/${s.stream}` : '' }}
-              </a-tag>
-              <a-button v-if="access.canStop && activeSessions.length > 1 && activeSessions.every(s => s.initiatedBy !== 'EXTERNAL_INBOUND')" size="small" danger type="link" class="px-1 h-auto text-[11px]" @click="stopAllActiveSessions">
-                全部释放
-              </a-button>
-            </div>
+              <div class="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)] p-2.5 text-xs space-y-2" data-testid="lab-inbound-sessions">
+                <div class="flex items-center justify-between">
+                  <span class="font-medium">真实入站会话（EXTERNAL_INBOUND）</span>
+                  <span class="ds-caption">{{ inboundSessions.length }} 条</span>
+                </div>
+                <div v-if="!inboundSessions.length" class="ds-caption">
+                  暂未观测到外部主控端发起的入站会话；在外部系统发起点播后将在此自动汇总真实入站记录与本地发送计数。
+                </div>
+                <div
+                  v-for="s in inboundSessions"
+                  :key="s.sessionId"
+                  class="p-2 rounded border border-[var(--ds-border)] bg-[var(--ds-surface)] space-y-1 cursor-pointer"
+                  :class="selectedSessionId === s.sessionId ? 'border-[var(--ds-primary)]' : ''"
+                  @click="selectedSessionId = s.sessionId"
+                >
+                  <div class="flex flex-wrap items-center gap-1.5 ds-mono">
+                    <a-tag color="purple" class="m-0">EXTERNAL_INBOUND</a-tag>
+                    <span class="font-medium">{{ s.sessionId }}</span>
+                    <span>· {{ s.state }} · {{ s.protocol }}/{{ s.transport }}</span>
+                  </div>
+                  <div v-if="s.sender" class="ds-mono text-[11px] text-[var(--ds-text-secondary)]">
+                    本地发送：{{ s.sender.packets }} 包 · {{ s.sender.bytes }} B · {{ s.sender.kbps }} kbps
+                  </div>
+                  <div class="text-[11px] text-amber-700">
+                    接收观测：receiverObservation={{ s.receiverObservation || 'UNAVAILABLE' }}（外部接收端不可观测，不推断解码或出画）
+                  </div>
+                </div>
+              </div>
+            </template>
 
-            <div v-if="activePair && !peerIsExternal" class="flex flex-wrap gap-2">
-              <a-button size="small" :loading="busy?.startsWith('query:')" :disabled="!access.canQuery(defaultQueryType(activeProtocol))" @click="sendQuery()">
-                <Search class="w-3.5 h-3.5 inline mr-1" />
-                {{ activeProtocol === 'ONVIF' ? '媒体配置查询' : '目录/能力查询' }}
-              </a-button>
-              <a-button size="small" type="primary" data-testid="lab-play-btn" :loading="busy === 'play:LIVE'" :disabled="!access.canPlay" @click="startPlay()">
-                <Play class="w-3.5 h-3.5 inline mr-1" />
-                发起点播
-              </a-button>
-              <a-button v-if="!peerIsExternal" size="small" :loading="busy === 'timeout'" :disabled="!access.canVerifyTimeout" @click="verifyFirstPacketTimeout">
-                <Zap class="w-3.5 h-3.5 inline mr-1" />
-                验证首包超时
-              </a-button>
-              <a-button
-                v-if="activeSession && access.canStop && activeSession.initiatedBy !== 'EXTERNAL_INBOUND'"
-                size="small"
-                danger
-                data-testid="lab-stop-session-btn"
-                :loading="busy === `stop:${activeSession.sessionId}`"
-                @click="stopActiveSession()"
-              >
-                <Square class="w-3.5 h-3.5 inline mr-1" />
-                停播释放
-              </a-button>
+            <!-- Local Controller Panel (C1 / C3 / C4 / C6 / C7a / C7b) -->
+            <template v-else>
+              <!-- Honest Receiver Preview (NEVER falls back to local device source image - AC-44/72) -->
+              <div v-if="access.reason" class="ds-caption" role="status">{{ access.reason }}</div>
+              <PreviewPlayer
+                v-if="access.canPreviewReceiver"
+                ref="receiverPlayerRef"
+                :scene-id="sceneId"
+                :lab-id="activeLabId"
+                :device-id="activeDeviceId"
+                :device-name="deviceName"
+                :channel-id="activeChannelId"
+                :session-id="latestSession?.sessionId"
+                :session-type="latestSession?.type"
+                :stream="latestSession?.stream"
+                :mode="latestIsAudio ? 'AUDIO' : 'RECEIVER'"
+                :receiver-state="receiverEvidenceState"
+                :auto-play="receiverEvidenceState === 'STREAMING'"
+                compact
+                @present-state="handleReceiverPresent"
+              />
+
+              <!-- Real downloadable MP4 file for DOWNLOAD sessions -->
+              <div v-if="latestSession?.type === 'DOWNLOAD'" class="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)]">
+                <span v-if="latestSession.fileId" class="ds-mono">
+                  已封装录像文件（{{ latestSession.fileId }} · loopback 合成帧）
+                </span>
+                <span v-else class="text-amber-600">未生成可下载录像文件（未收到可封装视频帧）</span>
+                <a-button v-if="latestSession.fileId" size="small" type="primary" ghost :loading="busy === `dl:${latestSession.sessionId}`" @click="downloadSessionRecording(latestSession)">
+                  下载 MP4
+                </a-button>
+              </div>
+
+              <!-- All active sessions strip so duplicate clicks never leave orphaned sessions hidden -->
+              <div v-if="activeSessions.length" class="flex flex-wrap items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)]">
+                <span class="font-medium text-[var(--ds-text-muted)]">活动会话（{{ activeSessions.length }}）：</span>
+                <a-tag
+                  v-for="s in activeSessions"
+                  :key="s.sessionId"
+                  :closable="access.canStop && s.initiatedBy !== 'EXTERNAL_INBOUND'"
+                  class="m-0 ds-mono cursor-pointer"
+                  @click="selectedSessionId = s.sessionId"
+                  @close.prevent="stopActiveSession(s.sessionId)"
+                >
+                  {{ s.sessionId }} · {{ s.type }}{{ s.stream ? `/${s.stream}` : '' }}
+                </a-tag>
+                <a-button v-if="access.canStop && activeSessions.length > 1 && activeSessions.every(s => s.initiatedBy !== 'EXTERNAL_INBOUND')" size="small" danger type="link" class="px-1 h-auto text-[11px]" @click="stopAllActiveSessions">
+                  全部释放
+                </a-button>
+              </div>
+
+              <div v-if="activePair" class="flex flex-wrap gap-2">
+                <a-button size="small" :loading="busy?.startsWith('query:')" :disabled="!access.canQuery(defaultQueryType(activeProtocol))" @click="sendQuery()">
+                  <Search class="w-3.5 h-3.5 inline mr-1" />
+                  {{ activeProtocol === 'ONVIF' ? '媒体配置查询' : '目录/能力查询' }}
+                </a-button>
+                <a-button size="small" type="primary" data-testid="lab-play-btn" :loading="busy === 'play:LIVE'" :disabled="!access.canPlay" @click="startPlay()">
+                  <Play class="w-3.5 h-3.5 inline mr-1" />
+                  发起点播
+                </a-button>
+                <a-button v-if="activeDevice" size="small" :loading="busy === 'timeout'" :disabled="!access.canVerifyTimeout" @click="verifyFirstPacketTimeout">
+                  <Zap class="w-3.5 h-3.5 inline mr-1" />
+                  验证首包超时
+                </a-button>
+                <a-button
+                  v-if="activeSession && access.canStop && activeSession.initiatedBy !== 'EXTERNAL_INBOUND'"
+                  size="small"
+                  danger
+                  data-testid="lab-stop-session-btn"
+                  :loading="busy === `stop:${activeSession.sessionId}`"
+                  @click="stopActiveSession()"
+                >
+                  <Square class="w-3.5 h-3.5 inline mr-1" />
+                  停播释放
+                </a-button>
+                <a-button
+                  v-if="!activeSubscription && access.canSubscribe && activeProtocol === 'GB28181'"
+                  size="small"
+                  :loading="busy === 'sub:create'"
+                  @click="subscribeLabEvents"
+                >
+                  订阅事件
+                </a-button>
+                <a-button
+                  v-if="activeSubscription && access.canManageSubscription"
+                  size="small"
+                  danger
+                  ghost
+                  data-testid="lab-cancel-subscription-btn"
+                  :loading="busy === 'sub:cancel'"
+                  @click="cancelLabSubscription"
+                >
+                  退订
+                </a-button>
+              </div>
+
+              <PtzControlPanel
+                v-if="!activeDevice && access.canPtz && activePair && activeChannelId"
+                :disabled="!access.canPtz"
+                :scene-id="sceneId"
+                :device-id="activePair.managed.id"
+                :channel-id="activeChannelId"
+                :lab-id="activeLabId"
+                :protocol="activeProtocol"
+                @updated="refreshTargets"
+              />
+            </template>
+
+            <!-- Exact sessionId Media Evidence Panel (SEND / RECEIVER / DEMUX / DECODE / PRESENT / receiverObservation) -->
+            <div
+              v-if="displayedSession"
+              class="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-canvas)] p-2.5 text-xs space-y-1.5"
+              data-testid="lab-media-evidence"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 ds-mono font-medium">
+                  <span>会话证据 · {{ displayedSession.sessionId }}</span>
+                  <a-tag v-if="displayedSession.initiatedBy" :color="displayedSession.initiatedBy === 'EXTERNAL_INBOUND' ? 'purple' : 'blue'" class="m-0 text-[10px]">
+                    {{ displayedSession.initiatedBy }}
+                  </a-tag>
+                  <a-tag class="m-0 text-[10px]">{{ displayedSession.state }}</a-tag>
+                </div>
+                <span v-if="sessionDetailLoading" class="ds-caption">正在按 sessionId 回读…</span>
+              </div>
+              <div v-if="sessionDetailError" class="text-red-600">{{ sessionDetailError }}</div>
+              <div class="grid grid-cols-1 gap-1 ds-mono text-[11px]">
+                <div>
+                  <span class="font-semibold">发送（SEND）:</span>
+                  {{ stageStateText(displayedSession, 'SEND') }}
+                  <span v-if="displayedSession.sender">
+                    · {{ displayedSession.sender.packets }} pkts / {{ displayedSession.sender.bytes }} B / {{ displayedSession.sender.kbps }} kbps
+                  </span>
+                  <span v-else class="opacity-75">· 发送端未采集或外部不可观测</span>
+                </div>
+                <div>
+                  <span class="font-semibold">接收（FIRST_PACKET）:</span>
+                  <template v-if="displayedSession.receiverObservation === 'UNAVAILABLE'">
+                    receiverObservation=UNAVAILABLE（接收端不可观测，省略接收计数）
+                  </template>
+                  <template v-else>
+                    {{ stageStateText(displayedSession, 'FIRST_PACKET') }}
+                    <span v-if="displayedSession.receiver">
+                      · {{ displayedSession.receiver.packets }} pkts / {{ displayedSession.receiver.bytes }} B / {{ displayedSession.receiver.kbps }} kbps
+                    </span>
+                  </template>
+                </div>
+                <div>
+                  <span class="font-semibold">解复用（DEMUX）:</span>
+                  <template v-if="displayedDemuxEvidence.length">
+                    <span v-for="(ev, idx) in displayedDemuxEvidence" :key="String(ev.evidenceId || idx)">
+                      DEMUX · {{ ev.decoder || 'demuxer' }} · {{ ev.message }}
+                    </span>
+                  </template>
+                  <span v-else class="opacity-75">未采集 DEMUX 解复用检查点</span>
+                </div>
+                <div>
+                  <span class="font-semibold">解码（DECODE）:</span>
+                  {{ stageStateText(displayedSession, 'DECODE') }}
+                  <span v-if="displayedSession.receiver?.decodedFrames !== undefined">
+                    · 解码帧数 {{ displayedSession.receiver.decodedFrames }}
+                  </span>
+                  <span v-if="displayedSession.receiver?.firstFrameAt"> · 首帧 {{ displayedSession.receiver.firstFrameAt }}</span>
+                </div>
+                <div>
+                  <span class="font-semibold">呈现（PRESENT）:</span>
+                  {{ presentSummary(displayedSession) }}
+                </div>
+              </div>
             </div>
 
             <!-- External manual step annotation (AC-54) -->
@@ -1415,6 +1949,7 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
         cancel-text="取消"
         :confirm-loading="busy === 'pair'"
         :ok-button-props="{ disabled: !modalSelection.managed || !(modalSelection.controller || (canQuickPair && pairForm.quick))
+          || (modalNeedsRoleConfirm && !pairForm.managedRole)
           || (!!pairForm.channelId && !modalChannels.includes(pairForm.channelId)) }"
         @ok="handleCreateLabTab"
       >
@@ -1427,21 +1962,39 @@ function stepTitle(step: Record<string, unknown>, idx: number): string {
           </a-form-item>
           <a-form-item label="被管对象">
             <div v-if="!managedOptions.length" class="ds-caption">暂无符合当前协议和来源条件的被管对象，请检查设备或下级配置。</div>
-            <a-select v-model:value="pairForm.managedKey" allow-clear placeholder="选择设备或下级" @change="resetChannel">
-              <a-select-option v-for="target in managedOptions" :key="managedKey(target)" :value="managedKey(target)">
-                {{ target.name }}（{{ isExternalPeer(target.peer) ? '外部' : '本地' }} · {{ target.peer ? peerRoleOf(target.peer) : '设备' }}）
-              </a-select-option>
+            <a-select v-model:value="pairForm.managedKey" allow-clear placeholder="选择设备或下级" @change="onManagedChange">
+              <a-select-opt-group v-for="section in groupedManagedOptions" :key="section.group" :label="section.label">
+                <a-select-option v-for="target in section.items" :key="managedKey(target)" :value="managedKey(target)">
+                  {{ target.name }}（{{ target.dynamic ? '动态注册' : isExternalPeer(target.peer) ? '外部' : '本地' }} · {{ target.dynamic ? (target.managedRole || '角色待确认') : target.peer ? peerRoleOf(target.peer) : '设备' }}）
+                </a-select-option>
+              </a-select-opt-group>
             </a-select>
           </a-form-item>
+          <a-form-item v-if="modalNeedsRoleConfirm" label="确认动态对象角色（不按编码猜测）" required>
+            <a-radio-group v-model:value="pairForm.managedRole" data-testid="pair-modal-managed-role">
+              <a-radio value="GB_DEVICE">国标设备（GB_DEVICE）</a-radio>
+              <a-radio value="GB_LOWER">国标下级平台（GB_LOWER）</a-radio>
+            </a-radio-group>
+          </a-form-item>
           <a-form-item :label="pairForm.protocol === 'ONVIF' ? '主控端 · ONVIF 客户端' : '主控端 · 国标上级'">
-            <a-select v-model:value="pairForm.controllerId" allow-clear placeholder="选择主控端" @change="resetChannel">
+            <a-select
+              v-model:value="pairForm.controllerId"
+              allow-clear
+              placeholder="选择主控端"
+              data-testid="pair-modal-controller-select"
+              :disabled="isDynamicModalSelection"
+              @change="resetChannel"
+            >
               <a-select-option v-for="p in modalPeers" :key="peerIdOf(p)" :value="peerIdOf(p)">
                 {{ peerNameOf(p) }}（{{ isExternalPeer(p) ? '外部' : '本地' }} · {{ peerRoleOf(p) }}）
               </a-select-option>
             </a-select>
+            <div v-if="isDynamicModalSelection" class="ds-caption mt-1">
+              动态注册租约已锁定所属上级，不可切换复用。
+            </div>
             <a-checkbox v-if="canQuickPair" v-model:checked="pairForm.quick">准备本地主控端并配对</a-checkbox>
             <div v-if="!modalPeers.length" class="ds-caption">暂无匹配的主控端，可到<router-link to="/peers">测试端</router-link>准备本地对端。</div>
-            <div v-if="modalSelection.managed && pairForm.protocol === 'GB28181' && !isExternalPeer(modalSelection.managed.peer)" class="ds-caption">
+            <div v-if="modalSelection.managed && pairForm.protocol === 'GB28181' && !modalSelection.managed.dynamic && !isExternalPeer(modalSelection.managed.peer)" class="ds-caption">
               {{ modalBinding ? '当前绑定 · ' + modalBinding.state : '请选择已绑定的上级，未绑定时只能观察' }}
             </div>
           </a-form-item>
