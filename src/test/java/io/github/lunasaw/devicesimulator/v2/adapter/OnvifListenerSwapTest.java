@@ -315,7 +315,7 @@ class OnvifListenerSwapTest {
             assertThat(isolated.gbDevice("A").advertisedIp()).isEqualTo("127.0.0.1");
             assertThat(isolated.openSocketCount()).isOne();
             devices.stopProtocol("A", "GB28181", 2);
-            assertThatThrownBy(() -> assertUdpFree(port)).isInstanceOf(BindException.class);
+            assertUdpBusy(port);
             devices.stopProtocol("A", "GB28181", reject ? 1 : 3);
             assertUdpFree(port);
             assertThat(isolated.openSocketCount()).isZero();
@@ -362,7 +362,7 @@ class OnvifListenerSwapTest {
         }
         assertThat(registry.gbDevice("A").sipPort()).isEqualTo(port);
         assertThat(registry.gbDevice("A").generation()).isEqualTo(1);
-        assertThatThrownBy(() -> assertUdpFree(port)).isInstanceOf(BindException.class);
+        assertUdpBusy(port);
     }
 
     @Test
@@ -432,12 +432,42 @@ class OnvifListenerSwapTest {
         return new DatagramSocket(port, InetAddress.getByName("127.0.0.1"));
     }
 
+    /**
+     * NIO releases a closed, selector-registered listener on the next selector pass (always on Linux),
+     * so poll briefly instead of asserting the instant the owner closes it.
+     */
+    private interface Bind { AutoCloseable open(int port) throws IOException; }
+
+    private static void assertFree(int port, Bind bind) throws IOException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            try (var socket = bind.open(port)) {
+                return;
+            } catch (java.net.BindException busy) {
+                if (System.nanoTime() > deadline) throw busy;
+                try { Thread.sleep(25); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw busy; }
+            } catch (IOException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
+        }
+    }
+
+    private static void assertTcpBusy(int port) {
+        assertThatThrownBy(() -> tcp(port).close()).isInstanceOf(BindException.class);
+    }
+
+    private static void assertUdpBusy(int port) {
+        assertThatThrownBy(() -> udp(port).close()).isInstanceOf(BindException.class);
+    }
+
     private static void assertTcpFree(int port) throws IOException {
-        try (var socket = tcp(port)) { assertThat(socket.isBound()).isTrue(); }
+        assertFree(port, OnvifListenerSwapTest::tcp);
     }
 
     private static void assertUdpFree(int port) throws IOException {
-        try (var socket = udp(port)) { assertThat(socket.isBound()).isTrue(); }
+        assertFree(port, OnvifListenerSwapTest::udp);
     }
 
     private final class Ports {
@@ -468,9 +498,9 @@ class OnvifListenerSwapTest {
             assertThat(ep.discoveryAddress().getPort()).isEqualTo(discovery);
             assertThat(ep.mainRtspByChannel().get("C1").getPort()).isEqualTo(rtsp);
             assertThat(ep.subRtspByChannel().get("C1").getPort()).isEqualTo(rtsp);
-            assertThatThrownBy(() -> assertTcpFree(soap)).isInstanceOf(BindException.class);
-            assertThatThrownBy(() -> assertTcpFree(rtsp)).isInstanceOf(BindException.class);
-            assertThatThrownBy(() -> assertUdpFree(discovery)).isInstanceOf(BindException.class);
+            assertTcpBusy(soap);
+            assertTcpBusy(rtsp);
+            assertUdpBusy(discovery);
         }
 
         void assertFree() throws IOException {
