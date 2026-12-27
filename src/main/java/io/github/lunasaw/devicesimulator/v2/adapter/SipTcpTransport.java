@@ -240,6 +240,7 @@ final class SipTcpTransport {
         private final LoopbackProtocolRegistry registry;
         private final OutputStream out;
         private final Object writeLock = new Object();
+        private final Object closeLock = new Object();
         private final AtomicBoolean closed = new AtomicBoolean();
         private final AtomicBoolean readerStarted = new AtomicBoolean();
 
@@ -329,11 +330,13 @@ final class SipTcpTransport {
 
         @Override
         public void close() {
-            if (!closed.compareAndSet(false, true)) return;
-            try {
-                socket.close();
-            } catch (IOException ignored) {}
-            registry.onSocketClosed();
+            synchronized (closeLock) {
+                if (!closed.compareAndSet(false, true)) return;
+                try {
+                    socket.close();
+                } catch (IOException ignored) {}
+                registry.onSocketClosed();
+            }
         }
     }
 
@@ -533,6 +536,7 @@ final class SipTcpTransport {
         private final AtomicBoolean closed = new AtomicBoolean();
         private final AtomicLong epochSeq = new AtomicLong();
         private final AtomicReference<TcpConnection> currentRef = new AtomicReference<>();
+        private final Set<TcpConnection> tracked = ConcurrentHashMap.newKeySet();
         private final Object connectLock = new Object();
 
         SipTcpClient(String ownerId, String bindIp, String remoteHost, int remotePort, long ownerGeneration,
@@ -590,12 +594,16 @@ final class SipTcpTransport {
                 long epoch = epochSeq.incrementAndGet();
                 String cid = "tcp-cli-" + ownerId + "-g" + ownerGeneration + "-e" + epoch;
                 TcpConnection conn = new TcpConnection(cid, ownerGeneration, epoch, sock, registry);
+                tracked.add(conn);
                 TcpConnection previous = currentRef.getAndSet(conn);
                 if (previous != null) {
                     previous.close();
+                    tracked.remove(previous);
                 }
                 if (closed.get()) {
-                    if (currentRef.compareAndSet(conn, null)) conn.close();
+                    currentRef.compareAndSet(conn, null);
+                    conn.close();
+                    tracked.remove(conn);
                     throw new IOException("SIP TCP client is closed");
                 }
 
@@ -615,14 +623,20 @@ final class SipTcpTransport {
         TcpConnection reconnect() throws IOException {
             synchronized (connectLock) {
                 TcpConnection prev = currentRef.getAndSet(null);
-                if (prev != null) prev.close();
+                if (prev != null) {
+                    prev.close();
+                    tracked.remove(prev);
+                }
                 return ensureConnected();
             }
         }
 
         void disconnectCurrent() {
             TcpConnection prev = currentRef.getAndSet(null);
-            if (prev != null) prev.close();
+            if (prev != null) {
+                prev.close();
+                tracked.remove(prev);
+            }
         }
 
         void sendOnCurrent(byte[] wire) throws IOException {
@@ -651,7 +665,10 @@ final class SipTcpTransport {
         }
 
         private void handleConnectionClosed(TcpConnection conn) {
-            if (currentRef.compareAndSet(conn, null) && !closed.get() && conn.generation() == ownerGeneration
+            boolean wasCurrent = currentRef.compareAndSet(conn, null);
+            conn.close();
+            tracked.remove(conn);
+            if (wasCurrent && !closed.get() && conn.generation() == ownerGeneration
                     && onDisconnect != null) {
                 onDisconnect.accept(conn);
             }
@@ -659,9 +676,18 @@ final class SipTcpTransport {
 
         @Override
         public void close() {
-            if (!closed.compareAndSet(false, true)) return;
-            TcpConnection prev = currentRef.getAndSet(null);
-            if (prev != null) prev.close();
+            synchronized (connectLock) {
+                closed.set(true);
+                TcpConnection prev = currentRef.getAndSet(null);
+                if (prev != null) {
+                    prev.close();
+                    tracked.remove(prev);
+                }
+                for (TcpConnection c : List.copyOf(tracked)) {
+                    c.close();
+                    tracked.remove(c);
+                }
+            }
         }
     }
 

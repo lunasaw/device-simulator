@@ -386,10 +386,11 @@ final class LabPairPolicy {
         String rawTcpMode = body != null && body.hasNonNull("tcpMode") ? body.path("tcpMode").asText() : null;
 
         if (!gb) {
-            if (!"BUILTIN".equals(effectiveEngine) || rawTcpMode != null || !"RTSP_TCP".equals(rawTransport)) {
+            if (!"BUILTIN".equals(effectiveEngine) || rawTcpMode != null
+                    || !Set.of("RTSP_TCP", "RTSP_UDP").contains(rawTransport)) {
                 throw unsupported("当前 ONVIF 引擎不支持所选媒体引擎或传输，不会切换协议重试");
             }
-            return new MediaPlan("BUILTIN", "RTSP_TCP", null, "RTSP_TCP");
+            return new MediaPlan("BUILTIN", rawTransport, null, rawTransport);
         }
 
         if ("ZLM".equals(effectiveEngine)) {
@@ -560,6 +561,12 @@ final class LabPairPolicy {
     }
 
     private Route onvifRoute(Pair pair, JsonNode body, boolean required) {
+        if (!pair.managed().device()) {
+            // Re-verify external ONVIF_DEVICE deployment authorization before any protocol action.
+            if (peers.resolveExternalOnvif(pair.scene(), pair.managed().id()) == null) {
+                throw V2Exception.targetDenied("外部 ONVIF 设备地址未获部署授权或已失效");
+            }
+        }
         String requested = body.at("/media/profileToken").asText(body.path("profileToken").asText(null));
         String selected = pair.spec().path("profileToken").asText(null);
         if (requested != null && selected != null && !selected.equals(requested)) {

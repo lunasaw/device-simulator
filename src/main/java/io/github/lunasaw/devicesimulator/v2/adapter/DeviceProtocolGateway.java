@@ -152,6 +152,67 @@ public interface DeviceProtocolGateway {
             String rawRedacted
     ) {}
 
+    /** Real inbound ONVIF SOAP / Discovery request observed at a local ONVIF device runtime (C8). */
+    record InboundOnvifSoapEvent(
+            String deviceId,
+            long deviceGeneration,
+            String service,
+            String operation,
+            boolean success,
+            int httpStatus,
+            String channelId
+    ) {}
+
+    /** Real inbound RTSP signaling event observed at a local ONVIF device RTSP server (C8). */
+    record InboundRtspEvent(
+            String deviceId,
+            long deviceGeneration,
+            String channelId,
+            String role,
+            String rtspSession,
+            String method,
+            String transport,
+            int rtspStatus,
+            String remoteHost,
+            int remotePort
+    ) {}
+
+    /** Inbound RTSP PLAY started real outbound RTP media sending to an external reader (C8). */
+    record InboundRtspPlayEvent(
+            String deviceId,
+            long deviceGeneration,
+            String channelId,
+            String role,
+            String rtspSession,
+            String transport,
+            long ssrc,
+            String remoteHost,
+            int remotePort
+    ) {}
+
+    /** Real outbound RTP sender counters for an active external RTSP reader (C8). */
+    record InboundRtspSenderStats(
+            String deviceId,
+            long deviceGeneration,
+            String rtspSession,
+            long sentPackets,
+            long sentBytes,
+            long elapsedMs
+    ) {}
+
+    /** External RTSP reader released via TEARDOWN, disconnect, lease expiry, or device/local stop (C8). */
+    record InboundRtspReleaseEvent(
+            String deviceId,
+            long deviceGeneration,
+            String channelId,
+            String rtspSession,
+            boolean remoteInitiated,
+            String reason,
+            long sentPackets,
+            long sentBytes,
+            long elapsedMs
+    ) {}
+
     /** Read/write bridge back to V2 DeviceService and PhysicalStateService so both protocols share one physical state. */
     interface DeviceStateBridge {
         ObjectNode deviceView(String deviceId);
@@ -170,9 +231,18 @@ public interface DeviceProtocolGateway {
         default void onInboundBye(InboundByeEvent event) {}
         default void onInboundMessage(InboundMessageEvent event) {}
         default void onInboundSubscribe(InboundSubscribeEvent event) {}
+        default void onInboundOnvifSoap(InboundOnvifSoapEvent event) {}
+        default void onInboundRtspEvent(InboundRtspEvent event) {}
+        default void onInboundRtspPlay(InboundRtspPlayEvent event) {}
+        default void onInboundRtspSenderProgress(InboundRtspSenderStats stats) {}
+        default void onInboundRtspRelease(InboundRtspReleaseEvent event) {}
     }
 
     default boolean stopInboundDialog(String deviceId, String dialogKey, long generation) {
+        return false;
+    }
+
+    default boolean stopInboundRtspReader(String deviceId, String rtspSession, long generation) {
         return false;
     }
 

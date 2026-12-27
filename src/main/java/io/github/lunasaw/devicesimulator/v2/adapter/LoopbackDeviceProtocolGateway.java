@@ -190,6 +190,13 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
     }
 
     @Override
+    public boolean stopInboundRtspReader(String deviceId, String rtspSession, long generation) {
+        OnvifDeviceRuntime rt = onvifRuntimes.get(deviceId);
+        if (rt == null || (generation > 0 && rt.generation != generation)) return false;
+        return rt.rtsp.stopReader(deviceId, rtspSession);
+    }
+
+    @Override
     public List<ObjectNode> deliverAlarm(String sceneId, String deviceId, String channelId,
                                          ObjectNode alarm, List<ObjectNode> registeredBindings) {
         List<AlarmDeliveryEvidence> detailed = deliverAlarmDetailed(sceneId, deviceId, channelId, alarm, registeredBindings);
@@ -255,69 +262,81 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         if (registry.isNetworkDown(ipcId)) {
             return failFrom(stages, phases, 0, "UNREACHABLE", "源 IPC 网络故障或断电");
         }
-        // 1. DISCOVERY (real WS-Discovery unicast)
+        // 1-4. Internal NVR ONVIF_RTSP probe (marked internal so C8 inbound observer does not misclassify it)
         URI soapUri;
-        try {
-            var found = new Discovery().unicast(ipc.discoveryAddress(), Duration.ofMillis(800));
-            if (found.isEmpty()) {
-                return failFrom(stages, phases, 0, "UNREACHABLE", "WS-Discovery 单播未收到 ProbeMatches");
-            }
-            soapUri = found.get(0).deviceService();
-            stages.add(StrictJson.obj().put("phase", "DISCOVERY").put("state", "SUCCEEDED"));
-        } catch (Exception ex) {
-            return failFrom(stages, phases, 0, "UNREACHABLE", "WS-Discovery 失败");
-        }
-
-        // 2. AUTH (real SOAP GetDeviceInformation)
-        OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ipc.digestAuth());
-        OnvifClient.Credentials creds = (ipc.username() != null && !ipc.username().isBlank())
-                ? new OnvifClient.Credentials(ipc.username(), ipc.password()) : null;
-        try {
-            var info = client.deviceInformation(soapUri, creds);
-            if (info == null || info.serial() == null || info.serial().isBlank()) {
-                return failFrom(stages, phases, 1, "AUTH_FAILED", "ONVIF GetDeviceInformation 身份为空");
-            }
-            stages.add(StrictJson.obj().put("phase", "AUTH").put("state", "SUCCEEDED"));
-        } catch (Exception ex) {
-            return failFrom(stages, phases, 1, "AUTH_FAILED", "ONVIF 鉴权或设备信息读取失败");
-        }
-
-        // 3. PROFILE (real SOAP GetProfiles)
-        String profileToken;
-        URI mediaUri;
-        try {
-            mediaUri = client.mediaService(soapUri, creds);
-            var profiles = client.profiles(mediaUri, creds);
-            if (profiles.isEmpty()) {
-                return failFrom(stages, phases, 2, "UNSUPPORTED", "ONVIF 设备未返回任何 Media Profile");
-            }
-            profileToken = profiles.get(0).token();
-            stages.add(StrictJson.obj().put("phase", "PROFILE").put("state", "SUCCEEDED"));
-        } catch (Exception ex) {
-            return failFrom(stages, phases, 2, "UNREACHABLE", "ONVIF GetProfiles 失败");
-        }
-
-        // 4. STREAM_URI (real SOAP GetStreamUri)
         URI rtspUri;
+        registry.enterInternalOnvifSoap(ipcId);
         try {
-            rtspUri = client.streamUri(mediaUri, profileToken, creds);
-            if (rtspUri == null || !"rtsp".equalsIgnoreCase(rtspUri.getScheme())) {
-                return failFrom(stages, phases, 3, "UNSUPPORTED", "ONVIF GetStreamUri 未返回合法 RTSP URI");
+            // 1. DISCOVERY (real WS-Discovery unicast)
+            try {
+                var found = new Discovery().unicast(ipc.discoveryAddress(), Duration.ofMillis(800));
+                if (found.isEmpty()) {
+                    return failFrom(stages, phases, 0, "UNREACHABLE", "WS-Discovery 单播未收到 ProbeMatches");
+                }
+                soapUri = found.get(0).deviceService();
+                stages.add(StrictJson.obj().put("phase", "DISCOVERY").put("state", "SUCCEEDED"));
+            } catch (Exception ex) {
+                return failFrom(stages, phases, 0, "UNREACHABLE", "WS-Discovery 失败");
             }
-            stages.add(StrictJson.obj().put("phase", "STREAM_URI").put("state", "SUCCEEDED"));
-        } catch (Exception ex) {
-            return failFrom(stages, phases, 3, "UNREACHABLE", "ONVIF GetStreamUri 失败");
+
+            // 2. AUTH (real SOAP GetDeviceInformation)
+            OnvifClient client = new OnvifClient(Duration.ofSeconds(2), ipc.digestAuth());
+            OnvifClient.Credentials creds = (ipc.username() != null && !ipc.username().isBlank())
+                    ? new OnvifClient.Credentials(ipc.username(), ipc.password()) : null;
+            try {
+                var info = client.deviceInformation(soapUri, creds);
+                if (info == null || info.serial() == null || info.serial().isBlank()) {
+                    return failFrom(stages, phases, 1, "AUTH_FAILED", "ONVIF GetDeviceInformation 身份为空");
+                }
+                stages.add(StrictJson.obj().put("phase", "AUTH").put("state", "SUCCEEDED"));
+            } catch (Exception ex) {
+                return failFrom(stages, phases, 1, "AUTH_FAILED", "ONVIF 鉴权或设备信息读取失败");
+            }
+
+            // 3. PROFILE (real SOAP GetProfiles)
+            String profileToken;
+            URI mediaUri;
+            try {
+                mediaUri = client.mediaService(soapUri, creds);
+                var profiles = client.profiles(mediaUri, creds);
+                if (profiles.isEmpty()) {
+                    return failFrom(stages, phases, 2, "UNSUPPORTED", "ONVIF 设备未返回任何 Media Profile");
+                }
+                profileToken = profiles.get(0).token();
+                stages.add(StrictJson.obj().put("phase", "PROFILE").put("state", "SUCCEEDED"));
+            } catch (Exception ex) {
+                return failFrom(stages, phases, 2, "UNREACHABLE", "ONVIF GetProfiles 失败");
+            }
+
+            // 4. STREAM_URI (real SOAP GetStreamUri)
+            try {
+                rtspUri = client.streamUri(mediaUri, profileToken, creds);
+                if (rtspUri == null || !"rtsp".equalsIgnoreCase(rtspUri.getScheme())) {
+                    return failFrom(stages, phases, 3, "UNSUPPORTED", "ONVIF GetStreamUri 未返回合法 RTSP URI");
+                }
+                stages.add(StrictJson.obj().put("phase", "STREAM_URI").put("state", "SUCCEEDED"));
+            } catch (Exception ex) {
+                return failFrom(stages, phases, 3, "UNREACHABLE", "ONVIF GetStreamUri 失败");
+            }
+        } finally {
+            registry.leaveInternalOnvifSoap(ipcId);
         }
 
         // This RTSP reader can observe RTP and demultiplex encoded access units, but has no decoder.
         var probeBuf = new LoopbackProtocolRegistry.SessionMediaBuffer("probe-" + nvrId + "-" + channelId, ipcId, channelId, "ONVIF");
         try (var rtsp = new LoopbackSipSupport.RtspClientHandle(rtspUri, false, 1200, registry.policy())) {
-            rtsp.setupAndPlay();
-            stages.add(StrictJson.obj().put("phase", "SETUP").put("state", "SUCCEEDED"));
+            InetSocketAddress localAddr = rtsp.localSocketAddress();
+            registry.markInternalRtspClient(localAddr);
             try {
-                rtsp.receiveInto(probeBuf, 800);
+                rtsp.setupAndPlay();
+                stages.add(StrictJson.obj().put("phase", "SETUP").put("state", "SUCCEEDED"));
+                try {
+                    rtsp.receiveInto(probeBuf, 800);
+                } finally {
+                    rtsp.teardown();
+                }
             } finally {
-                rtsp.teardown();
+                registry.unmarkInternalRtspClient(localAddr);
             }
         } catch (UnsupportedOperationException ex) {
             return failFrom(stages, phases, 4, "UNSUPPORTED", "RTSP 轨道不受支持");
@@ -2309,6 +2328,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         final Map<String, String> activeAlarmsByKey = new ConcurrentHashMap<>();
         final Map<String, URI> mainRtspByChannel = new LinkedHashMap<>();
         final Map<String, URI> subRtspByChannel = new LinkedHashMap<>();
+        final ThreadLocal<String> currentSoapChannel = new ThreadLocal<>();
         volatile ObjectNode activeConfig;
         volatile long generation;
         private final AtomicBoolean rtClosed = new AtomicBoolean();
@@ -2357,7 +2377,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     }
                     grp.refs++;
                     try {
-                        this.server = grp.group.start(cfg, identity, ev -> {}, extensions);
+                        this.server = grp.group.start(cfg, identity, this::onOnvifServerEvent, extensions);
                     } catch (IOException | RuntimeException ex) {
                         releaseSharedGroup(sharedGroupKey);
                         throw ex;
@@ -2369,11 +2389,51 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (target.discovery != 0) {
                     probeDiscovery(target.discovery, InetAddress.getByName(bindIp)).close();
                 }
-                this.server = OnvifServer.start(cfg, identity, ev -> {}, extensions);
+                this.server = OnvifServer.start(cfg, identity, this::onOnvifServerEvent, extensions);
             }
             this.listeners = new OnvifListeners(bindIp, server.endpoint().getPort(), rtsp.port(), server.discoveryPort(),
                     sharedGroupKey);
+            this.rtsp.setDeviceGeneration(deviceId, generation);
             registry.onSocketOpened();
+        }
+
+        private void onOnvifServerEvent(String json) {
+            String channel = currentSoapChannel.get();
+            currentSoapChannel.remove();
+            if (json == null || json.isBlank() || rtClosed.get()) return;
+            if (registry.isInternalOnvifSoap(deviceId)) return;
+            var bridge = registry.stateBridge();
+            if (bridge == null) return;
+            try {
+                JsonNode node = StrictJson.MAPPER.readTree(json);
+                String evType = node.path("event").asText("");
+                if (!"soap".equals(evType) && !"discovery".equals(evType)) return;
+                String op = node.path("operation").asText("");
+                if (op.isBlank()) return;
+                boolean ok = node.path("success").asBoolean(false);
+                int status = node.path("status").asInt("discovery".equals(evType) ? 200 : 0);
+                bridge.onInboundOnvifSoap(new InboundOnvifSoapEvent(
+                        deviceId, generation, onvifServiceForOperation(op), op, ok, status, channel));
+            } catch (Exception ignored) {
+                // Ignore malformed non-JSON server logs cleanly.
+            }
+        }
+
+        private static String onvifServiceForOperation(String op) {
+            return switch (op) {
+                case "ProbeMatches" -> "Discovery";
+                case "GetProfiles", "GetStreamUri", "GetSnapshotUri", "GetVideoEncoderConfiguration",
+                        "SetVideoEncoderConfiguration", "GetImagingSettings", "SetImagingSettings" -> "Media";
+                case "GetStatus", "ContinuousMove", "AbsoluteMove", "RelativeMove", "Stop",
+                        "GetPresets", "SetPreset", "GotoPreset", "RemovePreset", "GetNodes",
+                        "GetConfigurations", "GetConfiguration" -> "PTZ";
+                case "CreatePullPointSubscription", "PullMessages", "Renew", "Unsubscribe",
+                        "SetSynchronizationPoint", "GetEventProperties" -> "Events";
+                case "GetRecordings", "FindRecordings", "GetRecordingSearchResults", "EndSearch",
+                        "GetReplayUri", "GetRecordingJobs", "GetRecordingJobConfiguration",
+                        "GetRecordingJobState", "SetRecordingJobMode" -> "Recording";
+                default -> "Device";
+            };
         }
 
         // A candidate can borrow the current RTSP listener. Do not change its routes until SDK startup succeeds.
@@ -2401,6 +2461,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         void updateConfig(ObjectNode nextConfig, long gen) {
             this.activeConfig = nextConfig.deepCopy();
             this.generation = gen;
+            rtsp.setDeviceGeneration(deviceId, gen);
             prepareRtspRoutes(nextConfig);
             publishRtspRoutes();
             server.updateScopes(buildScopes(nextConfig));
@@ -2476,6 +2537,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         @Override
         public void close() {
             try {
+                rtsp.closeReadersForDevice(deviceId, "DEVICE_STOPPED");
                 closeServer();
             } finally {
                 rtsp.close();
@@ -2563,9 +2625,13 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             public String head(String profile) {
                 List<String> hs = heads();
                 String first = hs.get(0);
-                if ("main".equals(profile) || "sub".equals(profile)) return first;
+                if ("main".equals(profile) || "sub".equals(profile)) {
+                    currentSoapChannel.set(first);
+                    return first;
+                }
                 for (String cid : hs) {
                     if (profile.equals(cid + "_main") || profile.equals(cid + "_sub") || profile.equals("prof-" + cid)) {
+                        currentSoapChannel.set(cid);
                         return cid;
                     }
                 }

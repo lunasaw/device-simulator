@@ -2,11 +2,11 @@
 
 由 [capabilities.yaml](../capabilities/capabilities.yaml) 顶层 `peer_lab` 生成，修改源后请重新生成。本视图与原 204 条设备 Mock 归档、27 组设备矩阵相互独立，不代表协议联调或独立 QA 签收。
 
-当前共登记 **29** 项分阶段能力，关联 **473** 个去重 JUnit 测试方法（共 **796** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
+当前共登记 **31** 项分阶段能力，关联 **478** 个去重 JUnit 测试方法（共 **801** 次离线调用）。验收任务与离线 XML 核对见[Peer/Lab 验收用例索引](../acceptance/peer-lab-cases.md)。
 
 | 当前状态 | 条数 |
 | --- | --- |
-| 已实现，待独立 QA | 29 |
+| 已实现，待独立 QA | 31 |
 
 | 阶段 | 条数 |
 | --- | --- |
@@ -14,6 +14,7 @@
 | Phase 2A | 4 |
 | Phase 2B | 2 |
 | Phase 3 | 2 |
+| ONVIF | 2 |
 
 | 路径 | 覆盖能力数 |
 | --- | --- |
@@ -23,9 +24,9 @@
 | C4 | 24 |
 | C5 | 18 |
 | C6 | 24 |
-| C7a | 15 |
-| C7b | 14 |
-| C8 | 12 |
+| C7a | 16 |
+| C7b | 15 |
+| C8 | 13 |
 
 ## Phase 1 · 21 项
 
@@ -75,3 +76,10 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `PL-028` 本地模拟下级多上级级联、per-upper 授权映射与撤权隔离 | LOWER | C4、C5 | `createPeer`、`configurePeer`、`applyPeer`、`peerPower`、`lowerRegistration`、`registrations`、`query`、`queryResult`、`remotePtz`、`subscribe`、`subscriptionControl`、`alarm`、`play`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-028](../acceptance/peer-lab-cases.md#tc-pl-028)（7 方法 / 7 次） |
 | `PL-029` RFC 3261 SIP-over-TCP 分帧、服务端/客户端隔离与媒体传输解耦 | TCP | C1、C2、C3、C4、C5、C6 | `configurePeer`、`peerPower`、`registration`、`registrations`、`query`、`play`、`stopSession` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/SipTcpTransport.java` | 已实现，待独立 QA | [TC-PL-029](../acceptance/peer-lab-cases.md#tc-pl-029)（10 方法 / 10 次） |
+
+## ONVIF · 2 项
+
+| 编号与能力 | 模块 | 路径 | rc.4 操作 | 主要实现位置 | 状态 | 验收用例 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `PL-030` ONVIF 本地/外部设备客户端能力、逐跳地址授权与 RTSP_TCP/UDP 闭环 | ONVIF | C7a、C7b | `createPeer`、`configurePeer`、`peerPower`、`discover`、`openLab`、`query`、`queryResult`、`remotePtz`、`subscribe`、`subscriptionControl`、`play`、`stopSession`、`session` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java` | 已实现，待独立 QA | [TC-PL-030](../acceptance/peer-lab-cases.md#tc-pl-030)（3 方法 / 3 次） |
+| `PL-031` 本地 ONVIF 设备外部入站 SOAP/RTSP 观测、按读者独立释放与零代控守卫 | ONVIF | C8 | `openLab`、`labView`、`session`、`sessions`、`timeline`、`extract`、`play`、`query`、`remotePtz`、`subscribe` | `src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackRtspServer.java` | 已实现，待独立 QA | [TC-PL-031](../acceptance/peer-lab-cases.md#tc-pl-031)（2 方法 / 2 次） |

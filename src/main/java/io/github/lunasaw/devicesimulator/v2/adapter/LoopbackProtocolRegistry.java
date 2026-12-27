@@ -279,6 +279,66 @@ public final class LoopbackProtocolRegistry {
     private volatile Function<String, ObjectNode> peerConfigLookup;
     private volatile GbUpperResolver gbUpperResolver;
     private volatile SceneGbUpperResolver sceneGbUpperResolver;
+    private volatile ExternalOnvifResolver externalOnvifResolver;
+    private final java.util.Set<InetSocketAddress> internalRtspClients = ConcurrentHashMap.newKeySet();
+    private final Map<String, AtomicInteger> internalOnvifSoapCalls = new ConcurrentHashMap<>();
+
+    /** Resolved external ONVIF_DEVICE peer endpoint + protected credentials (never logged or projected). */
+    public record ExternalOnvif(
+            String sceneId,
+            String peerId,
+            long revision,
+            URI soapUri,
+            InetSocketAddress discoveryAddress,
+            String username,
+            @com.fasterxml.jackson.annotation.JsonIgnore String password,
+            boolean digestAuth
+    ) {
+        @Override public String toString() {
+            return "ExternalOnvif[" + peerId + ", revision=" + revision + "]";
+        }
+    }
+
+    @FunctionalInterface
+    public interface ExternalOnvifResolver {
+        ExternalOnvif resolve(String sceneId, String peerId);
+    }
+
+    public void setExternalOnvifResolver(ExternalOnvifResolver resolver) {
+        this.externalOnvifResolver = resolver;
+    }
+
+    public ExternalOnvif resolveExternalOnvif(String sceneId, String peerId) {
+        var resolver = externalOnvifResolver;
+        return resolver == null ? null : resolver.resolve(sceneId, peerId);
+    }
+
+    void markInternalRtspClient(InetSocketAddress localAddress) {
+        if (localAddress != null) internalRtspClients.add(localAddress);
+    }
+
+    void unmarkInternalRtspClient(InetSocketAddress localAddress) {
+        if (localAddress != null) internalRtspClients.remove(localAddress);
+    }
+
+    boolean isInternalRtspClient(java.net.SocketAddress remoteAddress) {
+        return remoteAddress instanceof InetSocketAddress isa && internalRtspClients.contains(isa);
+    }
+
+    void enterInternalOnvifSoap(String deviceId) {
+        if (deviceId != null) internalOnvifSoapCalls.computeIfAbsent(deviceId, k -> new AtomicInteger()).incrementAndGet();
+    }
+
+    void leaveInternalOnvifSoap(String deviceId) {
+        if (deviceId == null) return;
+        AtomicInteger cnt = internalOnvifSoapCalls.get(deviceId);
+        if (cnt != null && cnt.decrementAndGet() <= 0) internalOnvifSoapCalls.remove(deviceId, cnt);
+    }
+
+    boolean isInternalOnvifSoap(String deviceId) {
+        AtomicInteger cnt = deviceId == null ? null : internalOnvifSoapCalls.get(deviceId);
+        return cnt != null && cnt.get() > 0;
+    }
 
     /** A single active revision supplies both the destination and its private credential. */
     public record GbUpper(boolean external, String targetRef, String directHost, int directPort,
@@ -615,13 +675,15 @@ public final class LoopbackProtocolRegistry {
         if (credentialRef == null || credentialRef.isBlank() || "onvif-local-default".equals(credentialRef)) {
             return new String[]{DEFAULT_LOCAL_ONVIF_USER, DEFAULT_LOCAL_ONVIF_PASS};
         }
-        String user = deploymentProps.getProperty("v2.credential." + credentialRef + ".username", DEFAULT_LOCAL_ONVIF_USER);
+        String user = deploymentProps.getProperty("v2.credential." + credentialRef + ".username");
         String pass = readPasswordFromProps("v2.credential." + credentialRef + ".passwordFile");
-        if (pass == null && credentialRef.startsWith("onvif-")) {
+        if (credentialRef.startsWith("onvif-")) {
             String alias = credentialRef.substring(6);
-            pass = readPasswordFromProps("onvif." + alias + ".passwordFile");
+            if (user == null || user.isBlank()) user = deploymentProps.getProperty("onvif." + alias + ".username");
+            if (pass == null) pass = readPasswordFromProps("onvif." + alias + ".passwordFile");
         }
-        return new String[]{user, pass != null ? pass : DEFAULT_LOCAL_ONVIF_PASS};
+        return new String[]{user == null || user.isBlank() ? DEFAULT_LOCAL_ONVIF_USER : user.strip(),
+                pass != null ? pass : DEFAULT_LOCAL_ONVIF_PASS};
     }
 
     private String readPasswordFromProps(String propKey) {
@@ -663,5 +725,7 @@ public final class LoopbackProtocolRegistry {
         sessionBuffers.values().forEach(SessionMediaBuffer::markClosed);
         sessionBuffers.clear();
         channelStreamLossUntil.clear();
+        internalRtspClients.clear();
+        internalOnvifSoapCalls.clear();
     }
 }

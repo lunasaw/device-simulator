@@ -4904,3 +4904,58 @@ peer_lab:
     io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#tcpServerRepliesOnSameConnectionClosesMalformedPeerAndClientEnforcesDeploymentPolicy: 1
     io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#udpAndTcpMismatchRejectedAtControlPlaneAndWireLevelWithoutSilentDowngrade: 1
     io.github.lunasaw.devicesimulator.v2.adapter.SipTcpTransportAndSignalingTest#upperRestartGenerationIsolationDropsOldEventsAndPreventsStaleConnectionPollution: 1
+- id: PL-030
+  module: ONVIF
+  phase: ONVIF
+  name: ONVIF 本地/外部设备客户端能力、逐跳地址授权与 RTSP_TCP/UDP 闭环
+  paths:
+  - C7a
+  - C7b
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackPeerProtocolGateway.java
+  actions:
+  - createPeer
+  - configurePeer
+  - peerPower
+  - discover
+  - openLab
+  - query
+  - queryResult
+  - remotePtz
+  - subscribe
+  - subscriptionControl
+  - play
+  - stopSession
+  - session
+  status: 已实现，待独立 QA
+  positive: 支持本地 ONVIF_CLIENT 面向本地 ONVIF_DEVICE(C7a) 与外部 ONVIF_DEVICE(C7b, targetRef 或 address.ip+soapPort/discoveryPort) 完成发现、SOAP GetCapabilities/Services/Profiles/StreamUri/SnapshotUri、PTZ、PullPoint 订阅/续订/拉取/退订及 RTSP_TCP/RTSP_UDP 实收拉流与释放；C7a 保持与本地物理状态共享及多订阅/读者独立释放；逐跳二次校验 GetCapabilities XAddr、GetStreamUri 与 PullPoint SubscriptionReference 的部署授权
+  negative: 禁止 address.host 误用(仅接受 address.ip 与 /address/ip)；拒绝未授权外网跳转地址、鉴权失败、SOAP Fault 映射、跨设备 Profile token 越权、对外部设备调用本地物理控制或代控，且配置变更即时撤销旧外部会话且不泄漏 ONVIF 凭据
+  limit: 隔离回环进程内 ONVIF 设备替身与本地 RTSP 服务端验证，不含真实硬件 IPC 联调与硬件解码
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7aLocalOnvifFullRegressionSharedPhysicalStateAndIndependentRelease: 1
+    io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7bAddressRulesPerHopAuthorizationFaultAuthCrossDeviceAndRoleGuards: 1
+    io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c7bExternalOnvifDeviceFullLifecycleViaTargetRefAndDirectAddress: 1
+- id: PL-031
+  module: ONVIF
+  phase: ONVIF
+  name: 本地 ONVIF 设备外部入站 SOAP/RTSP 观测、按读者独立释放与零代控守卫
+  paths:
+  - C8
+  source: src/main/java/io/github/lunasaw/devicesimulator/v2/adapter/LoopbackRtspServer.java
+  actions:
+  - openLab
+  - labView
+  - session
+  - sessions
+  - timeline
+  - extract
+  - play
+  - query
+  - remotePtz
+  - subscribe
+  status: 已实现，待独立 QA
+  positive: C8 外部 ONVIF_CLIENT 访问本地 ONVIF_DEVICE 时，实时记录外部入站 SOAP 与 RTSP 会话事实(EXTERNAL_INBOUND, receiverObservation=UNAVAILABLE, extract 归属 PLATFORM/EXTERNAL)，保持未归属客户端标识而不按来源 IP 猜测档案；多并发 RTSP 读者各自独立建立、观测与按读者 TEARDOWN 或租约超时独立释放，互不影响其他读者
+  negative: 外部 ONVIF_CLIENT 视图禁止代发 play/query/remotePtz/subscribe(返回 422 ROLE_MISMATCH)且零副作用；单个读者断连、TEARDOWN 或租约过期仅释放该读者会话与套接字，不影响并行活跃读者；保留主干传统 ONVIF 9 源 5 测未改
+  limit: 隔离回环 RTSP 客户端替身与进程内本地 ONVIF 设备验证，未启动外部 NVR/VMS 或真实播放器
+  tests:
+    io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c8ExternalOnvifClientInboundObservationConcurrentReaderIsolationAndRoleGuards: 1
+    io.github.lunasaw.devicesimulator.v2.lab.OnvifExternalAndInboundTest#c8RtspReaderLeaseExpiryReleasesOnlyExpiredReader: 1
