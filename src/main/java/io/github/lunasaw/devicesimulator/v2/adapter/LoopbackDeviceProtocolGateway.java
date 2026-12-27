@@ -392,16 +392,17 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         int port = network.path("sipPort").asInt(0);
         String gbId = activeConfig.path("identity").path("gbId").asText("34020000001320000001");
         boolean nextNeedsUdp = needsUdpSocket(activeConfig);
-        if (current != null && current.bindIp.equals(bindIp) && current.gbId.equals(gbId)
+        // The SIP socket is always wildcard (0.0.0.0), so a bindIp change never needs a rebind (and never
+        // overlaps the old listener, which Linux rejects with EADDRINUSE).
+        if (current != null && current.gbId.equals(gbId)
                 && (current.socket != null) == nextNeedsUdp
                 && (!nextNeedsUdp || port == current.localPort || (port == 0 && !current.activeConfig.path("network").has("sipPort")))) {
-            current.updateConfig(activeConfig, generation);
+            current.updateConfig(activeConfig, generation, bindIp);
             return;
         }
 
         // Only a same-port UDP overlap requires giving up the old socket before binding the new one.
-        boolean restart = current != null && current.socket != null && nextNeedsUdp && port == current.localPort
-                && (current.bindIp.equals(bindIp) || "0.0.0.0".equals(current.bindIp) || "0.0.0.0".equals(bindIp));
+        boolean restart = current != null && current.socket != null && nextNeedsUdp && port == current.localPort;
         if (restart) {
             registry.policy().resolveAdvertisedIp(bindIp, network);
             current.close();
@@ -639,7 +640,8 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
     private final class GbDeviceRuntime implements AutoCloseable {
         final String deviceId;
         final String gbId;
-        final String bindIp;
+        /** Configured address: validated and used for advertisement only; the UDP socket itself is always wildcard. */
+        volatile String bindIp;
         volatile String advertisedIp;
         final int localPort;
         final DatagramSocket socket;
@@ -911,7 +913,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 DatagramSocket candidate = null;
                 try {
                     candidate = java.nio.channels.DatagramChannel.open(java.net.StandardProtocolFamily.INET).socket();
-                    candidate.bind(new InetSocketAddress(InetAddress.getByName(bindIp), port));
+                    candidate.bind(new InetSocketAddress(port));
                     candidate.setReceiveBufferSize(512 * 1024);
                     this.socket = candidate;
                     registry.onSocketOpened();
@@ -966,8 +968,9 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             return new LoopbackProtocolRegistry.GbDeviceEndpoint(deviceId, gbId, bindIp, advertisedIp, localPort, generation, mapped);
         }
 
-        void updateConfig(ObjectNode nextConfig, long gen) {
-            this.advertisedIp = registry.policy().resolveAdvertisedIp(bindIp, nextConfig.path("network"));
+        void updateConfig(ObjectNode nextConfig, long gen, String nextBindIp) {
+            this.bindIp = nextBindIp;
+            this.advertisedIp = registry.policy().resolveAdvertisedIp(nextBindIp, nextConfig.path("network"));
             this.activeConfig = nextConfig.deepCopy();
             this.generation = gen;
             registry.registerGbDevice(endpoint());
