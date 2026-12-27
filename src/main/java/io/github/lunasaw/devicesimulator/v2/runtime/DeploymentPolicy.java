@@ -163,7 +163,7 @@ public final class DeploymentPolicy {
         }
     }
 
-    private static final String IPV4_REGEX = "^((25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])$";
+    private static final String IPV4_REGEX = "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$";
 
     public void validateOnvifAddress(String host, int port, String scheme, String path) {
         if (host == null || !host.matches(IPV4_REGEX)) {
@@ -186,7 +186,9 @@ public final class DeploymentPolicy {
     }
 
     public boolean isHostAllowed(String ip) {
-        if ("127.0.0.1".equals(ip) || ip.startsWith("127.")) return true;
+        // Only canonical dotted IPv4. Never use DNS to decide whether a target is local.
+        if (ip == null || !ip.matches(IPV4_REGEX)) return false;
+        if (ip.startsWith("127.")) return true;
         if (!allowPrivate || "0.0.0.0".equals(ip)) return false;
         try {
             InetAddress addr = InetAddress.getByName(ip);
@@ -241,9 +243,13 @@ public final class DeploymentPolicy {
             if (!adv.matches(IPV4_REGEX) || "0.0.0.0".equals(adv)) {
                 throw V2Exception.invalidInput("advertisedIp 必须为非通配的合法 IPv4: " + adv, "/network/advertisedIp");
             }
+            if (!isHostAllowed(adv)) {
+                throw V2Exception.targetDenied("通告地址不在部署允许的范围内");
+            }
             return adv;
         }
         String effectiveBind = (bindIp == null || bindIp.isBlank()) ? "127.0.0.1" : bindIp.strip();
+        validateBindAddress(effectiveBind, "/network/bindIp");
         return "0.0.0.0".equals(effectiveBind) ? "127.0.0.1" : effectiveBind;
     }
 
