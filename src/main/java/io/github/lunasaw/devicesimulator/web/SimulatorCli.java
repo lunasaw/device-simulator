@@ -26,7 +26,7 @@ public final class SimulatorCli {
             String key=argv[i];
             require(key.startsWith("--"),"expected option");
             key=key.substring(2);
-            boolean flag=Set.of("json","clear","web","all","disableGb","disableOnvif").contains(key);
+            boolean flag=Set.of("json","clear","web","all","disableGb","disableOnvif","zlm","no-zlm","disableZlm").contains(key);
             require(flag||i+1<argv.length,"missing value");
             require(args.putIfAbsent(key,flag?"true":argv[++i])==null,"duplicate option");
         }
@@ -66,18 +66,57 @@ public final class SimulatorCli {
                 require(Set.of("loopback","mock","real").contains(v2Adapters.toLowerCase(Locale.ROOT)),"v2Adapters");
                 config.setProperty("v2.adapters",v2Adapters.toLowerCase(Locale.ROOT));
             }
+            var zlmOptions=extractZlmOptions(config);
             int port=Integer.parseInt(config.getProperty("controlPort","0"));
             require(port==0 || port>=1024 && port<=65535,"controlPort");
             require(args.isEmpty(),"unknown option");
             if(check) {
+                io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.validateForCheck(zlmOptions);
                 try(var manager=new DeviceManager(config,state,true)) {
                     output(manager.request("status",obj()).put("action","check"));
                     return 0;
                 }
             }
-            return serve(instance,state,config,port,web);
+            return serve(instance,state,config,port,web,zlmOptions);
         }
         return remote(Path.of(take("instance")));
+    }
+
+    private io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.Options extractZlmOptions(Properties config) {
+        boolean forceOn=args.remove("zlm")!=null;
+        boolean forceOff=args.remove("no-zlm")!=null || args.remove("disableZlm")!=null;
+        require(!(forceOn && forceOff),"conflicting zlm flags");
+        String effectiveAdapters=config.getProperty("v2.adapters",
+                System.getProperty("device.simulator.v2.adapters","loopback")).strip().toLowerCase(Locale.ROOT);
+        var defaultMode="mock".equals(effectiveAdapters)
+                ? io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.Mode.DISABLED
+                : io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.Mode.AUTO;
+        var opts=io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.Options.fromProperties(config,defaultMode);
+        if(forceOn) opts=opts.withMode(io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.Mode.REQUIRED);
+        if(forceOff) opts=opts.withMode(io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.Mode.DISABLED);
+        String zlmPort=takeEither("zlmPort","zlm-port");
+        if(zlmPort!=null) opts=opts.withHttpPort(Integer.parseInt(zlmPort));
+        String zlmRtpPort=takeEither("zlmRtpPort","zlm-rtp-port");
+        if(zlmRtpPort!=null) opts=opts.withRtpPort(Integer.parseInt(zlmRtpPort));
+        String zlmRtpRange=takeEither("zlmRtpRange","zlm-rtp-range");
+        if(zlmRtpRange!=null) opts=opts.withRtpPortRange(zlmRtpRange);
+        String zlmMediaIp=takeEither("zlmMediaIp","zlm-media-ip");
+        if(zlmMediaIp!=null) opts=opts.withMediaIp(zlmMediaIp);
+        String zlmBinary=takeEither("zlmBinary","zlm-binary");
+        if(zlmBinary!=null) opts=opts.withBinaryOverride(Path.of(zlmBinary));
+        String zlmConfig=takeEither("zlmConfig","zlm-config");
+        if(zlmConfig!=null) opts=opts.withConfigOverride(Path.of(zlmConfig));
+        String zlmThreads=takeEither("zlmThreads","zlm-threads");
+        if(zlmThreads!=null) opts=opts.withThreads(Integer.parseInt(zlmThreads));
+        String zlmLogLevel=takeEither("zlmLogLevel","zlm-log-level");
+        if(zlmLogLevel!=null) opts=opts.withLogLevel(Integer.parseInt(zlmLogLevel));
+        return opts;
+    }
+
+    private String takeEither(String primary,String alias) {
+        String a=args.remove(primary), b=args.remove(alias);
+        require(!(a!=null && b!=null),"duplicate option --"+primary+"/--"+alias);
+        return a!=null?a:b;
     }
     private static Properties instance(Path file) throws IOException {
         if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException("instance");
@@ -91,7 +130,8 @@ public final class SimulatorCli {
             throw new IOException("bad instance");
         return p;
     }
-    private int serve(Path file,Path state,Properties config,int port,boolean web) throws Exception {
+    private int serve(Path file,Path state,Properties config,int port,boolean web,
+                      io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.Options zlmOptions) throws Exception {
         if(Files.exists(file,LinkOption.NOFOLLOW_LINKS)) throw new IOException("instance exists");
         String token=UUID.randomUUID().toString();
         String pageToken=UUID.randomUUID().toString();
@@ -101,13 +141,15 @@ public final class SimulatorCli {
             v2Config.setProperty("v2.adapters",System.getProperty("device.simulator.v2.adapters","loopback"));
         }
         try(var manager=new DeviceManager(config,state,false);
-            var v2=new io.github.lunasaw.devicesimulator.v2.V2Application(state,manager.runId,token,pageToken,web,v2Config);
+            var zlm=io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.start(state,zlmOptions);
+            var v2=openV2WithZlm(state,manager.runId,token,pageToken,web,v2Config,zlm);
             var http=new ControlServer(manager,port,token,pageToken,web,v2.httpHandler())) {
             Path temp=Files.createTempFile(file.getParent(),".instance-",".tmp",
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             AtomicBoolean published=new AtomicBoolean();
             Thread hook=new Thread(()->{
                 try { v2.close(); } catch(RuntimeException ignored) {}
+                try { zlm.close(); } catch(RuntimeException ignored) {}
                 try { manager.close(); } catch(IOException ignored) {}
                 try {
                     if(published.get() && manager.runId.equals(instance(file).getProperty("runId")))
@@ -125,9 +167,17 @@ public final class SimulatorCli {
                 Files.createLink(file,temp);
                 published.set(true);
                 manager.autoStart();
-                output(manager.envelope("run",true).put("web",web)
+                var out=manager.envelope("run",true).put("web",web)
                         .put("v2Adapters",v2.adapterBundle().mode().name().toLowerCase(Locale.ROOT))
-                        .put("control","http://127.0.0.1:"+http.port()+"/"));
+                        .put("control","http://127.0.0.1:"+http.port()+"/");
+                var zlmNode=obj().put("embedded",zlm.isRunning()).put("platform",zlm.platform().id());
+                if(zlm.isRunning()) {
+                    zlmNode.put("apiUrl",zlm.apiUrl()).put("rtpPort",zlm.rtpPort()).put("pid",zlm.pid());
+                } else if(zlm.inactiveReason()!=null) {
+                    zlmNode.put("reason",zlm.inactiveReason());
+                }
+                out.set("zlm",zlmNode);
+                output(out);
                 http.await();
                 return 0;
             } finally {
@@ -136,6 +186,13 @@ public final class SimulatorCli {
                 try { Runtime.getRuntime().removeShutdownHook(hook); } catch(IllegalStateException ignored) {}
             }
         }
+    }
+
+    private static io.github.lunasaw.devicesimulator.v2.V2Application openV2WithZlm(
+            Path state,String runId,String token,String pageToken,boolean web,Properties v2Config,
+            io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer zlm) {
+        zlm.applyTo(v2Config);
+        return new io.github.lunasaw.devicesimulator.v2.V2Application(state,runId,token,pageToken,web,v2Config);
     }
     private static long millis(String raw) {
         require(raw.matches("[0-9]{1,8}(ms|s|m)"),"duration");

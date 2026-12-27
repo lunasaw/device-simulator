@@ -73,7 +73,7 @@ public final class SingleGbMain {
             return;
         }
         if (args.length == 1 && "--help".equals(args[0])) {
-            System.out.println(USAGE+"\nWeb mode: insert --web HTTP_PORT before DEVICE_ID\nSimulator: run --config FILE --instance FILE [--web] | check --config FILE | status|metrics|wait|start|stop|shutdown --instance FILE [--json]");
+            System.out.println(USAGE+"\nWeb mode: insert --web HTTP_PORT before DEVICE_ID\nSimulator: run --config FILE --instance FILE [--web] [--zlm|--no-zlm] [--zlm-port PORT] | check --config FILE | status|metrics|wait|start|stop|shutdown --instance FILE [--json]");
             return;
         }
         int webPort=0;
