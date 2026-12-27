@@ -26,7 +26,7 @@ public final class SimulatorCli {
             String key=argv[i];
             require(key.startsWith("--"),"expected option");
             key=key.substring(2);
-            boolean flag=Set.of("json","clear","web","all","disableGb","disableOnvif","zlm","no-zlm","disableZlm").contains(key);
+            boolean flag=Set.of("json","clear","web","all","disableGb","disableOnvif","zlm","no-zlm","disableZlm","no-decoder").contains(key);
             require(flag||i+1<argv.length,"missing value");
             require(args.putIfAbsent(key,flag?"true":argv[++i])==null,"duplicate option");
         }
@@ -67,6 +67,13 @@ public final class SimulatorCli {
                 config.setProperty("v2.adapters",v2Adapters.toLowerCase(Locale.ROOT));
             }
             var zlmOptions=extractZlmOptions(config);
+            String decoderOpt=args.remove("decoder");
+            if(args.remove("no-decoder")!=null) {
+                require(decoderOpt==null,"conflicting decoder flags");
+                config.setProperty(io.github.lunasaw.devicesimulator.v2.adapter.FfmpegDecoderObserver.PROP_MEDIA_DECODER,"none");
+            } else if(decoderOpt!=null) {
+                config.setProperty(io.github.lunasaw.devicesimulator.v2.adapter.FfmpegDecoderObserver.PROP_MEDIA_DECODER,decoderOpt);
+            }
             int port=Integer.parseInt(config.getProperty("controlPort","0"));
             require(port==0 || port>=1024 && port<=65535,"controlPort");
             require(args.isEmpty(),"unknown option");
@@ -139,6 +146,10 @@ public final class SimulatorCli {
         v2Config.putAll(config);
         if(!v2Config.containsKey("v2.adapters")) {
             v2Config.setProperty("v2.adapters",System.getProperty("device.simulator.v2.adapters","loopback"));
+        }
+        if(!v2Config.containsKey(io.github.lunasaw.devicesimulator.v2.adapter.FfmpegDecoderObserver.PROP_MEDIA_DECODER)
+                && !"mock".equalsIgnoreCase(v2Config.getProperty("v2.adapters","loopback").strip())) {
+            v2Config.setProperty(io.github.lunasaw.devicesimulator.v2.adapter.FfmpegDecoderObserver.PROP_MEDIA_DECODER,"auto");
         }
         try(var manager=new DeviceManager(config,state,false);
             var zlm=io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer.start(state,zlmOptions);

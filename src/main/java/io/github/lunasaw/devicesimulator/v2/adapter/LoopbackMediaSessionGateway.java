@@ -472,7 +472,21 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
             steps.add(new WireStep("DEVICE", "PEER", "RECEIVED", "RTP", rtpMsg,
                     firstPacketMs, null, readyTrack ? "DEMUX" : null, null, "FIRST_PACKET"));
 
-            return applyOptionalObservers(ctx, null, receiver, null, startNs, signalMs, firstPacketMs, steps)
+            byte[] zlmMediaBytes = null;
+            DecoderObserver decObs = decoderObserver;
+            boolean needZlmClip = (decObs != null && decObs.requiresMediaBytes()) || "DOWNLOAD".equals(zlmSession.type);
+            if (needZlmClip) {
+                URI liveFmp4Uri = config.apiBaseUri().resolve("/" + owned.app() + "/" + owned.streamId() + ".live.mp4");
+                long remainMs = Math.max(1500L, Math.min(2500L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())));
+                int targetFrags = "DOWNLOAD".equals(zlmSession.type) ? 4 : 2;
+                zlmMediaBytes = ZlmFmp4Reader.readClipWithRetry(liveFmp4Uri, targetFrags,
+                        Duration.ofMillis(remainMs), 2 * 1024 * 1024);
+            }
+            registry.registerZlmStream(new LoopbackProtocolRegistry.ZlmStreamSource(
+                    ctx.sessionId(), ctx.deviceId(), ctx.channelId(),
+                    config.apiBaseUri(), owned.app(), owned.streamId(), owned.generation(), zlmMediaBytes));
+
+            return applyOptionalObservers(ctx, null, receiver, zlmMediaBytes, startNs, signalMs, firstPacketMs, steps)
                     .withSsrc(ssrcStr);
         }
 
@@ -680,6 +694,7 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
 
         @Override
         public synchronized StopResult stop(boolean external, Consumer<WireStep> trace) {
+            registry.removeZlmStream(sessionId);
             if (!byeSent && dialogId != null && !dialogId.isBlank()) {
                 byeSent = true;
                 byeConfirmed = !external && endDialog(upper, dialogId, trace);
@@ -1143,10 +1158,19 @@ public final class LoopbackMediaSessionGateway implements MediaSessionGateway {
     @Override
     public byte[] exportSessionRecordingMp4(String sessionId) {
         var buf = registry.sessionBuffer(sessionId);
-        if (buf == null) return null;
-        List<byte[]> frames = buf.recentDecodedVideoFrames();
-        if (frames.isEmpty()) return null;
-        return SyntheticMediaCodec.buildFragmentedMp4(frames, 10, false);
+        if (buf != null) {
+            List<byte[]> frames = buf.recentDecodedVideoFrames();
+            if (!frames.isEmpty()) {
+                return SyntheticMediaCodec.buildFragmentedMp4(frames, 10, false);
+            }
+        }
+        var zlm = registry.zlmStream(sessionId);
+        if (zlm != null) {
+            byte[] live = ZlmFmp4Reader.readClip(zlm.liveFmp4Uri(), 6, Duration.ofSeconds(2), 2 * 1024 * 1024);
+            if (live != null && live.length > 0) return live;
+            return zlm.cachedInitialClip();
+        }
+        return null;
     }
 
     @Override

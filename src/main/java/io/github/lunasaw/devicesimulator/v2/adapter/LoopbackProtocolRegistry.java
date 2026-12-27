@@ -119,6 +119,26 @@ public final class LoopbackProtocolRegistry {
         }
     }
 
+    /** Active ZLM-backed session metadata used for live fMP4 preview and recording export. */
+    public record ZlmStreamSource(
+            String sessionId,
+            String deviceId,
+            String channelId,
+            URI apiBaseUri,
+            String app,
+            String streamId,
+            long generation,
+            byte[] initialFmp4Clip
+    ) {
+        public URI liveFmp4Uri() {
+            return apiBaseUri.resolve("/" + app + "/" + streamId + ".live.mp4");
+        }
+
+        public byte[] cachedInitialClip() {
+            return initialFmp4Clip == null ? null : initialFmp4Clip.clone();
+        }
+    }
+
     /** Per-session observations. Preview and export use encoded access units, independently of decoder output. */
     public static final class SessionMediaBuffer {
         public final String sessionId;
@@ -273,6 +293,7 @@ public final class LoopbackProtocolRegistry {
     private final Map<String, PeerEndpoint> peers = new ConcurrentHashMap<>();
     private final Map<String, GbUpperController> upperControllers = new ConcurrentHashMap<>();
     private final Map<String, SessionMediaBuffer> sessionBuffers = new ConcurrentHashMap<>();
+    private final Map<String, ZlmStreamSource> zlmStreams = new ConcurrentHashMap<>();
     private final Map<String, Long> channelStreamLossUntil = new ConcurrentHashMap<>();
     private final AtomicInteger openSocketCount = new AtomicInteger();
     private final AtomicInteger activeWorkerThreads = new AtomicInteger();
@@ -635,6 +656,22 @@ public final class LoopbackProtocolRegistry {
         expected.markClosed();
     }
 
+    public void registerZlmStream(ZlmStreamSource source) {
+        if (source != null && source.sessionId() != null) {
+            zlmStreams.put(source.sessionId(), source);
+        }
+    }
+
+    public ZlmStreamSource zlmStream(String sessionId) {
+        return sessionId == null ? null : zlmStreams.get(sessionId);
+    }
+
+    public void removeZlmStream(String sessionId) {
+        if (sessionId != null) {
+            zlmStreams.remove(sessionId);
+        }
+    }
+
     // ---- Fault signals ----
 
     public void markChannelStreamLoss(String deviceId, String channelId, boolean active) {
@@ -729,6 +766,7 @@ public final class LoopbackProtocolRegistry {
         upperControllers.clear();
         sessionBuffers.values().forEach(SessionMediaBuffer::markClosed);
         sessionBuffers.clear();
+        zlmStreams.clear();
         channelStreamLossUntil.clear();
         internalRtspClients.clear();
         internalOnvifSoapCalls.clear();

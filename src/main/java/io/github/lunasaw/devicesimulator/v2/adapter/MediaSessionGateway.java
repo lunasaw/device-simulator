@@ -27,6 +27,14 @@ public interface MediaSessionGateway {
         }
 
         DecodeResult decode(String sessionId, String channelId, byte[] accessUnit);
+
+        /**
+         * Returns {@code true} when this decoder inspects real media payload bytes rather than acting as a
+         * test double. Used by ZLM sessions to fetch a finite fMP4 clip only when a real decoder is attached.
+         */
+        default boolean requiresMediaBytes() {
+            return false;
+        }
     }
 
     /** Optional receiver-side player presentation observer. Only explicit player output confirms PRESENT. */

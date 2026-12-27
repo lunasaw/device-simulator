@@ -31,6 +31,8 @@ public final class Main {
               --zlm-binary <path>        Custom ZLM MediaServer binary (env: DS_ZLM_BINARY)
               --zlm-threads <n>          Embedded ZLM event threads 1..64 (env: DS_ZLM_THREADS)
               --zlm-log-level <0-4>      Embedded ZLM log level 0..4 (env: DS_ZLM_LOG_LEVEL)
+              --decoder <mode>           Receiver decode observer: auto|ffmpeg|none (env: DS_MEDIA_DECODER, default: auto)
+              --no-decoder               Disable host ffmpeg receiver decode observer
               --help                     Show this help message""";
 
     public static void main(String[] args) throws Exception {
@@ -53,6 +55,7 @@ public final class Main {
             Path stateDir,
             boolean v2Enabled,
             EmbeddedZlmServer.Options zlmOptions,
+            String mediaDecoder,
             String externalZlmApiUrl,
             String externalZlmSecret,
             Path externalZlmSecretFile
@@ -63,6 +66,7 @@ public final class Main {
             Path stateDir = Path.of(safeEnv.getOrDefault("DS_STATE_DIR", "state"));
             boolean v2Enabled = "1".equals(safeEnv.get("DS_V2_ENABLED"))
                     || "true".equalsIgnoreCase(safeEnv.get("DS_V2_ENABLED"));
+            String mediaDecoder = safeEnv.getOrDefault("DS_MEDIA_DECODER", "auto");
 
             // Default embedded ZLM to AUTO (enabled by default) when DS2 v2 is enabled,
             // and keep it disabled for legacy console-only runs unless explicitly requested.
@@ -155,6 +159,10 @@ public final class Main {
                             String v = inlineVal != null ? inlineVal : nextArg(args, ++i, flag);
                             zlm = zlm.withLogLevel(Integer.parseInt(v));
                         }
+                        case "--decoder" -> {
+                            mediaDecoder = inlineVal != null ? inlineVal : nextArg(args, ++i, flag);
+                        }
+                        case "--no-decoder" -> mediaDecoder = "none";
                         default -> throw new IllegalArgumentException("Unknown option: " + raw);
                     }
                 }
@@ -164,6 +172,7 @@ public final class Main {
                     stateDir,
                     v2Enabled,
                     zlm,
+                    mediaDecoder,
                     safeEnv.get("DS_ZLM_API_URL"),
                     safeEnv.get("DS_ZLM_SECRET"),
                     hasText(safeEnv.get("DS_ZLM_SECRET_FILE")) ? Path.of(safeEnv.get("DS_ZLM_SECRET_FILE").strip()) : null
@@ -248,6 +257,8 @@ public final class Main {
         Files.createDirectories(dir);
         var config = new Properties();
         config.setProperty("v2.adapters", "loopback");
+        config.setProperty(io.github.lunasaw.devicesimulator.v2.adapter.FfmpegDecoderObserver.PROP_MEDIA_DECODER,
+                opts == null || opts.mediaDecoder() == null || opts.mediaDecoder().isBlank() ? "auto" : opts.mediaDecoder().strip());
         if (zlm != null && zlm.isRunning()) {
             zlm.applyTo(config);
         } else if (opts != null && opts.externalZlmApiUrl() != null && !opts.externalZlmApiUrl().isBlank()) {
