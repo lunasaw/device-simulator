@@ -2111,6 +2111,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 byte[] wire = LoopbackSipSupport.encodeSip(ack);
                 // An upper may send its first PCMA packet as soon as it sees ACK.
                 // DatagramSocket.connect can discard packets already queued on an unconnected socket.
+                InboundInviteEvent negotiated;
                 try {
                     var answer = GbBroadcastDialog.answer(reply, bs.remoteHost, ssrc);
                     if (answer == null || toTag(reply) == null || !registry.policy().isHostAllowed(answer.host())
@@ -2130,16 +2131,18 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                         dialogs.put(key, dlg);
                         rtp = null; // now owned by the dialog
                     }
-                    bridge.onInboundInvite(new InboundInviteEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
+                    negotiated = new InboundInviteEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
                             key, call, dlg.fromTag, dlg.toTag, channelId, channelCode, "BROADCAST", null, "UDP", false,
                             ssrc, dlg.sipRemoteHost, src.getPort(), answer.host(), answer.port(), true,
-                            LoopbackSipSupport.redactSipMessage(reply)));
+                            LoopbackSipSupport.redactSipMessage(reply));
                 } finally {
                     // A final INVITE response must be acknowledged even if its SDP is unusable.
                     if (conn != null) conn.send(wire);
                     else socket.send(new DatagramPacket(wire, wire.length, src));
                 }
                 if (!dlg.markAcknowledged()) return;
+                // Publish only after the ACK was written. A failed write must not leave a negotiating session.
+                bridge.onInboundInvite(negotiated);
                 bridge.onInboundAck(new InboundAckEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
                         dlg.dialogKey, dlg.callId, dlg.fromTag, dlg.toTag, channelId, LoopbackSipSupport.redactSipMessage(ack)));
                 dlg.startSending();
