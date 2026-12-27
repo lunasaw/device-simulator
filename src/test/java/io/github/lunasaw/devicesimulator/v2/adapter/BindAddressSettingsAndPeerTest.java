@@ -237,6 +237,7 @@ class BindAddressSettingsAndPeerTest {
                     .put("name", "重启后继承LAN上级")
                     .put("source", "LOCAL")
                     .put("role", "GB_UPPER")
+                    .put("credentialRef", "lan-cred") // a local GB upper without a credential is rejected (no legacy default)
                     .set("network", StrictJson.obj().put("mode", "SHARED_IP")), true);
             assertThat(reopened.adapterBundle().registry().peer(pid).bindIp()).isEqualTo(lanIp);
         }

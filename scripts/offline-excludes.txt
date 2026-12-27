@@ -1,12 +1,5 @@
 # Single source of truth for Surefire methods excluded from the offline gate AND from CI (mvn -B verify).
 # Format: <fully.qualified.Class>#<method><TAB><reason>. Read by scripts/OfflineSurefire.java and scripts/ci-test-excludes.sh.
-# These need real RTP/RTSP media, LAN SIP, external JVMs or an NVR probe. Several now assert pre-peer-lab behavior
-# (decode/send evidence, TALK, unbound-upper query, ONVIF profile selection) and must be re-baselined, then removed from this list.
+# These need external JVMs or a real NVR RTSP probe, so they stay out of the offline gate and CI.
 io.github.lunasaw.devicesimulator.peer.SipLabPeerTest#authenticatesARealRegisterHeartbeatAndUnregisterInSeparateProcesses	external JVMs
-io.github.lunasaw.devicesimulator.v2.adapter.BindAddressSettingsAndPeerTest#settingsBindIpAppliesPersistsRebindsInheritingPeersAndAllowsCrossInstanceLanSip	LAN SIP
 io.github.lunasaw.devicesimulator.v2.domain.SceneTemplateProvisioningTest#allElevenSceneTemplatesMatchDescriptionsAndConformToOpenApi	NVR RTSP probe
-io.github.lunasaw.devicesimulator.v2.adapter.V2LoopbackProtocolClosedLoopTest#gb28181MultiUpperRegisterCatalogPtzAlarmManualOffLiveStopTimeoutSignalOnlyAndCascade	RTP
-io.github.lunasaw.devicesimulator.v2.adapter.V2LoopbackProtocolClosedLoopTest#onvifDiscoveryCapabilitiesPtzRtspNvrProbeAndCleanRelease	RTSP
-io.github.lunasaw.devicesimulator.v2.adapter.V2LoopbackProtocolClosedLoopTest#gbTalkAudioOnvifSharedListenerRtspUdpTimedOutPreviewRejectionAndRestart	RTP/RTSP
-io.github.lunasaw.devicesimulator.v2.adapter.V2LoopbackProtocolClosedLoopTest#demoGb28181AndOnvifBindRegisterCatalogPlayAndUnboundQueryFailsHonestly	RTP/RTSP
-io.github.lunasaw.devicesimulator.v2.adapter.V2LoopbackProtocolClosedLoopTest#batches3To8RegistrationWireStepsQueriesPtzAlarmsAudioDownloadAndOnvifHonesty	RTP/RTSP
