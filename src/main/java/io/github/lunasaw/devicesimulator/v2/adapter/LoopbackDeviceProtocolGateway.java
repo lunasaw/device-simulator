@@ -472,12 +472,14 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
         }
         OnvifDeviceRuntime next;
         try {
-            next = startOnvifRuntime(deviceId, target, epr, activeConfig, generation, reuseRtsp ? current.rtsp : null);
+            next = restart
+                    ? startOnvifRuntimeAfterRelease(deviceId, target, epr, activeConfig, generation, reuseRtsp ? current.rtsp : null)
+                    : startOnvifRuntime(deviceId, target, epr, activeConfig, generation, reuseRtsp ? current.rtsp : null);
         } catch (RuntimeException failure) {
             if (restart) {
                 try {
                     // Restore the exact assigned ports, including those originally chosen automatically.
-                    OnvifDeviceRuntime restored = startOnvifRuntime(deviceId, current.listeners, current.epr,
+                    OnvifDeviceRuntime restored = startOnvifRuntimeAfterRelease(deviceId, current.listeners, current.epr,
                             current.activeConfig, current.generation, moveRtspToSoap ? null : current.rtsp);
                     publishOnvif(restored);
                 } catch (RuntimeException restoreFailure) {
@@ -581,6 +583,30 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             return new IllegalStateException("Listener bind failed on " + ip + ":" + port, cause);
         }
         return new ListenerPortInUse(field, port, cause);
+    }
+
+    /**
+     * Rebinding ports the previous owner just closed: the OS may release a closed, selector-registered listener a
+     * moment later (Linux), so retry address-in-use briefly instead of losing the device (e.g. while rolling back).
+     */
+    private OnvifDeviceRuntime startOnvifRuntimeAfterRelease(String deviceId, OnvifListeners target, String epr,
+                                                             ObjectNode config, long generation, LoopbackRtspServer retained) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+        while (true) {
+            try {
+                return startOnvifRuntime(deviceId, target, epr, config, generation, retained);
+            } catch (IllegalStateException failure) {
+                boolean busy = false;
+                for (Throwable t = failure; t != null; t = t.getCause()) busy |= t instanceof BindException;
+                if (!busy || System.nanoTime() > deadline) throw failure;
+                try {
+                    Thread.sleep(25);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
+            }
+        }
     }
 
     private OnvifDeviceRuntime startOnvifRuntime(String deviceId, OnvifListeners target, String epr,
