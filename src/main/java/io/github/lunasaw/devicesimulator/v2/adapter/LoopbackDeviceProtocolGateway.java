@@ -2109,33 +2109,42 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                 if (reply == null || bs != messageBinding(bs.serverId, src, conn)) return;
                 Request ack = GbBroadcastDialog.ack(invite, reply);
                 byte[] wire = LoopbackSipSupport.encodeSip(ack);
-                if (conn != null) conn.send(wire);
-                else socket.send(new DatagramPacket(wire, wire.length, src));
-                var answer = GbBroadcastDialog.answer(reply, bs.remoteHost, ssrc);
-                if (answer == null || toTag(reply) == null || !registry.policy().isHostAllowed(answer.host())
-                        || !bridge.isChannelGranted(deviceId, bs.peerId, channelId)) return;
-                rtp.connect(new InetSocketAddress(InetAddress.getByName(answer.host()), answer.port()));
-                String call = LoopbackSipSupport.callId(invite);
-                String key = "DLG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-                var tx = new InviteTxScope(bs.bindingId, generation, call, seq, Request.INVITE,
-                        ((ViaHeader) invite.getHeader(ViaHeader.NAME)).getBranch());
-                // Store tags in the order of future requests from the upper (e.g. BYE).
-                dlg = new ActiveMediaDialog(key, bs.bindingId, bs.peerId, true, generation, tx,
-                        call, toTag(reply), fromTag(invite), src.getAddress().getHostAddress(), src.getPort(),
-                        conn == null ? null : conn.connectionId(), channelId, channelCode, "BROADCAST",
-                        answer.host(), answer.port(), 8, ssrc, true, "recvonly", false, null, rtp);
-                synchronized (dialogLock) {
-                    if (rtClosed.get() || !bs.registered || bs != bindings.get(bs.bindingId)) return;
-                    dialogs.put(key, dlg);
-                    rtp = null; // now owned by the dialog
+                // An upper may send its first PCMA packet as soon as it sees ACK.
+                // DatagramSocket.connect can discard packets already queued on an unconnected socket.
+                InboundInviteEvent negotiated;
+                try {
+                    var answer = GbBroadcastDialog.answer(reply, bs.remoteHost, ssrc);
+                    if (answer == null || toTag(reply) == null || !registry.policy().isHostAllowed(answer.host())
+                            || !bridge.isChannelGranted(deviceId, bs.peerId, channelId)) return;
+                    rtp.connect(new InetSocketAddress(InetAddress.getByName(answer.host()), answer.port()));
+                    String call = LoopbackSipSupport.callId(invite);
+                    String key = "DLG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                    var tx = new InviteTxScope(bs.bindingId, generation, call, seq, Request.INVITE,
+                            ((ViaHeader) invite.getHeader(ViaHeader.NAME)).getBranch());
+                    // Store tags in the order of future requests from the upper (e.g. BYE).
+                    dlg = new ActiveMediaDialog(key, bs.bindingId, bs.peerId, true, generation, tx,
+                            call, toTag(reply), fromTag(invite), src.getAddress().getHostAddress(), src.getPort(),
+                            conn == null ? null : conn.connectionId(), channelId, channelCode, "BROADCAST",
+                            answer.host(), answer.port(), 8, ssrc, true, "recvonly", false, null, rtp);
+                    synchronized (dialogLock) {
+                        if (rtClosed.get() || !bs.registered || bs != bindings.get(bs.bindingId)) return;
+                        dialogs.put(key, dlg);
+                        rtp = null; // now owned by the dialog
+                    }
+                    negotiated = new InboundInviteEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
+                            key, call, dlg.fromTag, dlg.toTag, channelId, channelCode, "BROADCAST", null, "UDP", false,
+                            ssrc, dlg.sipRemoteHost, src.getPort(), answer.host(), answer.port(), true,
+                            LoopbackSipSupport.redactSipMessage(reply));
+                } finally {
+                    // A final INVITE response must be acknowledged even if its SDP is unusable.
+                    if (conn != null) conn.send(wire);
+                    else socket.send(new DatagramPacket(wire, wire.length, src));
                 }
-                bridge.onInboundInvite(new InboundInviteEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
-                        key, call, dlg.fromTag, dlg.toTag, channelId, channelCode, "BROADCAST", null, "UDP", false,
-                        ssrc, dlg.sipRemoteHost, src.getPort(), answer.host(), answer.port(), true,
-                        LoopbackSipSupport.redactSipMessage(reply)));
                 if (!dlg.markAcknowledged()) return;
+                // Publish only after the ACK was written. A failed write must not leave a negotiating session.
+                bridge.onInboundInvite(negotiated);
                 bridge.onInboundAck(new InboundAckEvent(deviceId, bs.bindingId, bs.peerId, generation, true,
-                        key, call, dlg.fromTag, dlg.toTag, channelId, LoopbackSipSupport.redactSipMessage(ack)));
+                        dlg.dialogKey, dlg.callId, dlg.fromTag, dlg.toTag, channelId, LoopbackSipSupport.redactSipMessage(ack)));
                 dlg.startSending();
             } catch (Exception failure) {
                 if (dlg != null && rtp == null) stopInboundDialog(dlg.dialogKey);
