@@ -14,7 +14,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
-import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -176,10 +175,9 @@ class LocalGbAlarmDeliveryTest {
     void receiptAtTheUpperCannotReplaceTheMatchingFinalResponse(String fault) throws Exception {
         open(null);
         createDevice("C1");
-        doAnswer(inv -> {
-            DatagramPacket packet = inv.getArgument(0);
-            if ("dropped".equals(fault)) return null;
-            String reply = new String(packet.getData(), StandardCharsets.UTF_8);
+        sip.udp.onSend(packet -> {
+            if ("dropped".equals(fault)) return;
+            String reply = new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8);
             String altered = switch (fault) {
                 case "wrongFrom" -> reply.replace(OTHER, DEVICE);
                 case "wrongTo" -> reply.replace(SERVER, DEVICE);
@@ -188,8 +186,7 @@ class LocalGbAlarmDeliveryTest {
             };
             int port = "wrongSource".equals(fault) ? 5099 : 5060;
             wire.receiveWire(altered.getBytes(StandardCharsets.UTF_8), new InetSocketAddress("127.0.0.1", port));
-            return null;
-        }).when(sip.udp.socket).send(any());
+        });
         try {
             var deliveries = trigger();
             assertThat(deliveries.at("/0/state").asText()).isEqualTo("UNCONFIRMED");
@@ -204,7 +201,7 @@ class LocalGbAlarmDeliveryTest {
     @Test void failedDatagramSendHasNoSendTimestampOrConfirmation() throws Exception {
         open(null);
         createDevice("C1");
-        doThrow(new IOException("synthetic transport failure")).when(wire.socket).send(any());
+        wire.onSend(packet -> { throw new IOException("synthetic transport failure"); });
         var deliveries = trigger();
         assertThat(deliveries.at("/0/state").asText()).isEqualTo("FAILED");
         assertThat(deliveries.get(0).has("sentAt")).isFalse();
@@ -236,10 +233,10 @@ class LocalGbAlarmDeliveryTest {
         var next = sip.useSocket(5060);
         link(wire, next);
         app.peers().startScenePeers("S1");
-        clearInvocations(wire.socket);
+        wire.resetSentCount();
         app.adapterBundle().deviceGateway().deliverAlarmDetailed("S1", deviceId, "C1",
                 obj().put("type", "MOTION"), List.of(previous));
-        verify(wire.socket, never()).send(any());
+        assertThat(wire.sentCount()).isZero();
         assertThat(app.peers().getPeer("S1", peerId).at("/status/alarmCount").asInt(-1)).isZero();
     }
 
@@ -255,10 +252,10 @@ class LocalGbAlarmDeliveryTest {
             case "absentGeneration" -> stale.remove("generation");
         }
         String channel = "channel".equals(mismatch) ? "C2" : "C1";
-        clearInvocations(wire.socket);
+        wire.resetSentCount();
         app.adapterBundle().deviceGateway().deliverAlarmDetailed("S1", deviceId, channel,
                 obj().put("type", "MOTION"), List.of(stale));
-        verify(wire.socket, never()).send(any());
+        assertThat(wire.sentCount()).isZero();
         assertUpperCount(0);
     }
 
@@ -331,24 +328,22 @@ class LocalGbAlarmDeliveryTest {
         assertThat(app.operations().awaitTerminal(unreg.path("operationId").asText(), 5000).path("state").asText())
                 .isEqualTo("SUCCEEDED");
         assertThat(binding().path("state").asText()).isEqualTo("MANUAL_OFF");
-        clearInvocations(wire.socket);
+        wire.resetSentCount();
         assertThat(trigger()).isEmpty();
         assertThat(event().path("observation").asText()).isEqualTo("LOCAL");
         assertThat(app.adapterBundle().deviceGateway().deliverAlarmDetailed("S1", deviceId, "C1",
                 obj().put("type", "MOTION"), List.of(previous))).isEmpty();
-        verify(wire.socket, never()).send(any());
+        assertThat(wire.sentCount()).isZero();
         assertUpperCount(0);
     }
 
     @Test void explicitBusyRejectionRecordsFailedDeliveryAndDoesNotIncrementUpperCount() throws Exception {
         open(null);
         createDevice("C1");
-        doAnswer(inv -> {
-            DatagramPacket packet = inv.getArgument(0);
+        wire.onSend(packet -> {
             var req = (javax.sip.message.Request) LoopbackSipSupport.parseSip(packet.getData(), packet.getLength());
             wire.receive(SipRequestUtils.createResponse(486, req), new InetSocketAddress("127.0.0.1", 5060));
-            return null;
-        }).when(wire.socket).send(any());
+        });
         try {
             var deliveries = trigger();
             assertThat(deliveries).hasSize(1);

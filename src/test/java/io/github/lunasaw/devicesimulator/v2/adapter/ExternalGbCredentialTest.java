@@ -13,7 +13,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import javax.sip.message.Request;
-import java.net.DatagramPacket;
 import java.net.InetSocketAddress;
 import java.net.StandardProtocolFamily;
 import java.nio.channels.DatagramChannel;
@@ -29,8 +28,6 @@ import java.util.concurrent.TimeUnit;
 import static io.github.lunasaw.devicesimulator.v2.adapter.UpperSipFixture.*;
 import static io.github.lunasaw.devicesimulator.v2.http.StrictJson.obj;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockStatic;
 
 /** In-memory datagrams between the production device adapter and an isolated Digest registrar. */
@@ -50,16 +47,14 @@ class ExternalGbCredentialTest {
         channels.when(() -> DatagramChannel.open(StandardProtocolFamily.INET)).thenReturn(udp.channel);
         properties.setProperty("gb.remote.host", "127.0.0.1");
         properties.setProperty("gb.remote.port", "5060");
-        doAnswer(invocation -> {
-            DatagramPacket packet = invocation.getArgument(0);
+        udp.onSend(packet -> {
             assertThat(packet.getSocketAddress()).isEqualTo(new InetSocketAddress("127.0.0.1", 5060));
             Request request = (Request) LoopbackSipSupport.parseSip(packet.getData(), packet.getLength());
             remote.handle(request, SOURCE, "test", (reply, ignored) -> {
                 if (Request.REGISTER.equals(request.getMethod())) responses.add(reply.getStatusCode());
                 udp.receive(reply, (InetSocketAddress) packet.getSocketAddress());
             }, (client, message) -> false);
-            return null;
-        }).when(udp.socket).send(any());
+        });
     }
 
     @AfterEach void close() {

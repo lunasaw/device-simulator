@@ -86,4 +86,30 @@ class LowerAdmissionTest {
             }
         }
     }
+
+    @org.junit.jupiter.api.Test
+    void relinkingRunningUpperSocketConcurrentlyWithReceiveLoopNeverKillsWorker(@TempDir Path temp) throws Exception {
+        try (var f = new UpperSipFixture(); var app = V2Application.withLoopbackAdapters(temp, "run", "token",
+                "page", false, new Properties())) {
+            var peers = app.peers();
+            var ops = app.operations();
+            String upper = peers.createPeerDirectly("S1", cfg("GB_UPPER", SERVER, 5060, SECRET), true);
+            Udp lowerWire = f.useSocket(5062);
+            // Keep the upper receiveLoop cycling through isClosed()/receive() while relinking f.udp.
+            for (int i = 0; i < 200; i++) {
+                f.udp.receiveWire(new byte[1], SOURCE);
+                RegistrationIdentityTest.link(lowerWire, f.udp);
+            }
+            var lowerCfg = cfg("GB_LOWER", DEVICE, 5062, SECRET);
+            lowerCfg.putArray("uppers").addObject().put("peerId", upper);
+            String lower = peers.createPeerDirectly("S1", lowerCfg, true);
+            String binding = peers.getPeer("S1", lower).at("/status/bindings/0/bindingId").asText();
+            var request = peers.lowerRegistration(ops, "register-concurrent", "register-concurrent", "S1", lower, binding,
+                    obj().put("action", "REGISTER"));
+            var op = ops.awaitTerminal(request.required("operationId").asText(), 5000);
+            assertThat(op.path("state").asText()).isEqualTo("SUCCEEDED");
+            assertThat(peers.registrations("S1", upper)).hasSize(1);
+            app.adapterBundle().peerGateway().stopPeer(lower, "GB_LOWER", 1);
+        }
+    }
 }

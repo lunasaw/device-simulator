@@ -19,7 +19,11 @@ import javax.sip.message.Response;
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.DatagramSocketImpl;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.SocketAddress;
 import java.net.SocketException;
 import java.net.StandardProtocolFamily;
 import java.nio.channels.DatagramChannel;
@@ -30,10 +34,10 @@ import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 /** SIP messages cross the real gateway codec. Only the datagram transport is replaced. */
@@ -130,40 +134,112 @@ final class UpperSipFixture implements AutoCloseable {
     }
 
     static final class Udp {
+        @FunctionalInterface
+        interface SendHandler {
+            void send(DatagramPacket packet) throws Exception;
+        }
+
+        @SuppressWarnings("deprecation")
+        private static final DatagramSocketImpl NOOP_IMPL = new DatagramSocketImpl() {
+            @Override protected void create() {}
+            @Override protected void bind(int lport, InetAddress laddr) {}
+            @Override protected void send(DatagramPacket p) {}
+            @Override protected int peek(InetAddress i) { return 0; }
+            @Override protected int peekData(DatagramPacket p) { return 0; }
+            @Override protected void receive(DatagramPacket p) {}
+            @Override protected void setTTL(byte ttl) {}
+            @Override protected byte getTTL() { return 0; }
+            @Override protected void setTimeToLive(int ttl) {}
+            @Override protected int getTimeToLive() { return 0; }
+            @Override protected void join(InetAddress inetaddr) {}
+            @Override protected void leave(InetAddress inetaddr) {}
+            @Override protected void joinGroup(SocketAddress mcastaddr, NetworkInterface netIf) {}
+            @Override protected void leaveGroup(SocketAddress mcastaddr, NetworkInterface netIf) {}
+            @Override protected void close() {}
+            @Override public void setOption(int optID, Object value) {}
+            @Override public Object getOption(int optID) { return null; }
+        };
+
         final DatagramChannel channel = mock(DatagramChannel.class);
-        final DatagramSocket socket = mock(DatagramSocket.class);
+        final DatagramSocket socket;
         private final BlockingQueue<DatagramPacket> incoming = new LinkedBlockingQueue<>();
         final BlockingQueue<DatagramPacket> outgoing = new LinkedBlockingQueue<>();
         private final DatagramPacket stop = new DatagramPacket(new byte[0], 0);
         private volatile boolean closed;
         private final AtomicReference<IOException> sendFailure = new AtomicReference<>();
+        private final AtomicReference<SocketException> bindFailure = new AtomicReference<>();
+        private final AtomicReference<SocketAddress> boundAddress = new AtomicReference<>();
+        private final AtomicReference<SendHandler> sendHandler = new AtomicReference<>();
+        private final AtomicInteger sentCount = new AtomicInteger();
 
-        // Avoid re-stubbing a socket concurrently with receive() on the SIP worker.
+        // Thread-safe hooks: SIP worker threads invoke isClosed()/receive()/send() concurrently,
+        // so socket is an in-memory DatagramSocket rather than a Mockito mock.
         void failNextSend(String detail) { sendFailure.set(new IOException(detail)); }
+        void failBind(SocketException failure) { bindFailure.set(failure); }
+        SocketAddress boundAddress() { return boundAddress.get(); }
+        void onSend(SendHandler handler) { sendHandler.set(handler); }
+        int sentCount() { return sentCount.get(); }
+        void resetSentCount() { sentCount.set(0); }
 
         Udp(int port) throws Exception {
+            this.socket = new DatagramSocket(NOOP_IMPL) {
+                @Override
+                public void bind(SocketAddress addr) throws SocketException {
+                    SocketException error = bindFailure.get();
+                    if (error != null) throw error;
+                    boundAddress.set(addr);
+                }
+
+                @Override public void setReceiveBufferSize(int size) {}
+                @Override public void setSendBufferSize(int size) {}
+                @Override public void setSoTimeout(int timeout) {}
+                @Override public void setReuseAddress(boolean on) {}
+                @Override public boolean isBound() { return boundAddress.get() != null; }
+                @Override public int getLocalPort() { return port; }
+                @Override public SocketAddress getLocalSocketAddress() { return boundAddress.get(); }
+                @Override public boolean isClosed() { return closed; }
+
+                @Override
+                public void close() {
+                    closed = true;
+                    incoming.offer(stop);
+                }
+
+                @Override
+                public void receive(DatagramPacket dest) throws IOException {
+                    if (closed && incoming.isEmpty()) throw new SocketException("closed");
+                    DatagramPacket packet;
+                    try {
+                        packet = incoming.take();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new SocketException("interrupted");
+                    }
+                    if (packet == stop) throw new SocketException("closed");
+                    dest.setSocketAddress(packet.getSocketAddress());
+                    dest.setData(packet.getData(), 0, packet.getLength());
+                }
+
+                @Override
+                public void send(DatagramPacket packet) throws IOException {
+                    sentCount.incrementAndGet();
+                    IOException error = sendFailure.getAndSet(null);
+                    if (error != null) throw error;
+                    SendHandler handler = sendHandler.get();
+                    if (handler != null) {
+                        try {
+                            handler.send(packet);
+                        } catch (IOException | RuntimeException | Error ex) {
+                            throw ex;
+                        } catch (Exception ex) {
+                            throw new IOException(ex);
+                        }
+                        return;
+                    }
+                    outgoing.add(packet);
+                }
+            };
             when(channel.socket()).thenReturn(socket);
-            when(socket.getLocalPort()).thenReturn(port);
-            when(socket.isClosed()).thenAnswer(i -> closed);
-            doAnswer(i -> {
-                closed = true;
-                incoming.offer(stop);
-                return null;
-            }).when(socket).close();
-            doAnswer(i -> {
-                DatagramPacket packet = incoming.take();
-                if (packet == stop) throw new SocketException("closed");
-                DatagramPacket dest = i.getArgument(0);
-                dest.setSocketAddress(packet.getSocketAddress());
-                dest.setData(packet.getData(), 0, packet.getLength());
-                return null;
-            }).when(socket).receive(any());
-            doAnswer(i -> {
-                IOException error = sendFailure.getAndSet(null);
-                if (error != null) throw error;
-                outgoing.add(i.getArgument(0));
-                return null;
-            }).when(socket).send(any());
         }
 
         void receive(Message msg, InetSocketAddress source) {
