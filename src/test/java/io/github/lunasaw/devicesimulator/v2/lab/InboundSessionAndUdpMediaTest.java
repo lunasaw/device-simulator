@@ -239,6 +239,116 @@ class InboundSessionAndUdpMediaTest {
         }
     }
 
+    @Test
+    void broadcastRequiresBoundSourceAndAnswersWithReversePcma(@TempDir Path dir) throws Exception {
+        try (var ext = new FakeExternalUpper(EXT_SERVER_ID);
+             var app = openAppWithExternalUpper(dir, ext, new Properties());
+             var rtp = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
+            String device = createDeviceBoundToUpper(app, createExternalUpperPeer(app, "extplat"), true);
+            String id = app.adapterBundle().registry().gbDevice(device).gbId();
+            var addr = deviceSipAddress(app, device);
+            String xml = "<Notify><CmdType>Broadcast</CmdType><SN>82</SN><DeviceID>" + id
+                    + "</DeviceID><SourceID>" + EXT_SERVER_ID + "</SourceID><TargetID>" + CHANNEL_GRANT_GB
+                    + "</TargetID></Notify>";
+            Request bad = buildMessage(EXT_SERVER_ID, ext.port(), id, addr, xml.replace(EXT_SERVER_ID, UNKNOWN_CH_GB), 80);
+            assertThat(ext.sendAndAwaitResponse(bad, addr, 2000).getStatusCode()).isEqualTo(403);
+            Request hidden = buildMessage(EXT_SERVER_ID, ext.port(), id, addr, xml.replace(CHANNEL_GRANT_GB, UNGRANTED_CH_GB), 81);
+            assertThat(ext.sendAndAwaitResponse(hidden, addr, 2000).getStatusCode()).isEqualTo(403);
+            Request notify = buildMessage(EXT_SERVER_ID, ext.port(), id, addr, xml, 82);
+            assertThat(ext.sendAndAwaitResponse(notify, addr, 2000).getStatusCode()).isEqualTo(200);
+            Request receipt = ext.awaitInboundRequest(2000);
+            assertThat(new String(receipt.getRawContent(), StandardCharsets.UTF_8))
+                    .contains("<Response>", "<CmdType>Broadcast</CmdType>", "<SN>82</SN>", "<Result>OK</Result>");
+            ext.sendOnly(SipRequestUtils.createResponse(200, receipt), addr);
+            Request invite = ext.awaitInboundRequest(2000);
+            assertThat(invite.getMethod()).isEqualTo("INVITE");
+            String sdp = new String(invite.getRawContent(), StandardCharsets.US_ASCII);
+            assertThat(sdp).contains("s=Broadcast", "a=recvonly", "a=rtpmap:8 PCMA/8000");
+            int port = Integer.parseInt(sdp.split("m=audio ")[1].split(" ")[0]);
+            String wireSsrc = sdp.split("y=")[1].trim();
+            assertThat(((javax.sip.header.SubjectHeader) invite.getHeader("Subject")).getSubject())
+                    .isEqualTo(EXT_SERVER_ID + ":" + wireSsrc + "," + CHANNEL_GRANT_GB + ":0");
+            long ssrc = Long.parseLong(wireSsrc);
+            Response ok = SipRequestUtils.createResponse(200, invite);
+            ((ToHeader) ok.getHeader(ToHeader.NAME)).setTag("broadcast-platform");
+            ok.setContent(sdp.replace("m=audio " + port, "m=audio " + rtp.getLocalPort())
+                    .replace("a=recvonly", "a=sendonly"), SipRequestUtils.createContentTypeHeader("application", "sdp"));
+            ext.sendOnly(ok, addr);
+            Request ack = ext.awaitInboundRequest(2000);
+            assertThat(ack.getMethod()).isEqualTo("ACK");
+            byte[] tone = SyntheticMediaCodec.encodePcmaTone(0, 160);
+            byte[] audio = SyntheticMediaCodec.packetizeRtp(tone, 8, (int) ssrc, 1, 0, false).get(0);
+            rtp.send(new DatagramPacket(audio, audio.length, new InetSocketAddress("127.0.0.1", port)));
+            awaitCondition(() -> app.labs().listSessions("S1", device, null, null).stream().anyMatch(s ->
+                    s.at("/receiver/decodedFrames").asInt() == 1 && "BROADCAST".equals(s.path("type").asText())), 2000);
+            String call = ((CallIdHeader) invite.getHeader(CallIdHeader.NAME)).getCallId();
+            String tag = ((FromHeader) invite.getHeader(FromHeader.NAME)).getTag();
+            Request bye = buildBye(EXT_SERVER_ID, ext.port(), id, addr, call, 83, "broadcast-platform", tag);
+            assertThat(ext.sendAndAwaitResponse(bye, addr, 2000).getStatusCode()).isEqualTo(200);
+            assertThat(app.labs().listSessions("S1", device, null, null).get(0).path("state").asText()).isEqualTo("RELEASED");
+        }
+    }
+
+    @Test
+    void externalAudioCountsOnlyReceivedPcmaAndHonoursDirection(@TempDir Path dir) throws Exception {
+        try (var ext = new FakeExternalUpper(EXT_SERVER_ID);
+             var app = openAppWithExternalUpper(dir, ext, new Properties());
+             var rtp = new DatagramSocket(new InetSocketAddress("127.0.0.1", 0))) {
+            String peer = createExternalUpperPeer(app, "extplat");
+            String device = createDeviceBoundToUpper(app, peer, true);
+            InetSocketAddress addr = deviceSipAddress(app, device);
+            for (String direction : List.of("sendonly", "sendrecv")) {
+                boolean duplex = direction.equals("sendrecv");
+                String call = UUID.randomUUID() + "@127.0.0.1";
+                Request invite = buildInvite(EXT_SERVER_ID, ext.port(), CHANNEL_GRANT_GB, addr, call,
+                        101L, "z9hG4bK-" + direction, "audio", "127.0.0.1", rtp.getLocalPort(), 10000123L);
+                String offer = new String(invite.getRawContent(), StandardCharsets.US_ASCII)
+                        .replace("s=Play", "s=Talk").replace("m=video", "m=audio")
+                        .replace("AVP 96", "AVP 8").replace("96 PS/90000", "8 PCMA/8000")
+                        .replace("a=recvonly", "a=" + direction);
+                invite.setContent(offer, SipRequestUtils.createContentTypeHeader("application", "sdp"));
+                Response ok = ext.sendAndAwaitResponse(invite, addr, 2000);
+                assertThat(ok.getStatusCode()).isEqualTo(200);
+                String answer = new String(ok.getRawContent(), StandardCharsets.US_ASCII);
+                assertThat(answer).contains(duplex ? "a=sendrecv" : "a=recvonly");
+                int port = Integer.parseInt(answer.split("m=audio ")[1].split(" ")[0]);
+                var destination = new InetSocketAddress("127.0.0.1", port);
+                String toTag = ((ToHeader) ok.getHeader(ToHeader.NAME)).getTag();
+                String sid = app.labs().listSessions("S1", device, null, null).stream()
+                        .filter(s -> "NEGOTIATING".equals(s.path("state").asText())).findFirst().orElseThrow()
+                        .path("sessionId").asText();
+                ext.sendOnly(buildAck(invite, toTag), addr);
+                awaitCondition(() -> "ACTIVE".equals(app.labs().getSession("S1", sid).path("state").asText()), 2000);
+                byte[] tone = SyntheticMediaCodec.encodePcmaTone(0, 160);
+                byte[] malformed = SyntheticMediaCodec.packetizeRtp(tone, 96, 10000123, 1, 0, false).get(0);
+                rtp.send(new DatagramPacket(malformed, malformed.length, destination));
+                rtp.setSoTimeout(duplex ? 2000 : 150);
+                var pkt = new DatagramPacket(new byte[512], 512);
+                if (duplex) {
+                    rtp.receive(pkt);
+                    assertThat(pkt.getLength()).isEqualTo(172);
+                } else {
+                    assertThatThrownBy(() -> rtp.receive(pkt)).isInstanceOf(SocketTimeoutException.class);
+                }
+                assertThat(app.labs().getSession("S1", sid).has("receiver")).isFalse();
+                byte[] audio = SyntheticMediaCodec.packetizeRtp(tone, 8, 10000123, 2, 160, false).get(0);
+                rtp.send(new DatagramPacket(audio, audio.length, destination));
+                awaitCondition(() -> app.labs().getSession("S1", sid).has("receiver"), 2000);
+                ObjectNode sess = app.labs().getSession("S1", sid);
+                assertSchema("DS2Session", sess);
+                assertThat(sess.path("type").asText()).isEqualTo(duplex ? "TALK" : "BROADCAST");
+                assertThat(sess.path("receiverObservation").asText()).isEqualTo("OBSERVED");
+                assertThat(sess.at("/receiver/decodedFrames").asInt()).isEqualTo(1);
+                assertThat(sess.at("/receiver/levelDbfs").asDouble()).isBetween(-50.0, -1.0);
+                assertStage(sess, "DECODE", "SUCCEEDED");
+                assertStage(sess, "PRESENT", "SKIPPED");
+                assertThat(ext.sendAndAwaitResponse(buildBye(EXT_SERVER_ID, ext.port(), CHANNEL_GRANT_GB, addr,
+                        call, 102L, "audio", toTag), addr, 2000).getStatusCode()).isEqualTo(200);
+                assertThat(app.labs().getSession("S1", sid).at("/receiver/packets").asLong()).isEqualTo(1);
+            }
+        }
+    }
+
     // ==================== 2. INVITE Retransmission Deduplication ====================
 
     @Test

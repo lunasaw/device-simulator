@@ -5,6 +5,7 @@ import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 
 import java.net.BindException;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /** Replaceable protocol gateway SPI isolating real GB28181/ONVIF sockets during in-process contract tests. */
 public interface DeviceProtocolGateway {
@@ -60,6 +61,7 @@ public interface DeviceProtocolGateway {
             int remotePort,
             String mediaHost,
             int mediaPort,
+            boolean reverse,
             String rawRedacted
     ) {}
 
@@ -87,6 +89,10 @@ public interface DeviceProtocolGateway {
             long sentBytes,
             long elapsedMs
     ) {}
+
+    /** PCMA decoded at the simulated device. No audio samples are retained. */
+    record InboundAudioStats(String deviceId, String dialogKey, long deviceGeneration,
+                             long packets, long bytes, long elapsedMs, double levelDbfs) {}
 
     /** Inbound SIP CANCEL (early in NEGOTIATING) or ACK timeout ending reservation. */
     record InboundCancelEvent(
@@ -219,14 +225,20 @@ public interface DeviceProtocolGateway {
         void applyProtocolPtz(String deviceId, String channelId, ObjectNode command);
         void applyProtocolReboot(String deviceId);
         void applyProtocolClock(String deviceId, String isoUtc);
+        default boolean applyProtocolRecording(String deviceId, String channelId, boolean start) { return false; }
+        default List<ObjectNode> channelAlarms(String deviceId, String channelId) { return List.of(); }
+        default boolean resetAlarms(String deviceId, String channelId, java.util.Set<String> ids) { return false; }
         List<ObjectNode> grantedChannels(String deviceId, String peerId);
         boolean isChannelGranted(String deviceId, String peerId, String channelId);
         List<ObjectNode> archiveSegments(String deviceId, String channelId, String fromIso, String toIso);
         boolean isFaultActive(String deviceId, String channelId, String faultType);
 
+        /** Re-check the pending retry under the device lifecycle lock, after any manual operations. */
+        default void retryRegistration(String deviceId, String peerId, long generation, BooleanSupplier pending) {}
         default void onInboundInvite(InboundInviteEvent event) {}
         default void onInboundAck(InboundAckEvent event) {}
         default void onInboundSenderProgress(InboundSenderStats stats) {}
+        default void onInboundAudio(InboundAudioStats stats) {}
         default void onInboundCancel(InboundCancelEvent event) {}
         default void onInboundBye(InboundByeEvent event) {}
         default void onInboundMessage(InboundMessageEvent event) {}

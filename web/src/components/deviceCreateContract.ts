@@ -41,6 +41,7 @@ export interface DS2NetworkOverride {
 export interface DS2UpperOverride {
   peerId: string;
   version: DS2GbVersion;
+  transport?: 'TCP' | 'UDP';
 }
 
 export interface DS2DeviceOverridesPayload {
@@ -135,6 +136,13 @@ export function readPeerName(peer: DS2Peer): string {
   return String(peer.saved?.name || peer.status?.name || peer.name || readPeerId(peer));
 }
 
+/** External uppers use transport, local listeners use network.transport. Deferred edits are not live. */
+export function readPeerTransport(peer: DS2Peer): 'TCP' | 'UDP' {
+  const config = peer.active ?? peer.saved;
+  const net = config?.network as { transport?: string } | undefined;
+  return (net?.transport ?? config?.transport ?? peer.status?.transport) === 'TCP' ? 'TCP' : 'UDP';
+}
+
 export function validAdvertisedIp(ip: string): boolean {
   return IPV4_PATTERN.test(ip) && ip !== '0.0.0.0';
 }
@@ -150,6 +158,7 @@ function isValidPort(port: number): boolean {
 export function buildCreateDeviceRequest(
   form: DeviceCreateFormState,
   tpl: DS2Template | undefined,
+  peers: DS2Peer[] = [],
 ): BuildCreateDeviceResult {
   const fieldErrors: Record<string, string> = {};
 
@@ -235,7 +244,10 @@ export function buildCreateDeviceRequest(
   // Omit empty uppers so untouched default creation stays on the fast path without requiring PREVIEW.
   const uniquePeerIds = Array.from(new Set(form.peerIds.map((id) => id.trim()).filter(Boolean)));
   if (form.enableGb && uniquePeerIds.length > 0) {
-    overrides.uppers = uniquePeerIds.map((peerId) => ({ peerId, version: form.gbVersion }));
+    overrides.uppers = uniquePeerIds.map((peerId) => {
+      const peer = peers.find(p => readPeerId(p) === peerId);
+      return { peerId, version: form.gbVersion, ...(peer && readPeerTransport(peer) === 'TCP' && { transport: 'TCP' as const }) };
+    });
   }
 
   const networkChanged =

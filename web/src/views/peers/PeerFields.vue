@@ -129,11 +129,11 @@ watch(() => d.value.passwordAction, () => { d.value.password = ''; });
         <a-select :value="(local ? d.network.transport : d.transport) || 'UDP'"
           @change="(v: string) => local ? d.network.transport = v : d.transport = v">
           <a-select-option value="UDP">UDP</a-select-option>
-          <a-select-option value="TCP" disabled>TCP（未启用）</a-select-option>
+          <a-select-option value="TCP">TCP</a-select-option>
         </a-select>
       </a-form-item>
       <a-form-item v-if="local" label="SIP 监听端口">
-        <a-input-number v-model:value="d.network.sipPort" class="w-full" :min="1" :max="65535" placeholder="自动分配" />
+        <a-input-number v-model:value="d.network.sipPort" data-testid="peer-sip-port" class="w-full" :min="1" :max="65535" placeholder="自动分配" />
       </a-form-item>
     </div>
     <a-form-item v-else label="ONVIF Profile">

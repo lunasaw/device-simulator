@@ -349,7 +349,7 @@ public final class LoopbackRtspServer implements AutoCloseable {
                             emitRtspEvent(matched, "SETUP", 461);
                             return true;
                         }
-                        this.udpSocket = new DatagramSocket(new InetSocketAddress(socket.getLocalAddress(), 0));
+                        this.udpSocket = RtpSockets.bind(socket.getLocalAddress(), registry.policy());
                         registry.onSocketOpened();
                         this.udpSocket.connect(new InetSocketAddress(socket.getInetAddress(), clientPort));
                         this.transportName = "RTSP_UDP";

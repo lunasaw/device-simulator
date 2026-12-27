@@ -34,7 +34,10 @@ import {
 import { deviceSupportsTrack } from '@/components/deviceConfigContract';
 import { useSceneRequirement } from '@/composables/useSceneRequirement';
 import { useSceneStore } from '@/stores/scene';
-import { readAll } from '@/views/peers/peerOperations';
+import { bindingFor, deviceIdOf, isDeviceOn, registrationFeedback } from '@/views/lab/labContract';
+import { loadLabPeers } from '@/views/lab/labData';
+import { readAll, unavailable } from '@/views/peers/peerOperations';
+import { deviceLabQuery, registrationTargets } from './registration';
 
 const route = useRoute();
 const router = useRouter();
@@ -68,14 +71,6 @@ const planObj = ref<DS2Plan | null>(null);
 const planExec = ref<(() => Promise<void>) | null>(null);
 const planLoading = ref(false);
 
-function deviceIdOf(d: DS2Device | null | undefined): string {
-  return String(d?.status?.deviceId || d?.deviceId || '');
-}
-
-function isDeviceOn(d: DS2Device | null | undefined): boolean {
-  return d?.status?.power === 'ON' || d?.status?.power === 'RUNNING';
-}
-
 function devicePowerTag(d: { status: DS2DeviceStatus } | null | undefined): { color: string; label: string } {
   const power = d?.status?.power;
   switch (power) {
@@ -96,6 +91,27 @@ function devicePowerTag(d: { status: DS2DeviceStatus } | null | undefined): { co
 }
 
 const selectedDeviceKey = computed(() => deviceIdOf(selectedDevice.value));
+const registering = ref(false);
+const preferredUpper = ref<string>();
+const targets = computed(() => registrationTargets(sceneId.value, selectedDevice.value, peers.value));
+const activeUpper = computed(() => targets.value.length === 1 ? targets.value[0]
+  : targets.value.find(t => t.peerId === preferredUpper.value));
+const registrationText = computed(() => {
+  switch (activeUpper.value?.state) {
+    case 'REGISTERED': return '已注册';
+    case 'RECONNECTING': return '重连中';
+    case 'REJECTED': return '注册被拒绝';
+    default: return '未注册';
+  }
+});
+const registrationHint = computed(() => {
+  const device = selectedDevice.value;
+  if (!device?.active.uppers?.length) return '请在设备配置中绑定国标上级';
+  if (!isDeviceOn(device)) return '请先启动设备';
+  if (device.status.gb !== 'READY' || device.status.network !== 'UP') return '请检查设备网络和国标服务状态';
+  if (!targets.value.length) return '未找到生效的上级绑定，请检查设备配置';
+  return activeUpper.value ? '' : '请选择要注册的上级';
+});
 
 const isNvr = computed(() => selectedDevice.value?.saved.kind === 'NVR');
 const allChannels = computed<DS2ChannelState[]>(() => selectedDevice.value?.status.channels || []);
@@ -233,7 +249,7 @@ async function refreshScene() {
   try {
     const [rows, upperRows] = await Promise.all([
       readAll<DS2Device | DS2DeviceStatus>('devices', { pathParams }),
-      readAll<DS2Peer>('peers', { pathParams }).catch(() => []),
+      loadLabPeers(sid).catch(() => []),
     ]);
     if (sid !== sceneId.value || ticket !== refreshId) return;
     peers.value = upperRows;
@@ -262,6 +278,34 @@ async function loadDeviceFaults(deviceId: string) {
 }
 
 onMounted(refreshScene);
+// The TCP client can recover without a page action. Only read the selected device,
+// leaving the preview, the selected channel and any open configuration draft intact.
+watch([sceneId, selectedDeviceKey, () => activeUpper.value?.peerId], ([sid, id, peer], _, cleanup) => {
+  if (!sid || !id || !peer) return;
+  let pending = false;
+  let stopped = false;
+  const timer = setInterval(async () => {
+    if (pending || registering.value || document.visibilityState === 'hidden') return;
+    const current = selectedDevice.value;
+    if (!current) return;
+    const request = selection;
+    pending = true;
+    try {
+      const next = await ds2Api.device<DS2Device>({ pathParams: { sceneId: sid, deviceId: id } });
+      if (stopped || registering.value || request !== selection || current !== selectedDevice.value ||
+        deviceIdOf(next) !== id || (next.status.sceneId && next.status.sceneId !== sid)) return;
+      if (next.activeRevision === current.activeRevision) current.status = next.status;
+    } catch {
+      // Keep the last confirmed status across transient read failures.
+    } finally {
+      pending = false;
+    }
+  }, 5000);
+  cleanup(() => {
+    stopped = true;
+    clearInterval(timer);
+  });
+});
 watch(() => [route.query.deviceId, route.query.channelId], () => {
   if (route.path === '/devices' && loadedScene === sceneId.value) readRouteSelection();
 });
@@ -277,6 +321,7 @@ watch(sceneId, () => {
 });
 
 watch(selectedDeviceKey, () => {
+  preferredUpper.value = undefined;
   nvrSplit.value = 1;
   nvrPage.value = 1;
   zoomedChannelId.value = null;
@@ -289,16 +334,42 @@ function enterDeviceLab() {
   const deviceId = selectedDeviceKey.value;
   if (!deviceId || !selectedDevice.value) return;
   const sameDevice = !queryText('deviceId') || queryText('deviceId') === deviceId;
-  const peerId = sameDevice ? queryText('peerId') || queryText('controllerPeerId') : '';
-  const protocols = selectedDevice.value.active.protocols;
-  const protocol = (sameDevice && queryText('protocol')) || (protocols.length === 1 ? protocols.at(0) : undefined);
-  const role = (sameDevice && queryText('role')) ||
-    (protocol === 'GB28181' ? 'GB_DEVICE' : protocol === 'ONVIF' ? 'ONVIF_DEVICE' : undefined);
-  router.push({ path: '/lab', query: {
-    deviceId, channelId: selectedChannel.value?.channelId, protocol, role,
-    peerId: peerId || undefined, controllerPeerId: peerId || undefined,
-    openModal: !peerId || !protocol ? '1' : undefined,
-  } });
+  const query = deviceLabQuery(sceneId.value, selectedDevice.value, activeUpper.value, {
+    channelId: selectedChannel.value?.channelId,
+    peerId: sameDevice ? queryText('peerId') || queryText('controllerPeerId') : undefined,
+    protocol: sameDevice ? queryText('protocol') : undefined,
+    role: sameDevice ? queryText('role') : undefined,
+  });
+  router.push({ path: '/lab', query });
+}
+
+async function registerCurrentDevice() {
+  const upper = activeUpper.value;
+  const deviceId = selectedDeviceKey.value;
+  const scene = sceneId.value;
+  if (registering.value || registrationHint.value || !upper || !deviceId) return;
+  registering.value = true;
+  try {
+    const reason = await unavailable('registration', {
+      sceneId: scene, deviceId, protocol: 'GB28181', role: 'GB_DEVICE', source: 'LOCAL', peerId: upper.peerId,
+    });
+    if (sceneId.value !== scene || selectedDeviceKey.value !== deviceId || activeUpper.value !== upper) return;
+    if (reason) return message.warning(reason);
+    const op = await ds2Client.executeAndWait('registration', {
+      pathParams: { sceneId: scene, deviceId, bindingId: upper.bindingId },
+      body: { action: 'REGISTER' },
+    });
+    if (sceneId.value !== scene) return;
+    await refreshScene();
+    if (sceneId.value !== scene || selectedDeviceKey.value !== deviceId) return;
+    const status = bindingFor(selectedDevice.value, upper.peerId);
+    const feedback = registrationFeedback('REGISTER', op.state, status, op.issue?.message);
+    message[feedback.level](feedback.message);
+  } catch (error) {
+    message.error(describeTemplateError(error, '发送注册失败'));
+  } finally {
+    registering.value = false;
+  }
 }
 
 function selectChannelFromTree(deviceId: string, channelId: string) {
@@ -636,6 +707,25 @@ async function executeConfirmedPlan() {
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
+            <template v-if="selectedDevice.active.protocols.includes('GB28181')">
+              <a-select
+                v-if="targets.length > 1"
+                v-model:value="preferredUpper"
+                :disabled="registering"
+                :options="targets.map(t => ({ value: t.peerId, label: t.name + ' · ' + t.peerId }))"
+                placeholder="选择国标上级"
+                aria-label="注册上级"
+                style="min-width: 170px"
+              />
+              <span v-else-if="activeUpper" class="ds-caption">{{ activeUpper.name }}</span>
+              <span v-if="registrationHint" class="ds-caption">{{ registrationHint }}</span>
+              <a-tag v-else :color="activeUpper?.state === 'REGISTERED' ? 'green' : 'default'">
+                {{ registrationText }}
+              </a-tag>
+              <a-button type="primary" :disabled="!!registrationHint" :loading="registering" @click="registerCurrentDevice">
+                发送注册
+              </a-button>
+            </template>
             <a-button
               type="primary"
               ghost

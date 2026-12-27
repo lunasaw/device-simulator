@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /** Device lifecycle, saved/active split + rollback, multi-upper bindings, NVR hybrid channels, and template apply. */
@@ -47,6 +48,19 @@ public final class DeviceService {
         final List<String> activeFaultIds = new ArrayList<>();
         final Set<String> activeSessionIds = new LinkedHashSet<>();
         final Map<String, List<ObjectNode>> alarmsByChannel = new LinkedHashMap<>();
+        // Manual simulated footage is per physical channel, independent of archive template windows.
+        final Map<String, Instant> recordingStarts = new LinkedHashMap<>();
+        final Map<String, List<ManualClip>> recordings = new LinkedHashMap<>();
+        record ManualClip(Instant start, Instant end) {}
+
+        void finishRecording(String channelId, Instant now) {
+            Instant start = recordingStarts.remove(channelId);
+            if (start != null && now.isAfter(start)) {
+                recordings.computeIfAbsent(channelId, key -> new ArrayList<>()).add(new ManualClip(start, now));
+            }
+            channels.get(channelId).put("recording", false);
+        }
+
         ObjectNode position;
         ObjectNode trajectory;
         ObjectNode lastIssue;
@@ -80,7 +94,7 @@ public final class DeviceService {
                         .put("channelId", cid)
                         .put("online", "ON".equals(power) && ch.path("enabled").asBoolean(true))
                         .put("activeStreams", existing == null ? 0 : existing.path("activeStreams").asInt(0))
-                        .put("recording", false);
+                        .put("recording", recordingStarts.containsKey(cid));
                 st.set("source", ch.path("source").deepCopy());
                 ArrayNode caps = st.putArray("capabilities");
                 ch.path("capabilities").forEach(caps::add);
@@ -98,6 +112,8 @@ public final class DeviceService {
                 }
                 channels.put(cid, st);
             }
+            recordingStarts.keySet().retainAll(channels.keySet());
+            recordings.keySet().retainAll(channels.keySet());
             if (active.has("track") && active.path("track").path("points").size() > 0) {
                 JsonNode p0 = active.path("track").path("points").get(0);
                 if (position == null) position = (ObjectNode) p0.deepCopy();
@@ -2061,6 +2077,7 @@ public final class DeviceService {
             rec.onvifState = "STOPPED";
             authorityObserver.accept(AuthorityChange.protocol(rec.sceneId, "ONVIF", rec.deviceId));
         }
+        for (String id : List.copyOf(rec.recordingStarts.keySet())) rec.finishRecording(id, Instant.now());
         rec.power = "OFF";
         rec.listenerPorts.clear();
         for (ObjectNode st : rec.channels.values()) st.put("online", false);
@@ -2139,23 +2156,44 @@ public final class DeviceService {
             ObjectNode b = rec.bindingsByPeer.get(peerId);
             if (b == null || "MANUAL_OFF".equals(b.path("state").asText())) continue;
             if (previousConfig != null && up.equals(findUpperByPeer(previousConfig, peerId))) continue;
-            b.put("generation", rec.generation);
-            String bindingId = b.path("bindingId").asText();
-            boolean paused = "PAUSED".equals(b.path("heartbeat").asText());
-            var reg = gateway.registerBinding(rec.deviceId, bindingId, (ObjectNode) up, rec.generation);
-            b.put("state", reg.state()).put("heartbeat", reg.heartbeat());
-            if (paused && "REGISTERED".equals(reg.state())) {
-                gateway.setBindingHeartbeatPaused(rec.deviceId, bindingId, true, rec.generation);
-                b.put("heartbeat", "PAUSED");
-            }
-            if (reg.issue() != null) {
-                b.set("issue", reg.issue().deepCopy());
-            } else {
-                b.remove("issue");
-                if ("REGISTERED".equals(reg.state())) {
-                    b.put("lastAckAt", StrictJson.nowUtc());
-                }
-            }
+            registerAutoBindingLocked(rec, (ObjectNode) up, b);
+        }
+    }
+
+    public synchronized void retryRegistration(String deviceId, String peerId, long generation, BooleanSupplier pending) {
+        String scene = findSceneIdForDevice(deviceId);
+        if (scene == null || !pending.getAsBoolean()) return;
+        DeviceRecord rec = byScene.get(scene).get(deviceId);
+        if (rec.generation != generation || !"READY".equals(rec.gbState)) return;
+        ObjectNode binding = rec.bindingsByPeer.get(peerId);
+        if (binding == null || "MANUAL_OFF".equals(binding.path("state").asText())) return;
+        ObjectNode upper = findUpperByPeer(rec.active, peerId);
+        if (upper == null) return;
+        if (upper.path("reconnect").asBoolean(true)) {
+            registerAutoBindingLocked(rec, upper, binding);
+        } else {
+            binding.put("state", "IDLE").put("heartbeat", "NONE");
+        }
+        if (!"REGISTERED".equals(binding.path("state").asText())) {
+            authorityObserver.accept(AuthorityChange.binding(scene, deviceId, peerId));
+        }
+    }
+
+    private void registerAutoBindingLocked(DeviceRecord rec, ObjectNode upper, ObjectNode binding) {
+        binding.put("generation", rec.generation);
+        String bindingId = binding.path("bindingId").asText();
+        boolean paused = "PAUSED".equals(binding.path("heartbeat").asText());
+        var reg = gateway.registerBinding(rec.deviceId, bindingId, upper, rec.generation);
+        binding.put("state", reg.state()).put("heartbeat", reg.heartbeat());
+        if (paused && "REGISTERED".equals(reg.state())) {
+            gateway.setBindingHeartbeatPaused(rec.deviceId, bindingId, true, rec.generation);
+            binding.put("heartbeat", "PAUSED");
+        }
+        if (reg.issue() != null) {
+            binding.set("issue", reg.issue().deepCopy());
+        } else {
+            binding.remove("issue");
+            if ("REGISTERED".equals(reg.state())) binding.put("lastAckAt", StrictJson.nowUtc());
         }
     }
 

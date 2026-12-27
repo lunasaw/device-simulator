@@ -25,12 +25,12 @@
 | [CORE-API-001](../roadmap/development-backlog.md#t-core-api) 共用本地设备操作 | 1 | SimulatorCli、ControlServer、device.js → DeviceManager | 两轮 Mock · CoreContracts · TC-CORE-API-001 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
 | [CORE-API-003](../roadmap/development-backlog.md#t-core-api) 无界面启动与退出 | 1 | SimulatorCli.serve、ControlServer、DeviceManager.shutdown | 两轮 Mock · CoreContracts · TC-CORE-API-003 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
 | [CORE-API-004](../roadmap/development-backlog.md#t-core-api) 脚本等待与机器输出 | 1 | SimulatorCli.remote、DeviceManager.snapshot | 两轮 Mock · CoreContracts · TC-CORE-API-004 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
-| [CORE-API-005](../roadmap/development-backlog.md#t-core-api) 人工接入其他平台 | 1 | device.html、device.js、Devices | 两轮 Mock · CoreContracts · TC-CORE-API-005 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
+| [CORE-API-005](../roadmap/development-backlog.md#t-core-api) 人工接入其他平台 | 1 | device.html、device.js、Devices、V2 ConsoleServer、SecurityGuard、DevicesView | 两轮 Mock · CoreContracts · TC-CORE-API-005 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
 | [CORE-API-006](../roadmap/development-backlog.md#t-core-api) 接入与异常指标 | 1 | Metrics.sum、GbBinding、OnvifBinding | 两轮 Mock · CoreContracts · TC-CORE-API-006 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
 | [CORE-API-007](../roadmap/development-backlog.md#t-core-api) 出流与回收指标 | 2 | Metrics.sum、DeviceMedia、Stream | 两轮 Mock · CoreContracts · TC-CORE-API-007 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
 | [CORE-API-008](../roadmap/development-backlog.md#t-core-api) 设备动作与指标 | 3 | OnvifBinding.snapshot、ExtendedStartup、DeviceMedia | 两轮 Mock · CoreContracts · TC-CORE-API-008 | 双协议事件、云台、录制及音频方向使用内存适配器 |
 | [CORE-API-009](../roadmap/development-backlog.md#t-core-api) 批量进度与异常筛选 | 4 | DeviceManager.bulk、Metrics.sum、device.js | 两轮 Mock · CoreContracts · TC-CORE-API-009 | CLI 与管理页面通过内存 HTTP 处理链路或设备管理器验证 |
-| [GB-REG-001](../roadmap/development-backlog.md#t-gb-reg) UDP 注册 | 1 | GbBinding、GbEngine.manualRegister | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-001 | 模拟注册上级、传输与时钟 |
+| [GB-REG-001](../roadmap/development-backlog.md#t-gb-reg) UDP 注册 | 1 | GbBinding、GbEngine.manualRegister、V2 设备页注册与绑定选择 | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-001 | 模拟注册上级、传输与时钟 |
 | [GB-REG-002](../roadmap/development-backlog.md#t-gb-reg) 摘要认证 | 1 | GbEngine.authorization | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-002 | 模拟注册上级、传输与时钟 |
 | [GB-REG-003](../roadmap/development-backlog.md#t-gb-reg) 续期 | 1 | GbBinding.maintain、GbEngine.untilRenewalNanos | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-003 | 模拟注册上级、传输与时钟 |
 | [GB-REG-004](../roadmap/development-backlog.md#t-gb-reg) 心跳 | 1 | GbBinding.pauseHeartbeat、GbEngine.tick | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-004 | 模拟注册上级、传输与时钟 |
@@ -38,7 +38,7 @@
 | [GB-REG-006](../roadmap/development-backlog.md#t-gb-reg) 过期离线 | 1 | GbEngine.registered、GbService.withdraw | 两轮 Mock · GbDialogContracts · TC-GB-REG-006 | 模拟注册上级、传输与时钟 |
 | [GB-REG-007](../roadmap/development-backlog.md#t-gb-reg) 网络恢复重连 | 1 | GbBinding.lost、GbBinding.maintain | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-007 | 模拟注册上级、传输与时钟 |
 | [GB-REG-008](../roadmap/development-backlog.md#t-gb-reg) 重复注册 | 1 | GbBinding.register、Devices.uniqueGb | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-008 | 模拟注册上级、传输与时钟 |
-| [GB-REG-009](../roadmap/development-backlog.md#t-gb-reg) TCP 信令 | 1 | GbTcp、GbEngine.acceptFrame | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-009 | 持久连接按绑定管理，模拟分段与重连 |
+| [GB-REG-009](../roadmap/development-backlog.md#t-gb-reg) TCP 信令 | 1 | GbTcp、GbEngine.acceptFrame、V2 SipTcpTransport、单外部上级固定源端口与断线重注册 | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-009 | 持久连接按绑定管理，模拟分段与重连 |
 | [GB-REG-010](../roadmap/development-backlog.md#t-gb-reg) 版本互认 | 1 | GbEngine.registrationRequest、GbEngine.acceptFrame | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-010 | 按配置选择版本，不自动降级 |
 | [GB-REG-011](../roadmap/development-backlog.md#t-gb-reg) 中文信令 | 1 | GbXml.read、GbEngine.encodeXml | 两轮 Mock · GbRegistrationContracts · TC-GB-REG-011 | 模拟注册上级、传输与时钟 |
 | [GB-QUERY-001](../roadmap/development-backlog.md#t-gb-query) 设备信息 | 1 | GbCommands.query、DeviceInfo | 两轮 Mock · GbControlContracts · TC-GB-QUERY-001 | 内存 SIP 对端和设备快照 |
@@ -91,7 +91,7 @@
 | [GB-LIVE-003](../roadmap/development-backlog.md#t-gb-live) 主动停播 | 2 | GbDialogs.remove、Stream.finish | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-003 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
 | [GB-LIVE-004](../roadmap/development-backlog.md#t-gb-live) 早期取消 | 2 | GbDialogs.reserve、GbDialogs.fail | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-004 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
 | [GB-LIVE-005](../roadmap/development-backlog.md#t-gb-live) 媒体标识 | 2 | GbOffer.parse、DeviceMedia.open | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-005 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
-| [GB-LIVE-006](../roadmap/development-backlog.md#t-gb-live) 动态端口和分端口 | 2 | GbSettings、GbEngine.acceptFrame | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-006 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
+| [GB-LIVE-006](../roadmap/development-backlog.md#t-gb-live) 动态端口和分端口 | 2 | GbSettings、GbEngine.acceptFrame、V2 DeploymentPolicy、ResourceRegistry、RtpSockets | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-006 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
 | [GB-LIVE-007](../roadmap/development-backlog.md#t-gb-live) UDP 直播 | 2 | GbOffer、Transport.Udp | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-007 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
 | [GB-LIVE-008](../roadmap/development-backlog.md#t-gb-live) 设备主动 TCP | 2 | GbOffer、Transport.Tcp | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-008 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
 | [GB-LIVE-009](../roadmap/development-backlog.md#t-gb-live) 设备被动 TCP | 2 | GbOffer、Transport.Tcp | 两轮 Mock · GbDialogContracts · TC-GB-LIVE-009 | 信令和 PS/RTP 使用内存对端，编码器输出合成访问单元 |
@@ -111,7 +111,7 @@
 | [MEDIA-RTSP-001](../roadmap/development-backlog.md#t-media-rtsp) 主辅流发布 | 2 | RtspServer.Client / Packets.video | 两轮 Mock · MediaContracts · TC-MEDIA-RTSP-001 | 内存 RTSP 对端和媒体适配器 |
 | [MEDIA-RTSP-002](../roadmap/development-backlog.md#t-media-rtsp) 外部输入 | 2 | RtspPull / LiveInput / Video.Block | 两轮 Mock · MediaContracts · TC-MEDIA-RTSP-002 | 内存 RTSP 对端和媒体适配器 |
 | [MEDIA-RTSP-003](../roadmap/development-backlog.md#t-media-rtsp) 按时回放 | 2 | ReplayRequest、Stream.replayWindow | 两轮 Mock · MediaContracts · TC-MEDIA-RTSP-003 | 按模拟帧时间检查，正向连续区间 |
-| [GB-PLAYBACK-001](../roadmap/development-backlog.md#t-gb-playback) 录像检索 | 2 | GbCommands.query、DeviceMedia.query | 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-001 | 预置跨日片段、模拟时钟与内存接收端 |
+| [GB-PLAYBACK-001](../roadmap/development-backlog.md#t-gb-playback) 录像检索 | 2 | GbCommands.query、DeviceMedia.query、V2 GbRecordingWindow、按设备时区查询 | 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-001 | 预置跨日片段、模拟时钟与内存接收端 |
 | [GB-PLAYBACK-002](../roadmap/development-backlog.md#t-gb-playback) 录像分页 | 2 | GbCommands.pages、GbService.batch | 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-002 | 预置跨日片段、模拟时钟与内存接收端 |
 | [GB-PLAYBACK-003](../roadmap/development-backlog.md#t-gb-playback) 空洞与跨日 | 2 | GbCommands.millis、Archive.select | 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-003 | 预置跨日片段、模拟时钟与内存接收端 |
 | [GB-PLAYBACK-004](../roadmap/development-backlog.md#t-gb-playback) 录像回放 | 2 | GbOffer、GbDialogs、Archive.retain | 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-004 | 预置跨日片段、模拟时钟与内存接收端 |
@@ -158,7 +158,7 @@
 | [GB-CONFIG-008](../roadmap/development-backlog.md#t-gb-config) 停止手动录像 | 3 | GbCommands.control、Archive.cancel | 两轮 Mock · GbControlContracts · TC-GB-CONFIG-008 | 按设备映射范围核对命令与回读 |
 | [GB-CONFIG-009](../roadmap/development-backlog.md#t-gb-config) 强制关键帧 | 3 | DeviceMedia.keyframe、Stream.control / video | 两轮 Mock · GbControlContracts · TC-GB-CONFIG-009 | 限当前直播的随机访问点 |
 | [GB-CONFIG-010](../roadmap/development-backlog.md#t-gb-config) 录像计划 | 3 | GbPlan、VirtualDevice.Boot.change、Archive.schedule | 两轮 Mock · GbControlContracts · TC-GB-CONFIG-010 | 按设备映射范围核对命令与回读 |
-| [GB-PTZ-001](../roadmap/development-backlog.md#t-gb-ptz) 基础方向 | 3 | GbPtz.decode、CameraHead.tick | 两轮 Mock · GbControlContracts · TC-GB-PTZ-001 | 内存云台、镜头和预置配置 |
+| [GB-PTZ-001](../roadmap/development-backlog.md#t-gb-ptz) 基础方向 | 3 | GbPtz.decode、CameraHead.tick、V2 LoopbackDeviceProtocolGateway、设备地址与通道编码校验 | 两轮 Mock · GbControlContracts · TC-GB-PTZ-001 | 内存云台、镜头和预置配置 |
 | [GB-PTZ-002](../roadmap/development-backlog.md#t-gb-ptz) 组合方向 | 3 | GbPtz.decode、CameraHead.tick | 两轮 Mock · GbControlContracts · TC-GB-PTZ-002 | 内存云台、镜头和预置配置 |
 | [GB-PTZ-003](../roadmap/development-backlog.md#t-gb-ptz) 变倍 | 3 | GbPtz.decode、CameraHead.tick | 两轮 Mock · GbControlContracts · TC-GB-PTZ-003 | 内存云台、镜头和预置配置 |
 | [GB-PTZ-004](../roadmap/development-backlog.md#t-gb-ptz) 聚焦 | 3 | GbPtz.decode、CameraHead.tick | 两轮 Mock · GbControlContracts · TC-GB-PTZ-004 | 内存云台、镜头和预置配置 |

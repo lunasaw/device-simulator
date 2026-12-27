@@ -76,15 +76,25 @@ public final class LoopbackPreviewStreamGateway implements PreviewStreamGateway 
     private StreamPayload openReceiverVideoStream(ObjectNode previewInput) {
         String sessionId = previewInput.path("sessionId").asText("");
         LoopbackProtocolRegistry.SessionMediaBuffer buf = registry.sessionBuffer(sessionId);
-        if (buf == null || buf.lastDecodedVideo() == null) {
-            throw V2Exception.unprocessable("PRECONDITION",
-                    "接收端尚无已解码画面，严禁回退本地图 (sessionId=" + sessionId + ")",
-                    "等待首帧解码成功后再试");
+        if (buf != null && buf.lastDecodedVideo() != null) {
+            java.util.List<byte[]> recent = buf.recentDecodedVideoFrames();
+            if (recent.isEmpty()) recent = java.util.List.of(buf.lastDecodedVideo().annexB());
+            byte[] fmp4 = SyntheticMediaCodec.buildFragmentedMp4(recent, 10, false);
+            return new StreamPayload("video/mp4", "avc1.42C01E", fmp4);
         }
-        java.util.List<byte[]> recent = buf.recentDecodedVideoFrames();
-        if (recent.isEmpty()) recent = java.util.List.of(buf.lastDecodedVideo().annexB());
-        byte[] fmp4 = SyntheticMediaCodec.buildFragmentedMp4(recent, 10, false);
-        return new StreamPayload("video/mp4", "avc1.42C01E", fmp4);
+        LoopbackProtocolRegistry.ZlmStreamSource zlm = registry.zlmStream(sessionId);
+        if (zlm != null) {
+            byte[] fmp4 = ZlmFmp4Reader.readClip(zlm.liveFmp4Uri(), 6, java.time.Duration.ofSeconds(3), 2 * 1024 * 1024);
+            if (fmp4 == null || fmp4.length == 0) {
+                fmp4 = zlm.cachedInitialClip();
+            }
+            if (fmp4 != null && fmp4.length > 0) {
+                return new StreamPayload("video/mp4", "avc1.42C01E", fmp4);
+            }
+        }
+        throw V2Exception.unprocessable("PRECONDITION",
+                "接收端尚无已解码画面，严禁回退本地图 (sessionId=" + sessionId + ")",
+                "等待首帧解码成功后再试");
     }
 
     private StreamPayload openAudioStream(ObjectNode previewInput) {

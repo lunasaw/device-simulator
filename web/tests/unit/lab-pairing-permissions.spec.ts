@@ -11,6 +11,7 @@ import { useInstanceStore } from '@/stores/instance';
 import { useLabStore } from '@/stores/lab';
 import { useSceneStore } from '@/stores/scene';
 import ProtocolLabView from '@/views/lab/ProtocolLabView.vue';
+import { deviceLabQuery, registrationTargets } from '@/views/devices/registration';
 import { entryForRelation } from '@/views/peers/peerEntry';
 
 const contract = JSON.parse(readFileSync(resolve(__dirname, '../../../docs/contracts/product-v1/openapi.json'), 'utf8'));
@@ -47,6 +48,32 @@ function fixtures() {
   ];
   return { d, upper, lower, peers };
 }
+
+it('opens a stable lab link for the only active upper and shared channel', () => {
+  const { d, peers } = fixtures();
+  d.active.uppers[0].peerId = 'Outside';
+  Object.assign(d.status.bindings[0], { peerId: 'Outside', state: 'MANUAL_OFF' });
+  const targets = registrationTargets('S1', d, peers);
+  expect(targets).toHaveLength(1);
+  expect(targets[0]).toMatchObject({ peerId: 'Outside', bindingId: 'B1', channels: ['C1'] });
+  const query = deviceLabQuery('S1', d, targets[0], {});
+  expect(query).toMatchObject({ sceneId: 'S1', deviceId: 'D7', controllerPeerId: 'Outside', protocol: 'GB28181', channelId: 'C1' });
+  expect(query.openModal).toBeUndefined();
+});
+
+it('does not guess an upper or channel after changes to bindings or sharing', () => {
+  const { d, peers } = fixtures();
+  expect(registrationTargets('S2', d, peers)).toEqual([]);
+  d.active.uppers[0].grants = [];
+  const [target] = registrationTargets('S1', d, peers);
+  expect(target.channels).toEqual([]);
+  expect(deviceLabQuery('S1', d, target, {}).channelId).toBeUndefined();
+  expect(deviceLabQuery('S1', d, undefined, {}).openModal).toBe('1');
+  expect(deviceLabQuery('S1', d, target, { protocol: 'ONVIF' }).controllerPeerId).toBeUndefined();
+  expect(deviceLabQuery('S1', d, target, { peerId: 'Outside' }).controllerPeerId).toBe('Outside');
+  Object.assign(d.status.bindings[0], { generation: 1000 });
+  expect(registrationTargets('S1', d, peers)).toEqual([]);
+});
 
 type Options = {
   pair?: DS2Lab['pair'];

@@ -58,7 +58,7 @@ export function draftFor(peer?: DS2Peer, source: Source = 'LOCAL', role: Role = 
   // Project read fields explicitly. No read-back secret or mask ever becomes an input.
   return {
     name: s?.name || '', source: s?.source || source, role: resolvedRole,
-    network: { mode: 'SHARED_IP', ...(!s && resolvedRole === 'GB_UPPER' && { sipPort: 15061 }), ...s?.network },
+    network: { mode: 'SHARED_IP', ...s?.network },
     gbId: s?.gbId, realm: s?.realm, version: s?.version, responsePolicy: s?.responsePolicy || 'STANDARD',
     autoStart: s?.autoStart ?? false, profiles: s?.profiles ? [...s.profiles] : undefined,
     registrationPolicy: s?.registrationPolicy || 'OPEN', authMode: s?.authMode || 'DIGEST',
@@ -181,7 +181,8 @@ export function writeConfig(d: PeerDraft, peer?: DS2Peer): Record<string, unknow
     throw new Error('请选择有效的外部目标配置方式');
   }
   if (!isGb) return { ...out, ...(d.profiles !== undefined && { profiles: d.profiles }) };
-  if ((local ? d.network.transport : d.transport) === 'TCP') throw new Error('当前阶段不支持 SIP TCP');
+  const transport = local ? d.network.transport : d.transport;
+  if (transport && !['UDP', 'TCP'].includes(transport)) throw new Error('SIP 传输仅支持 UDP 或 TCP');
   const gbId = clean(d.gbId);
   if (gbId && !gb.test(gbId)) throw new Error('国标编码须为 20 位数字');
   if (gbId) out.gbId = gbId;

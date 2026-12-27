@@ -1,6 +1,8 @@
-import type { DS2Device } from '@/api/types';
+import type { DS2Device, DS2Peer } from '@/api/types';
 import {
   ONVIF_PROFILE_OPTIONS,
+  readPeerId,
+  readPeerTransport,
   validAdvertisedIp,
   type DS2GbVersion,
   type DS2NetworkMode,
@@ -184,6 +186,7 @@ export function buildConfigureDeviceRequest(
   device: DS2Device,
   apply: 'NOW' | 'LATER',
   includeTrackOverride = false,
+  peers: DS2Peer[] = [],
 ): BuildConfigureDeviceResult {
   const fieldErrors: Record<string, string> = {};
   const trimmedName = draft.name.trim();
@@ -241,12 +244,18 @@ export function buildConfigureDeviceRequest(
   const prevUppers = s.uppers || [];
   const versionChanged = draft.gbVersion !== loadDeviceConfigDraft(device).gbVersion;
   const nextIds = draft.enableGb ? uniquePeerIds : [];
-  if (!sameJson(nextIds, prevUppers.map(u => u.peerId)) || (versionChanged && nextIds.length)) {
+  const transports = new Map(peers.map(peer => [readPeerId(peer), readPeerTransport(peer)]));
+  const networkTransport = s.network?.transport;
+  const transportChanged = prevUppers.some(u => transports.has(u.peerId)
+    && transports.get(u.peerId) !== (u.transport ?? networkTransport ?? 'UDP'));
+  if (!sameJson(nextIds, prevUppers.map(u => u.peerId)) || (versionChanged && nextIds.length) || transportChanged) {
     // Upper is a full array replacement. Never derive grants from status.sharedChannels.
     patch.uppers = nextIds.map(peerId => {
       const upper = prevUppers.find(u => u.peerId === peerId);
-      if (!upper) return { peerId, version: draft.gbVersion };
-      const { gbId, grants, credentialRef, version, expiresSeconds, heartbeatSeconds, reconnect, transport, realm } = upper;
+      const desired = transports.get(peerId);
+      const transport = desired && desired !== (upper?.transport ?? networkTransport ?? 'UDP') ? desired : upper?.transport;
+      if (!upper) return { peerId, version: draft.gbVersion, ...(transport ? { transport } : {}) };
+      const { gbId, grants, credentialRef, version, expiresSeconds, heartbeatSeconds, reconnect, realm } = upper;
       return {
         peerId, gbId, credentialRef, version: versionChanged ? draft.gbVersion : version,
         expiresSeconds, heartbeatSeconds, reconnect, transport, realm,
@@ -277,8 +286,11 @@ export function buildConfigureDeviceRequest(
     ...(typeof prevNet.sipPort === 'number' ? { sipPort: prevNet.sipPort } : {}),
     ...(typeof prevNet.soapPort === 'number' ? { soapPort: prevNet.soapPort } : {}),
   };
-  if (!sameJson(net, prevNetComparable)) {
-    const { rtspPort, discoveryPort, transport } = prevNet;
+  const selectedTransports = new Set(nextIds.map(id => transports.get(id) ?? networkTransport));
+  const transport = networkTransport && selectedTransports.size === 1
+    ? selectedTransports.values().next().value : networkTransport;
+  if (!sameJson(net, prevNetComparable) || transport !== networkTransport) {
+    const { rtspPort, discoveryPort } = prevNet;
     patch.network = { ...net, rtspPort, discoveryPort, transport };
   }
 

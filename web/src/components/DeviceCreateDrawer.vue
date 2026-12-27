@@ -17,6 +17,7 @@ import {
   readPeerName,
   readPeerRole,
   readPeerSource,
+  readPeerTransport,
   readTemplateDefaults,
   type DS2DeviceKind,
   type DS2GbVersion,
@@ -203,7 +204,7 @@ async function handleSubmit() {
     return;
   }
 
-  const built = buildCreateDeviceRequest(form, selectedTemplate.value);
+  const built = buildCreateDeviceRequest(form, selectedTemplate.value, gbUpperPeers.value);
   if (!built.ok) {
     fieldErrors.value = built.fieldErrors;
     submitError.value = built.message;
@@ -386,7 +387,7 @@ async function handleSubmit() {
             :value="readPeerId(p)"
           >
             {{ readPeerName(p) }}
-            （{{ readPeerSource(p) === 'EXTERNAL' ? '外部目标' : '本地模拟' }}）
+            （{{ readPeerSource(p) === 'EXTERNAL' ? '外部目标' : '本地模拟' }} · {{ readPeerTransport(p) }}）
           </a-select-option>
         </a-select>
       </a-form-item>

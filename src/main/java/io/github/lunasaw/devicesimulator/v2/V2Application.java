@@ -137,7 +137,7 @@ public final class V2Application implements AutoCloseable {
         this.plans = new PlanEngine(runtime.runId());
         this.cursors = new CursorCodec();
         this.policy = new DeploymentPolicy(safeCfg);
-        this.settings = new SettingsService(store, runtime, plans, c -> {});
+        this.settings = new SettingsService(store, runtime, plans, c -> {}, policy.listenerRange());
         this.files = new StagedFileStore(store, safeClock);
         this.ids = new IdentityAllocator();
         this.ports = new ResourceRegistry(settings, policy);
@@ -217,6 +217,12 @@ public final class V2Application implements AutoCloseable {
             }
 
             @Override
+            public void retryRegistration(String deviceId, String peerId, long generation,
+                                          java.util.function.BooleanSupplier pending) {
+                devices.retryRegistration(deviceId, peerId, generation, pending);
+            }
+
+            @Override
             public void applyProtocolPtz(String deviceId, String channelId, ObjectNode command) {
                 String sid = devices.findSceneIdForDevice(deviceId);
                 if (sid != null) {
@@ -230,6 +236,26 @@ public final class V2Application implements AutoCloseable {
                 if (sid != null) {
                     devices.setPowerDirectly(sid, deviceId, "RESTART");
                 }
+            }
+
+            @Override
+            public boolean applyProtocolRecording(String deviceId, String channelId, boolean start) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                return sid != null && physical.record(sid, deviceId, channelId, start);
+            }
+
+            @Override
+            public List<ObjectNode> channelAlarms(String deviceId, String channelId) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                return sid == null ? List.of() : physical.alarmHistory(sid, deviceId, channelId);
+            }
+
+            @Override
+            public boolean resetAlarms(String deviceId, String channelId, java.util.Set<String> ids) {
+                String sid = devices.findSceneIdForDevice(deviceId);
+                if (sid == null) return false;
+                physical.resetAlarms(sid, deviceId, channelId, ids);
+                return true;
             }
 
             @Override
@@ -276,6 +302,11 @@ public final class V2Application implements AutoCloseable {
             @Override
             public void onInboundSenderProgress(DeviceProtocolGateway.InboundSenderStats stats) {
                 labs.onInboundSenderProgress(stats, ops);
+            }
+
+            @Override
+            public void onInboundAudio(DeviceProtocolGateway.InboundAudioStats stats) {
+                labs.onInboundAudio(stats, ops);
             }
 
             @Override

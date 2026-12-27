@@ -210,6 +210,7 @@ public final class ResourceRegistry {
             }
         }
         int port = requestedPort != null ? requestedPort : allocateAutoPort(bindIp, transport, auto, Set.of(), null);
+        if (policy.listenerRange() != null) policy.listenerRange().require(port);
 
         Entry held = reservedForRollback(bindIp, port, transport);
         if (held != null) throw conflictError(held);
@@ -345,6 +346,12 @@ public final class ResourceRegistry {
 
     private int allocateAutoPort(String ip, String transport, AutoPort auto, Set<Key> rejected, Entry reusable) {
         int first = auto.first(), last = auto.last();
+        var bounds = policy.listenerRange();
+        if (bounds != null) {
+            first = Math.max(first, bounds.first());
+            last = Math.min(last, bounds.last());
+            if (first > last) throw V2Exception.invalidInput("自动端口池与部署监听范围不相交", "/config/portFirst");
+        }
         Integer previous = auto.previous();
         if (previous != null && previous >= first && previous <= last && available(ip, previous, transport, rejected, reusable)) {
             return previous;

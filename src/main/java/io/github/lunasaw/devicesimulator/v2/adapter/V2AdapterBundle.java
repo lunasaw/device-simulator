@@ -50,11 +50,16 @@ public final class V2AdapterBundle implements AutoCloseable {
     public static V2AdapterBundle loopback(DeploymentPolicy policy, Properties props, LogRingBuffer logBuffer,
                                            Clock clock, String instanceId, String runId) {
         LoopbackProtocolRegistry reg = new LoopbackProtocolRegistry(policy, props, logBuffer, instanceId, runId);
+        LoopbackMediaSessionGateway mediaGw = new LoopbackMediaSessionGateway(reg);
+        MediaSessionGateway.DecoderObserver decoder = FfmpegDecoderObserver.createFromProperties(props);
+        if (decoder != null) {
+            mediaGw.setDecoderObserver(decoder);
+        }
         return new V2AdapterBundle(Mode.LOOPBACK, reg,
                 new LoopbackDeviceProtocolGateway(reg),
                 new LoopbackPeerProtocolGateway(reg, clock == null ? Clock.systemUTC() : clock),
                 new LoopbackPreviewStreamGateway(reg),
-                new LoopbackMediaSessionGateway(reg));
+                mediaGw);
     }
 
     public static V2AdapterBundle custom(DeviceProtocolGateway deviceGw, PeerProtocolGateway peerGw,

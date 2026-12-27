@@ -14,6 +14,7 @@ import {
   readPeerId,
   readPeerName,
   readPeerRole,
+  readPeerTransport,
 } from './deviceCreateContract';
 import {
   buildConfigureDeviceRequest,
@@ -127,7 +128,7 @@ async function handleSave() {
   if (!props.device || !deviceId.value) return;
   formError.value = '';
   fieldErrors.value = {};
-  const built = buildConfigureDeviceRequest(draft, props.device, applyMode.value);
+  const built = buildConfigureDeviceRequest(draft, props.device, applyMode.value, false, gbUpperPeers.value);
   if (!built.ok) {
     formError.value = built.message;
     fieldErrors.value = built.fieldErrors;
@@ -346,7 +347,7 @@ function handleSelectSubTemplate(tpl: DS2Template) {
                   :key="readPeerId(p)"
                   :value="readPeerId(p)"
                 >
-                  {{ readPeerName(p) }}
+                  {{ readPeerName(p) }} · {{ readPeerTransport(p) }}
                 </a-select-option>
               </a-select>
             </a-form-item>
