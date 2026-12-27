@@ -78,6 +78,7 @@ class V2LoopbackProtocolClosedLoopTest {
             props.setProperty("gb.extplat.passwordFile", extPwFile.toString());
 
             try (V2Application app = V2Application.withLoopbackAdapters(dir.resolve("state"), "run-gb", "tok-gb", "pg-gb", false, props)) {
+            installFixtureDecoder(app);
             reg = app.adapterBundle().registry();
             var peerGw = (LoopbackPeerProtocolGateway) app.adapterBundle().peerGateway();
 
@@ -192,7 +193,8 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(m1.path("receiver").path("packets").asLong()).isGreaterThan(0);
             assertThat(m1.path("receiver").path("decodedFrames").asLong()).isGreaterThan(0);
             assertStage(m1, "SIGNAL", "SUCCEEDED");
-            assertStage(m1, "SEND", "SUCCEEDED");
+            // The receiver proves RTP arrived; the device does not report independent sender counters, so SEND stays honest.
+            assertStage(m1, "SEND", "UNCONFIRMED");
             assertStage(m1, "FIRST_PACKET", "SUCCEEDED");
             assertStage(m1, "DECODE", "SUCCEEDED");
             assertStage(m1, "PRESENT", "UNCONFIRMED");
@@ -261,7 +263,7 @@ class V2LoopbackProtocolClosedLoopTest {
             // 11. Cascade GB_LOWER registers to GB_UPPER with real Digest auth & unregisters cleanly
             ObjectNode lowerCfg = StrictJson.obj().put("name", "级联下级平台").put("source", "LOCAL").put("role", "GB_LOWER");
             lowerCfg.putArray("uppers").add(StrictJson.obj().put("peerId", up1));
-            lowerCfg.putArray("sharedSources").add(StrictJson.obj().put("deviceId", devId).put("channelId", "C1"));
+            lowerCfg.putArray("sharedSources").add(StrictJson.obj().put("channelId", "LC1").put("deviceId", devId).put("sourceChannelId", "C1"));
             String lowerId = app.peers().createPeerDirectly("S1", lowerCfg, true);
             String lbId = app.peers().getPeer("S1", lowerId).path("status").path("bindings").get(0).path("bindingId").asText();
             ObjectNode lregOp = awaitOp(app, app.peers().lowerRegistration(app.operations(), "lreg-1", "fp-lreg1",
@@ -292,6 +294,7 @@ class V2LoopbackProtocolClosedLoopTest {
         LoopbackProtocolRegistry reg;
 
         try (V2Application app = V2Application.withLoopbackAdapters(dir, "run-onv", "tok-onv", "pg-onv", false, new Properties())) {
+            installFixtureDecoder(app);
             reg = app.adapterBundle().registry();
 
             // 1. Start ONVIF PTZ IPC + local ONVIF_CLIENT
@@ -322,19 +325,23 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(profRes.path("entries").size()).isGreaterThanOrEqualTo(2);
             assertThat(profRes.path("entries").get(0).path("profileToken").asText()).isEqualTo("main");
 
+            // Several profiles exist: PTZ/stream actions require a pair that names the profile just confirmed above.
+            ObjectNode pinnedPair = onvPair.deepCopy().put("profileToken", "main");
+            String ptzLab = app.labs().openLabDirectly("S1", "V1", pinnedPair);
+
             // 4. Real ONVIF SOAP PTZ AbsoluteMove + SavePreset -> read back shared DeviceService PTZ state & SOAP GetStatus
             ObjectNode gotoBody = StrictJson.obj();
             ObjectNode cmd = gotoBody.putObject("command").put("action", "GOTO");
             cmd.set("pose", StrictJson.obj().put("panDeg", 270.0).put("tiltDeg", 45.0).put("zoom", 10.0));
-            awaitOp(app, app.labs().remotePtz(app.operations(), "onv-ptz-1", "fp-onvptz1", "S1", labId, gotoBody));
+            awaitOp(app, app.labs().remotePtz(app.operations(), "onv-ptz-1", "fp-onvptz1", "S1", ptzLab, gotoBody));
 
             ObjectNode chAfter = app.devices().getChannel("S1", ipcId, "C1");
             assertThat(chAfter.path("ptz").path("pose").path("panDeg").asDouble()).isCloseTo(270.0, org.assertj.core.data.Offset.offset(1.0));
             assertThat(chAfter.path("ptz").path("pose").path("tiltDeg").asDouble()).isCloseTo(45.0, org.assertj.core.data.Offset.offset(1.0));
 
             ObjectNode ptzStatOp = awaitOp(app, app.labs().query(app.operations(), "onv-ptzs", "fp-onvptzs",
-                    "S1", labId, StrictJson.obj().put("type", "PTZ_STATUS")));
-            ObjectNode ptzStatRes = app.labs().getQueryResult("S1", labId, ptzStatOp.path("operationId").asText(),
+                    "S1", ptzLab, StrictJson.obj().put("type", "PTZ_STATUS")));
+            ObjectNode ptzStatRes = app.labs().getQueryResult("S1", ptzLab, ptzStatOp.path("operationId").asText(),
                     new io.github.lunasaw.devicesimulator.v2.http.CursorCodec(), "fh-ptzs", 50, null);
             assertThat(ptzStatRes.path("entries")).hasSize(1);
             assertThat(ptzStatRes.path("entries").get(0).path("pose").path("pose").path("panDeg").asDouble())
@@ -343,7 +350,7 @@ class V2LoopbackProtocolClosedLoopTest {
             // 5. Real ONVIF RTSP TCP live session -> 5-stage DECODE=SUCCEEDED -> TEARDOWN
             ObjectNode playBody = StrictJson.obj().put("observationMs", 2500).put("transport", "RTSP_TCP");
             playBody.set("media", StrictJson.obj().put("type", "LIVE").put("stream", "MAIN"));
-            ObjectNode playOp = awaitOp(app, app.labs().play(app.operations(), "onv-play", "fp-onvplay", "S1", labId, playBody));
+            ObjectNode playOp = awaitOp(app, app.labs().play(app.operations(), "onv-play", "fp-onvplay", "S1", ptzLab, playBody));
             String sessId = playOp.path("sessionId").asText();
             ObjectNode sess = app.labs().getSession("S1", sessId);
             assertThat(validator.validate(catalog.schema("DS2Session"), sess)).isEmpty();
@@ -365,11 +372,16 @@ class V2LoopbackProtocolClosedLoopTest {
                     .put("name", "回环NVR").put("templateId", "nvr-4").put("startNow", true), null);
             app.devices().linkNvrChannelDirectly("S1", nvrId, "C1", ipcId, "ONVIF_RTSP");
             ObjectNode nvrChOk = app.devices().getChannel("S1", nvrId, "C1");
-            assertThat(nvrChOk.path("online").asBoolean()).isTrue();
+            // Loopback has no independent decoder: the first 6 stages are real, DECODE stays honestly UNCONFIRMED
+            // (OBSERVATION_MISSING), so the channel is not reported online on unverified decode evidence.
+            assertThat(nvrChOk.path("online").asBoolean()).isFalse();
             assertThat(nvrChOk.path("sourceStages")).hasSize(7);
-            for (JsonNode st : nvrChOk.path("sourceStages")) {
-                assertThat(st.path("state").asText()).isEqualTo("SUCCEEDED");
+            for (int i = 0; i < 6; i++) {
+                assertThat(nvrChOk.path("sourceStages").get(i).path("state").asText()).isEqualTo("SUCCEEDED");
             }
+            assertThat(nvrChOk.path("sourceStages").get(6).path("phase").asText()).isEqualTo("DECODE");
+            assertThat(nvrChOk.path("sourceStages").get(6).path("state").asText()).isEqualTo("UNCONFIRMED");
+            assertThat(nvrChOk.path("sourceStages").get(6).path("issue").path("code").asText()).isEqualTo("OBSERVATION_MISSING");
 
             // Stop ONVIF on IPC -> NVR channel MUST mark online=false and fail at DISCOVERY (never fall back to DIRECT)
             awaitOp(app, app.devices().protocolPower(app.operations(), "ipc-onv-off", "fp-onvoff", "S1", ipcId, "ONVIF", "STOP"));
@@ -452,6 +464,7 @@ class V2LoopbackProtocolClosedLoopTest {
     void gbTalkAudioOnvifSharedListenerRtspUdpTimedOutPreviewRejectionAndRestart(@TempDir Path dir) throws Exception {
         LoopbackProtocolRegistry reg1;
         try (V2Application app = V2Application.withLoopbackAdapters(dir, "run-r1", "tok-r1", "pg-r1", false, new Properties())) {
+            installFixtureDecoder(app);
             reg1 = app.adapterBundle().registry();
 
             // 1. GB28181 TALK duplex audio + AUDIO preview WAV
@@ -462,23 +475,13 @@ class V2LoopbackProtocolClosedLoopTest {
             String devId = app.devices().createDeviceDirectly("S1", devReq, null);
             String labId = app.labs().openLabDirectly("S1", "V1", gbPair("S1", devId, up, "C1"));
 
+            // TALK/BROADCAST are not supported by the current media engine: the play is refused before any session or
+            // wire step exists (422 UNSUPPORTED), so there is no duplex session or audio preview to inspect.
             ObjectNode talkBody = StrictJson.obj().put("observationMs", 2000).put("transport", "UDP");
             talkBody.set("media", StrictJson.obj().put("type", "TALK").put("audio", "PCMA"));
-            ObjectNode talkOp = awaitOp(app, app.labs().play(app.operations(), "talk-1", "fp-talk1", "S1", labId, talkBody));
-            String talkSid = talkOp.path("sessionId").asText();
-            ObjectNode talkSess = app.labs().getSession("S1", talkSid);
-            assertThat(talkSess.path("state").asText()).isEqualTo("ACTIVE");
-            assertThat(talkSess.path("direction").asText()).isEqualTo("DUPLEX");
-            assertThat(talkSess.has("reverseSender")).isTrue();
-            assertThat(talkSess.has("reverseReceiver")).isTrue();
-
-            ObjectNode audioFwd = openAndReadPreview(app, "S1", "V1",
-                    StrictJson.obj().put("source", "AUDIO").put("sessionId", talkSid).put("direction", "FORWARD"), "pv-af");
-            ObjectNode audioRev = openAndReadPreview(app, "S1", "V1",
-                    StrictJson.obj().put("source", "AUDIO").put("sessionId", talkSid).put("direction", "REVERSE"), "pv-ar");
-            assertThat(audioFwd.path("contentType").asText()).isEqualTo("audio/wav");
-            assertThat(audioRev.path("contentType").asText()).isEqualTo("audio/wav");
-            awaitOp(app, app.labs().stopSession(app.operations(), "talk-stop", "fp-tstop", "S1", talkSid));
+            assertThatThrownBy(() -> app.labs().play(app.operations(), "talk-1", "fp-talk1", "S1", labId, talkBody))
+                    .isInstanceOf(V2Exception.class).extracting("httpStatus", "code").containsExactly(422, "UNSUPPORTED");
+            assertThat(app.labs().listSessions("S1", null, labId, null)).isEmpty();
 
             // 2. Timed-out RECEIVER preview strictly refuses fallback to LOCAL (422 PRECONDITION)
             reg1.markChannelStreamLoss(devId, "C1", true);
@@ -521,9 +524,19 @@ class V2LoopbackProtocolClosedLoopTest {
             oPair.set("responder", StrictJson.obj().put("kind", "DEVICE").put("id", o1Id).put("sceneId", "S1"));
             String oLab = app.labs().openLabDirectly("S1", "V2", oPair);
 
+            // Streaming needs a pair naming a profile confirmed by a PROFILES query (the device has main + sub).
+            ObjectNode oProfOp = awaitOp(app, app.labs().query(app.operations(), "onv-udp-prof", "fp-onvudpp",
+                    "S1", oLab, StrictJson.obj().put("type", "PROFILES")));
+            ObjectNode oProfRes = app.labs().getQueryResult("S1", oLab, oProfOp.path("operationId").asText(),
+                    new io.github.lunasaw.devicesimulator.v2.http.CursorCodec(), "fh-onvudp", 50, null);
+            boolean hasSub = false;
+            for (JsonNode e : oProfRes.path("entries")) hasSub |= "sub".equals(e.path("profileToken").asText());
+            assertThat(hasSub).isTrue();
+            String oSubLab = app.labs().openLabDirectly("S1", "V2", oPair.deepCopy().put("profileToken", "sub"));
+
             ObjectNode udpPlay = StrictJson.obj().put("observationMs", 2000).put("transport", "RTSP_UDP");
             udpPlay.set("media", StrictJson.obj().put("type", "LIVE").put("stream", "SUB"));
-            String oSid = awaitOp(app, app.labs().play(app.operations(), "onv-udp-play", "fp-onvudp", "S1", oLab, udpPlay))
+            String oSid = awaitOp(app, app.labs().play(app.operations(), "onv-udp-play", "fp-onvudp", "S1", oSubLab, udpPlay))
                     .path("sessionId").asText();
             ObjectNode oSess = app.labs().getSession("S1", oSid);
             assertThat(oSess.path("state").asText()).isEqualTo("ACTIVE");
@@ -559,6 +572,7 @@ class V2LoopbackProtocolClosedLoopTest {
         var cursors = new io.github.lunasaw.devicesimulator.v2.http.CursorCodec();
 
         try (V2Application app = V2Application.withLoopbackAdapters(dir, "run-demo", "tok-demo", "pg-demo", false, new Properties())) {
+            installFixtureDecoder(app);
             var peerGw = (LoopbackPeerProtocolGateway) app.adapterBundle().peerGateway();
 
             // 1. GB28181 quick demo creates peer first, binds device -> peer, registers, and opens lab tab
@@ -626,19 +640,17 @@ class V2LoopbackProtocolClosedLoopTest {
             String unboundPeer = app.peers().createPeerDirectly(demoScene, StrictJson.obj()
                     .put("name", "未绑定本地上级").put("source", "LOCAL").put("role", "GB_UPPER"), true);
             String unboundLab = app.labs().openLabDirectly(demoScene, "V-DEMO", gbPair(demoScene, devId, unboundPeer, "C1"));
-            ObjectNode failQ = awaitOp(app, app.labs().query(app.operations(), "unbound-cat", "fp-ucat",
-                    demoScene, unboundLab, StrictJson.obj().put("type", "CATALOG")));
-            assertThat(failQ.path("state").asText()).isEqualTo("FAILED");
-            ObjectNode failRes = app.labs().getQueryResult(demoScene, unboundLab, failQ.path("operationId").asText(), cursors, "fh-uc", 50, null);
-            assertThat(validator.validate(catalog.schema("DS2QueryResult"), failRes)).isEmpty();
-            assertThat(failRes.path("complete").asBoolean()).isFalse();
-            assertThat(failRes.path("issue").path("code").asText()).isEqualTo("UNREACHABLE");
+            // The pair policy now refuses the query up front (422 PRECONDITION) instead of running it to a FAILED operation:
+            // nothing is sent, so there is no operation, result or timeline observation to mistake for success.
+            assertThatThrownBy(() -> app.labs().query(app.operations(), "unbound-cat", "fp-ucat",
+                    demoScene, unboundLab, StrictJson.obj().put("type", "CATALOG")))
+                    .isInstanceOf(V2Exception.class)
+                    .extracting("httpStatus", "code").containsExactly(422, "PRECONDITION");
             var fTimeline = V2Application.class.getDeclaredField("timeline");
             fTimeline.setAccessible(true);
             var tl = (io.github.lunasaw.devicesimulator.v2.lab.TimelineService) fTimeline.get(app);
-            ObjectNode tlPage = tl.query(demoScene, 0L, 50, unboundLab, failQ.path("operationId").asText(), null, null, true, 0);
-            assertThat(tlPage.path("items")).hasSize(1);
-            assertThat(tlPage.path("items").get(0).path("observation").asText()).isEqualTo("SENT");
+            ObjectNode tlPage = tl.query(demoScene, 0L, 50, unboundLab, null, null, null, true, 0);
+            assertThat(tlPage.path("items")).isEmpty();
 
             // 3. Bound peer with explicit empty grants:[] gets genuine 0-item XML marked RECEIVED + "0 items" (never CONFIRMED)
             String emptyPeer = app.peers().createPeerDirectly(demoScene, StrictJson.obj()
@@ -647,7 +659,11 @@ class V2LoopbackProtocolClosedLoopTest {
             ObjectNode zeroUpper = zeroDevReq.putObject("overrides").putArray("uppers").addObject().put("peerId", emptyPeer);
             zeroUpper.putArray("grants");
             String zeroDevId = app.devices().createDeviceDirectly(demoScene, zeroDevReq, null);
-            String zeroLab = app.labs().openLabDirectly(demoScene, "V-DEMO", gbPair(demoScene, zeroDevId, emptyPeer, "C1"));
+            // With zero grants no channel may be selected (selecting one is refused as not shared), but a channel-less CATALOG query
+            // is still answered genuinely with 0 items.
+            ObjectNode zeroPair = gbPair(demoScene, zeroDevId, emptyPeer, "C1");
+            zeroPair.remove("channelId");
+            String zeroLab = app.labs().openLabDirectly(demoScene, "V-DEMO", zeroPair);
             ObjectNode zeroQ = awaitOp(app, app.labs().query(app.operations(), "zero-cat", "fp-zcat",
                     demoScene, zeroLab, StrictJson.obj().put("type", "CATALOG")));
             assertThat(zeroQ.path("state").asText()).isEqualTo("SUCCEEDED");
@@ -679,17 +695,31 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(oqEv.path("recipient").path("id").asText()).isEqualTo(oDev);
             assertThat(oqEv.has("raw")).isFalse();
 
+            // The device has several profiles, so streaming needs a pair that names the profile confirmed by the query above.
+            ObjectNode oPair = StrictJson.obj().put("protocol", "ONVIF").put("channelId", "C1")
+                    .put("profileToken", oqRes.path("entries").get(0).path("profileToken").asText());
+            oPair.set("initiator", StrictJson.obj().put("kind", "PEER").put("id", oPeer).put("sceneId", oScene));
+            oPair.set("responder", StrictJson.obj().put("kind", "DEVICE").put("id", oDev).put("sceneId", oScene));
+            String oPlayLab = app.labs().openLabDirectly(oScene, "V-ONV", oPair);
             // ONVIF play timeline event also uses client -> device direction and omits uncaptured raw wire payload
             ObjectNode oPlayBody = StrictJson.obj().put("observationMs", 2500).put("transport", "RTSP_TCP");
             oPlayBody.set("media", StrictJson.obj().put("type", "LIVE").put("stream", "MAIN"));
-            ObjectNode oPlay = awaitOp(app, app.labs().play(app.operations(), "demo-onv-play", "fp-donvplay", oScene, oLab, oPlayBody));
+            ObjectNode oPlay = awaitOp(app, app.labs().play(app.operations(), "demo-onv-play", "fp-donvplay", oScene, oPlayLab, oPlayBody));
             assertThat(oPlay.path("state").asText()).isEqualTo("SUCCEEDED");
-            ObjectNode onvPlayTl = tl.query(oScene, 0L, 50, oLab, oPlay.path("operationId").asText(), null, null, true, 0);
-            assertThat(onvPlayTl.path("items")).hasSize(1);
-            JsonNode oPlayEv = onvPlayTl.path("items").get(0);
-            assertThat(oPlayEv.path("actor").path("kind").asText()).isEqualTo("PEER");
-            assertThat(oPlayEv.path("recipient").path("kind").asText()).isEqualTo("DEVICE");
-            assertThat(oPlayEv.has("raw")).isFalse();
+            ObjectNode onvPlayTl = tl.query(oScene, 0L, 50, oPlayLab, oPlay.path("operationId").asText(), null, null, true, 0);
+            // RTSP play now records its individual wire steps; the SETUP/PLAY request goes client -> device and no event
+            // carries an uncaptured raw payload.
+            assertThat(onvPlayTl.path("items").size()).isGreaterThanOrEqualTo(1);
+            boolean sawSetupPlay = false;
+            for (JsonNode oPlayEv : onvPlayTl.path("items")) {
+                assertThat(oPlayEv.has("raw")).isFalse();
+                if ("RTSP SETUP / PLAY".equals(oPlayEv.path("message").asText())) {
+                    sawSetupPlay = true;
+                    assertThat(oPlayEv.path("actor").path("kind").asText()).isEqualTo("PEER");
+                    assertThat(oPlayEv.path("recipient").path("kind").asText()).isEqualTo("DEVICE");
+                }
+            }
+            assertThat(sawSetupPlay).isTrue();
             awaitOp(app, app.labs().stopSession(app.operations(), "demo-onv-stop", "fp-donvstop", oScene, oPlay.path("sessionId").asText()));
         }
     }
@@ -701,6 +731,7 @@ class V2LoopbackProtocolClosedLoopTest {
         var cursors = new io.github.lunasaw.devicesimulator.v2.http.CursorCodec();
 
         try (V2Application app = V2Application.withLoopbackAdapters(dir, "run-b38", "tok-b38", "pg-b38", false, new Properties())) {
+            installFixtureDecoder(app);
             var fTimeline = V2Application.class.getDeclaredField("timeline");
             fTimeline.setAccessible(true);
             var tl = (io.github.lunasaw.devicesimulator.v2.lab.TimelineService) fTimeline.get(app);
@@ -815,24 +846,18 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(new String(mp4Bytes, 4, 4, StandardCharsets.US_ASCII)).isEqualTo("ftyp");
             awaitOp(app, app.labs().stopSession(app.operations(), "b38-dlstop", "fp-b38-dlstop", sGb, dlOp.path("sessionId").asText()));
 
-            // Batch 6: GB TALK computes real levelDbfs (not hardcoded -18.5/-19.2) & AUDIO preview rejects empty session
+            // Batch 6: GB TALK is unsupported and refused up front (no fabricated levelDbfs); AUDIO preview rejects an empty session
             ObjectNode talkBody = StrictJson.obj().put("observationMs", 2000).put("transport", "UDP");
             talkBody.set("media", StrictJson.obj().put("type", "TALK").put("audio", "PCMA"));
-            ObjectNode talkOp = awaitOp(app, app.labs().play(app.operations(), "b38-talk", "fp-b38-talk", sGb, lGb, talkBody));
-            ObjectNode talkSess = app.labs().getSession(sGb, talkOp.path("sessionId").asText());
-            assertThat(talkSess.path("sender").has("levelDbfs")).isTrue();
-            assertThat(talkSess.path("reverseSender").path("levelDbfs").asDouble()).isNotEqualTo(-18.5);
-            assertThat(talkSess.path("reverseReceiver").path("levelDbfs").asDouble()).isNotEqualTo(-19.2);
-            awaitOp(app, app.labs().stopSession(app.operations(), "b38-tstop", "fp-b38-tstop", sGb, talkOp.path("sessionId").asText()));
+            assertThatThrownBy(() -> app.labs().play(app.operations(), "b38-talk", "fp-b38-talk", sGb, lGb, talkBody))
+                    .isInstanceOf(V2Exception.class).extracting("httpStatus", "code").containsExactly(422, "UNSUPPORTED");
 
             var previews = extractPreviewService(app);
             ObjectNode missingAudioPv = StrictJson.obj().put("viewId", "V-B38");
             missingAudioPv.set("source", StrictJson.obj().put("source", "AUDIO").put("sessionId", "M-NONE"));
-            String maPvId = awaitOp(app, previews.openPreview(app.operations(), "b38-ma", "fp-b38-ma", sGb, missingAudioPv))
-                    .path("previewId").asText();
-            assertThatThrownBy(() -> previews.readContent(sGb, maPvId, "V-B38"))
-                    .isInstanceOf(V2Exception.class)
-                    .extracting("httpStatus", "code").containsExactly(422, "PRECONDITION");
+            // An AUDIO preview of a session that does not exist is refused when opened (404) rather than at first read.
+            assertThatThrownBy(() -> previews.openPreview(app.operations(), "b38-ma", "fp-b38-ma", sGb, missingAudioPv))
+                    .isInstanceOf(V2Exception.class).extracting("httpStatus").isEqualTo(404);
 
             // Batch 6: STREAM_LOSS fault -> TIMEOUT -> recover -> re-play succeeds (and M10+ sorts after M9!)
             for (int i = 0; i < 6; i++) {
@@ -877,35 +902,45 @@ class V2LoopbackProtocolClosedLoopTest {
                             .path("operationId").asText(), cursors, "fh-ocap", 50, null);
             assertThat(oCaps.path("entries")).anySatisfy(e -> assertThat(e.path("uri").asText()).startsWith("http://"));
 
-            ObjectNode oUri = app.labs().getQueryResult(sOnv, lOnv,
-                    awaitOp(app, app.labs().query(app.operations(), "o-uri", "fp-o-uri", sOnv, lOnv,
+            // The device exposes several profiles: stream/PTZ/recording actions need a pair naming a confirmed profile.
+            ObjectNode oProfs = app.labs().getQueryResult(sOnv, lOnv,
+                    awaitOp(app, app.labs().query(app.operations(), "o-prof", "fp-o-prof", sOnv, lOnv, StrictJson.obj().put("type", "PROFILES")))
+                            .path("operationId").asText(), cursors, "fh-oprof", 50, null);
+            ObjectNode oPinned = StrictJson.obj().put("protocol", "ONVIF").put("channelId", "C1")
+                    .put("profileToken", oProfs.path("entries").get(0).path("profileToken").asText());
+            oPinned.set("initiator", StrictJson.obj().put("kind", "PEER").put("id", onvDemo.path("peerId").asText()).put("sceneId", sOnv));
+            oPinned.set("responder", StrictJson.obj().put("kind", "DEVICE").put("id", dOnv).put("sceneId", sOnv));
+            String lOnvP = app.labs().openLabDirectly(sOnv, "V-B38O", oPinned);
+
+            ObjectNode oUri = app.labs().getQueryResult(sOnv, lOnvP,
+                    awaitOp(app, app.labs().query(app.operations(), "o-uri", "fp-o-uri", sOnv, lOnvP,
                             StrictJson.obj().put("type", "STREAM_URI").put("stream", "MAIN")))
                             .path("operationId").asText(), cursors, "fh-ouri", 50, null);
             assertThat(oUri.path("entries").get(0).path("uri").asText()).startsWith("rtsp://");
 
-            ObjectNode oTime = app.labs().getQueryResult(sOnv, lOnv,
-                    awaitOp(app, app.labs().query(app.operations(), "o-tm", "fp-o-tm", sOnv, lOnv, StrictJson.obj().put("type", "TIME")))
+            ObjectNode oTime = app.labs().getQueryResult(sOnv, lOnvP,
+                    awaitOp(app, app.labs().query(app.operations(), "o-tm", "fp-o-tm", sOnv, lOnvP, StrictJson.obj().put("type", "TIME")))
                             .path("operationId").asText(), cursors, "fh-otm", 50, null);
             assertThat(oTime.path("entries").get(0).path("fields")).anySatisfy(f -> assertThat(f.path("key").asText()).isEqualTo("utcTime"));
 
-            ObjectNode oEvents = app.labs().getQueryResult(sOnv, lOnv,
-                    awaitOp(app, app.labs().query(app.operations(), "o-ev", "fp-o-ev", sOnv, lOnv, StrictJson.obj().put("type", "EVENTS")))
+            ObjectNode oEvents = app.labs().getQueryResult(sOnv, lOnvP,
+                    awaitOp(app, app.labs().query(app.operations(), "o-ev", "fp-o-ev", sOnv, lOnvP, StrictJson.obj().put("type", "EVENTS")))
                             .path("operationId").asText(), cursors, "fh-oev", 50, null);
             assertThat(oEvents.path("entries").get(0).path("uri").asText()).startsWith("http://");
 
-            awaitOp(app, app.labs().remotePtz(app.operations(), "o-sp", "fp-o-sp", sOnv, lOnv,
+            awaitOp(app, app.labs().remotePtz(app.operations(), "o-sp", "fp-o-sp", sOnv, lOnvP,
                     StrictJson.obj().put("action", "SAVE_PRESET").put("presetId", "99").put("name", "Skydive验收")));
-            ObjectNode oPresets = app.labs().getQueryResult(sOnv, lOnv,
-                    awaitOp(app, app.labs().query(app.operations(), "o-pr", "fp-o-pr", sOnv, lOnv, StrictJson.obj().put("type", "PRESETS")))
+            ObjectNode oPresets = app.labs().getQueryResult(sOnv, lOnvP,
+                    awaitOp(app, app.labs().query(app.operations(), "o-pr", "fp-o-pr", sOnv, lOnvP, StrictJson.obj().put("type", "PRESETS")))
                             .path("operationId").asText(), cursors, "fh-opr", 50, null);
             assertThat(oPresets.path("entries")).anySatisfy(e -> assertThat(e.path("name").asText()).isEqualTo("Skydive验收"));
 
             // Profile G: ONVIF RECORDINGS search, REPLAY, DOWNLOAD MP4, and out-of-window NOT_FOUND
-            ObjectNode oRecsOp = awaitOp(app, app.labs().query(app.operations(), "o-rec", "fp-o-rec", sOnv, lOnv,
+            ObjectNode oRecsOp = awaitOp(app, app.labs().query(app.operations(), "o-rec", "fp-o-rec", sOnv, lOnvP,
                     StrictJson.obj().put("type", "RECORDINGS").set("window",
                             StrictJson.obj().put("start", "2026-12-23T08:00:00Z").put("end", "2026-12-23T08:10:00Z"))));
             assertThat(oRecsOp.path("state").asText()).isEqualTo("SUCCEEDED");
-            ObjectNode oRecsRes = app.labs().getQueryResult(sOnv, lOnv, oRecsOp.path("operationId").asText(), cursors, "fh-orec", 50, null);
+            ObjectNode oRecsRes = app.labs().getQueryResult(sOnv, lOnvP, oRecsOp.path("operationId").asText(), cursors, "fh-orec", 50, null);
             assertThat(oRecsRes.path("total").asInt()).isGreaterThanOrEqualTo(1);
             assertThat(oRecsRes.path("entries").get(0).path("uri").asText()).startsWith("rtsp://");
             assertThat(oRecsRes.path("entries").get(0).path("segment").path("simulated").asBoolean()).isTrue();
@@ -917,7 +952,7 @@ class V2LoopbackProtocolClosedLoopTest {
             ObjectNode oReplayBody = StrictJson.obj().put("observationMs", 2500).put("transport", "RTSP_TCP");
             ObjectNode oRepMedia = oReplayBody.putObject("media").put("type", "REPLAY").put("stream", "MAIN");
             oRepMedia.set("window", StrictJson.obj().put("start", "2026-12-23T08:00:00Z").put("end", "2026-12-23T08:10:00Z"));
-            ObjectNode oRepOp = awaitOp(app, app.labs().play(app.operations(), "o-rep", "fp-o-rep", sOnv, lOnv, oReplayBody));
+            ObjectNode oRepOp = awaitOp(app, app.labs().play(app.operations(), "o-rep", "fp-o-rep", sOnv, lOnvP, oReplayBody));
             assertThat(oRepOp.path("state").asText()).isEqualTo("SUCCEEDED");
             ObjectNode oRepSess = app.labs().getSession(sOnv, oRepOp.path("sessionId").asText());
             assertStage(oRepSess, "DECODE", "SUCCEEDED");
@@ -926,7 +961,7 @@ class V2LoopbackProtocolClosedLoopTest {
             ObjectNode oDlBody = StrictJson.obj().put("observationMs", 2500).put("transport", "RTSP_TCP");
             ObjectNode oDlMedia = oDlBody.putObject("media").put("type", "DOWNLOAD").put("stream", "MAIN");
             oDlMedia.set("window", StrictJson.obj().put("start", "2026-12-23T08:00:00Z").put("end", "2026-12-23T08:10:00Z"));
-            ObjectNode oDlOp = awaitOp(app, app.labs().play(app.operations(), "o-dl", "fp-o-dl", sOnv, lOnv, oDlBody));
+            ObjectNode oDlOp = awaitOp(app, app.labs().play(app.operations(), "o-dl", "fp-o-dl", sOnv, lOnvP, oDlBody));
             assertThat(oDlOp.path("state").asText()).isEqualTo("SUCCEEDED");
             String oDlSid = oDlOp.path("sessionId").asText();
             String oDlFileId = oDlOp.path("fileId").asText();
@@ -952,37 +987,37 @@ class V2LoopbackProtocolClosedLoopTest {
             ObjectNode oMissBody = StrictJson.obj().put("observationMs", 1500).put("transport", "RTSP_TCP");
             ObjectNode oMissMedia = oMissBody.putObject("media").put("type", "REPLAY").put("stream", "MAIN");
             oMissMedia.set("window", StrictJson.obj().put("start", "2020-01-01T00:00:00Z").put("end", "2020-01-01T00:05:00Z"));
-            ObjectNode oMissOp = awaitOp(app, app.labs().play(app.operations(), "o-miss", "fp-o-miss", sOnv, lOnv, oMissBody));
+            ObjectNode oMissOp = awaitOp(app, app.labs().play(app.operations(), "o-miss", "fp-o-miss", sOnv, lOnvP, oMissBody));
             assertThat(oMissOp.path("state").asText()).isEqualTo("FAILED");
             assertThat(oMissOp.path("issue").path("code").asText()).isEqualTo("NOT_FOUND");
 
             // ONVIF backchannel TALK/BROADCAST stays honestly UNSUPPORTED (outside capabilities.yaml and SDK 0.1.4)
             ObjectNode oTalkBody = StrictJson.obj().put("observationMs", 1500);
             oTalkBody.set("media", StrictJson.obj().put("type", "TALK").put("audio", "PCMA"));
-            ObjectNode oTalkOp = awaitOp(app, app.labs().play(app.operations(), "o-talk", "fp-o-talk", sOnv, lOnv, oTalkBody));
-            assertThat(oTalkOp.path("state").asText()).isEqualTo("FAILED");
-            assertThat(oTalkOp.path("issue").path("code").asText()).isEqualTo("UNSUPPORTED");
+            // It is refused by the pair policy before any operation runs (422 UNSUPPORTED), not run to a FAILED operation.
+            assertThatThrownBy(() -> app.labs().play(app.operations(), "o-talk", "fp-o-talk", sOnv, lOnvP, oTalkBody))
+                    .isInstanceOf(V2Exception.class).extracting("httpStatus", "code").containsExactly(422, "UNSUPPORTED");
 
             // ONVIF PullPoint Event lifecycle: subscribe -> trigger MOTION alarm -> PullMessages -> renew -> unsubscribe
-            ObjectNode oSubOp = awaitOp(app, app.labs().subscribe(app.operations(), "o-sub", "fp-o-sub", sOnv, lOnv,
+            ObjectNode oSubOp = awaitOp(app, app.labs().subscribe(app.operations(), "o-sub", "fp-o-sub", sOnv, lOnvP,
                     StrictJson.obj().put("type", "EVENTS").put("leaseSeconds", 60)));
             assertThat(oSubOp.path("state").asText()).isEqualTo("SUCCEEDED");
             String oSubId = oSubOp.path("subscriptionId").asText();
             assertThat(oSubId).isNotBlank();
-            ObjectNode oSubTl = tl.query(sOnv, 0L, 50, lOnv, oSubOp.path("operationId").asText(), null, null, true, 0);
+            ObjectNode oSubTl = tl.query(sOnv, 0L, 50, lOnvP, oSubOp.path("operationId").asText(), null, null, true, 0);
             assertThat(oSubTl.path("items")).anySatisfy(it -> assertThat(it.path("message").asText()).contains("CreatePullPointSubscription"));
 
             ObjectNode oAlOp = awaitOp(app, physical.alarm(app.operations(), "o-al", "fp-o-al", sOnv, dOnv, "C1",
-                    StrictJson.obj().put("action", "TRIGGER").put("type", "MOTION").put("labId", lOnv)));
-            ObjectNode oAlTl = tl.query(sOnv, 0L, 50, lOnv, oAlOp.path("operationId").asText(), null, null, true, 0);
+                    StrictJson.obj().put("action", "TRIGGER").put("type", "MOTION").put("labId", lOnvP)));
+            ObjectNode oAlTl = tl.query(sOnv, 0L, 50, lOnvP, oAlOp.path("operationId").asText(), null, null, true, 0);
             assertThat(oAlTl.path("items")).hasSize(1);
             assertThat(oAlTl.path("items").get(0).path("observation").asText()).isEqualTo("LOCAL");
-            assertThat(oAlTl.path("items").get(0).path("message").asText()).contains("local only");
+            assertThat(oAlTl.path("items").get(0).path("message").asText()).contains("no delivery evidence");
 
             ObjectNode pulled = app.labs().listNotifications(sOnv, oSubId, null, null, 50, cursors, "fh-onot");
             assertThat(pulled.path("total").asInt()).isGreaterThanOrEqualTo(1);
             assertThat(pulled.path("items").get(0).path("subscriptionId").asText()).isEqualTo(oSubId);
-            ObjectNode pullTl = tl.query(sOnv, 0L, 50, lOnv, null, null, null, true, 0);
+            ObjectNode pullTl = tl.query(sOnv, 0L, 50, lOnvP, null, null, null, true, 0);
             assertThat(pullTl.path("items")).anySatisfy(it -> {
                 assertThat(it.path("observation").asText()).isEqualTo("RECEIVED");
                 assertThat(it.path("message").asText()).contains("PullMessages");
@@ -994,7 +1029,7 @@ class V2LoopbackProtocolClosedLoopTest {
             ObjectNode oCanOp = awaitOp(app, app.labs().subscriptionControl(app.operations(), "o-can", "fp-o-can", sOnv, oSubId,
                     StrictJson.obj().put("action", "CANCEL")));
             assertThat(oCanOp.path("state").asText()).isEqualTo("SUCCEEDED");
-            assertThat(app.labs().listSubscriptions(sOnv, lOnv, null).get(0).path("state").asText()).isEqualTo("CANCELLED");
+            assertThat(app.labs().listSubscriptions(sOnv, lOnvP, null).get(0).path("state").asText()).isEqualTo("CANCELLED");
             // History stays intact after unsubscribe
             assertThat(app.labs().listNotifications(sOnv, oSubId, null, null, 50, cursors, "fh-onot2").path("total").asInt())
                     .isGreaterThanOrEqualTo(1);
@@ -1262,5 +1297,11 @@ class V2LoopbackProtocolClosedLoopTest {
             closed.set(true);
             socket.close();
         }
+    }
+
+    /** Loopback receivers report decode only when a decoder observes the demuxed access unit. */
+    private static void installFixtureDecoder(V2Application app) {
+        ((LoopbackMediaSessionGateway) app.adapterBundle().mediaGateway()).setDecoderObserver(
+                (sid, ch, au) -> MediaSessionGateway.DecoderObserver.DecodeResult.decoded(1, "fixture-decoder"));
     }
 }
