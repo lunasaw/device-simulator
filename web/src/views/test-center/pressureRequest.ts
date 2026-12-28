@@ -24,6 +24,7 @@ export interface PressureFormState {
   action: string;
   // TEMPORARY generation
   templateId: string;
+  passiveIp?: string;
   count: number;
   startGbId: string;
   increment: number;
@@ -76,6 +77,7 @@ export interface PressureFormIssue {
     | 'NO_LOWER_PEER'
     | 'NO_TEMPLATE'
     | 'NO_SELECTION'
+    | 'INVALID_PASSIVE_IP'
     | 'INVALID_COUNT'
     | 'INVALID_START_GB_ID'
     | 'INVALID_INCREMENT'
@@ -115,6 +117,13 @@ export const ROLE_LABELS: Record<PressureRole, string> = {
   ONVIF_CLIENT: '本地 ONVIF 客户端（ONVIF_CLIENT）',
   ONVIF_DEVICE: 'ONVIF 被动接入模式（ONVIF_DEVICE）',
 };
+
+export function isListenerAddress(ip: string): boolean {
+  const parts = ip.split('.');
+  if (parts.length !== 4 || parts.some((v) => !/^(0|[1-9]\d{0,2})$/.test(v) || Number(v) > 255)) return false;
+  const [a, b] = parts.map(Number);
+  return ip === '127.0.0.1' || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
 
 export function protocolForRole(role: PressureRole): PressureProtocol {
   return role === 'ONVIF_CLIENT' || role === 'ONVIF_DEVICE' ? 'ONVIF' : 'GB28181';
@@ -240,11 +249,15 @@ export function targetPeerRoleFor(role: PressureRole): string {
 
 export function compatibleTargetPeers(role: PressureRole, peers: PeerOption[]): PeerOption[] {
   const wanted = targetPeerRoleFor(role);
-  return peers.filter((p) => p.role === wanted);
+  return peers.filter((p) => {
+    if (p.role !== wanted) return false;
+    if (role === 'ONVIF_DEVICE') return p.source === 'EXTERNAL';
+    return !['GB_UPPER', 'ONVIF_CLIENT'].includes(role) || p.source === 'LOCAL';
+  });
 }
 
 export function compatibleLowerPeers(peers: PeerOption[]): PeerOption[] {
-  return peers.filter((p) => p.role === 'GB_LOWER');
+  return peers.filter((p) => p.role === 'GB_LOWER' && p.source === 'LOCAL');
 }
 
 export function createDefaultPressureForm(): PressureFormState {
@@ -349,13 +362,21 @@ export function resolvePressureFormIssue(
         description: '请输入大于等于 1 的整数设备数量。',
       };
     }
+    const ip = form.passiveIp?.trim();
+    if (form.role === 'ONVIF_DEVICE' && ip && !isListenerAddress(ip)) {
+      return {
+        code: 'INVALID_PASSIVE_IP', type: 'warning',
+        title: '请选择本机内网或回环 IPv4 地址',
+        description: '监听地址和通告地址必须相同，设备启动时将核对部署范围。',
+      };
+    }
     const startGb = form.startGbId.trim();
-    if (startGb && !GB_ID_PATTERN.test(startGb)) {
+    if (protocolForRole(form.role) === 'GB28181' && !GB_ID_PATTERN.test(startGb)) {
       return {
         code: 'INVALID_START_GB_ID',
         type: 'warning',
         title: '起始国标编码格式无效',
-        description: '起始国标编码留空时由服务使用默认值；填写时必须为 20 位纯数字。',
+        description: '国标压测需要填写 20 位数字作为起始编码。',
       };
     }
     if (!Number.isInteger(form.increment) || form.increment < 1) {
@@ -465,13 +486,18 @@ export function buildPressureInput(form: PressureFormState): { pressure: Record<
             seed: form.seed.trim(),
           };
           const startGb = form.startGbId.trim();
-          if (startGb) rule.startGbId = startGb;
+          if (startGb && protocol === 'GB28181') rule.startGbId = startGb;
+          const population: Record<string, unknown> = { templateId: form.templateId, count: form.count };
+          const ip = form.passiveIp?.trim();
+          if (form.role === 'ONVIF_DEVICE' && ip) {
+            population.overrides = { network: { mode: 'SHARED_IP', bindIp: ip, advertisedIp: ip } };
+          }
           return {
             source: 'TEMPORARY',
             identityPolicy: form.identityPolicy,
             generation: {
               rule,
-              populations: [{ templateId: form.templateId, count: form.count }],
+              populations: [population],
             },
           };
         })()

@@ -26,6 +26,19 @@ final class GbDeviceDetails {
         };
     }
 
+    static String alarmNotifyXml(String sn, String channelGbId, ObjectNode alarm, Instant occurredAt, String defaultPriority) {
+        String type = alarm == null ? "MOTION" : alarm.path("type").asText("MOTION");
+        AlarmCode mapped = code(type);
+        String priority = alarm == null ? defaultPriority : alarm.path("priority").asText(defaultPriority);
+        String timestamp = occurredAt.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
+        String body = xmlTag("AlarmPriority", priority)
+                + xmlTag("AlarmMethod", mapped.method())
+                + xmlTag("AlarmTime", timestamp)
+                + xmlTag("AlarmDescription", type)
+                + "<Info>" + xmlTag("AlarmType", mapped.type()) + "</Info>";
+        return LoopbackSipSupport.manscdp("Notify", "Alarm", sn, channelGbId, body);
+    }
+
     static String config(JsonNode config, String section, int expires, int heartbeat) {
         JsonNode main = config.at("/media/main");
         String content = switch (section) {

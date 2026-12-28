@@ -30,6 +30,19 @@ class LoopbackAlarmWireContractTest {
                 .contains("<Info><AlarmType>2</AlarmType></Info>");
     }
 
+    @Test void lowerForwardsMotionWithTheSharedCodeAndSameMethodAndNestedType() {
+        var motion = StrictJson.obj().put("type", "MOTION").put("changedAt", OCCURRED_AT.toString());
+        String xml = LoopbackPeerProtocolGateway.buildLowerAlarmXml("9002", CHANNEL_GB_ID, motion);
+        assertThat(xml).contains("<DeviceID>" + CHANNEL_GB_ID + "</DeviceID>")
+                .contains("<AlarmTime>2026-12-25T08:30:00Z</AlarmTime>")
+                .contains("<AlarmPriority>4</AlarmPriority>")
+                .contains("<AlarmMethod>5</AlarmMethod>")
+                .contains("<Info><AlarmType>2</AlarmType></Info>");
+        motion.put("priority", "2");
+        assertThat(LoopbackPeerProtocolGateway.buildLowerAlarmXml("9002", CHANNEL_GB_ID, motion))
+                .isEqualTo(LoopbackDeviceProtocolGateway.buildAlarmNotifyXml("9002", CHANNEL_GB_ID, motion, OCCURRED_AT));
+    }
+
     @Test void nonMotionAlarmTypesEmitDistinctGb28181MethodAndNestedType() {
         String tamper = LoopbackDeviceProtocolGateway.buildAlarmNotifyXml(
                 "9002", CHANNEL_GB_ID, StrictJson.obj().put("type", "TAMPER"), OCCURRED_AT);

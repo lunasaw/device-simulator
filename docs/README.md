@@ -17,6 +17,7 @@
 | 我现在想做什么 | 先读 | 结果怎么判断 |
 | --- | --- | --- |
 | 使用当前版本 | [运行说明](../README.md) · [设备能力 Skill](../.agents/skills/device-simulator/SKILL.md) | [源码现状](architecture/02-current-state.md) · [同版测试记录](acceptance/baseline.md) |
+| 从测试中心压测 Voglander | [本机复跑步骤与结果](acceptance/test-center-pressure-20261227.md) | 交叉核对设备、通道、心跳、事件、解码与清理，分开记录平台和本机基线 |
 | 用脚本跑端到端联调 | [CLI 设计与顺序](platform/cli.md) | 按条件等待和退出码判断每步，用[独立对端](acceptance/entrypoints.md)核对实际业务 |
 | 人工联调其他平台 | [选择目标与指标页](platform/web-console.md) · [网络边界](architecture/08-network-and-deployment.md) | 对照[指标定义](platform/observability.md)检查注册、心跳、命令、出流、异常与清理 |
 | 了解实现和排期 | [总体方案](architecture/01-overview.md) · [首批任务](roadmap/README.md) | [四阶段计划](roadmap/implementation-phases.md) · [逐项开发明细](roadmap/development-backlog.md) |

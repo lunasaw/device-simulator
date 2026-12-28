@@ -34,6 +34,16 @@ public final class V2HttpHandler {
         handle(exchange, port, false);
     }
 
+    /** The optional local baseline uses the same authenticated LAN page as /sim/v2. */
+    public boolean acceptsLanPageRequest(HttpExchange exchange, int port) {
+        try {
+            security.checkLanOriginAndAuth(exchange, port);
+            return true;
+        } catch (V2Exception denied) {
+            return false;
+        }
+    }
+
     public void handleLanPage(HttpExchange exchange, int port) throws IOException {
         handle(exchange, port, true);
     }

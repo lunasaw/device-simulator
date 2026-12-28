@@ -27,6 +27,26 @@ public final class ReportExporter {
         };
     }
 
+    /** Export only measured fields. A missing receiver measurement must stay absent in every format. */
+    private static Map<String, String> pressureSummary(JsonNode r) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        if (!"PRESSURE".equals(r.path("type").asText())) return fields;
+        var conditions = r.path("conditions");
+        var pressure = conditions.path("pressure");
+        add(fields, pressure, "peerId", "protocol", "role", "version");
+        add(fields, pressure.path("load"), "mode", "action", "ratePerSecond", "durationSeconds");
+        add(fields, conditions, "identityPolicy", "actualDurationMs");
+        add(fields, r.path("metrics"), "attempts", "registered", "online", "heartbeatAcks", "reconnects",
+                "requests", "accepted", "requestedConcurrency", "concurrency", "receiverObservation",
+                "firstPackets", "firstFrames", "successRate", "p50Ms", "p95Ms", "p99Ms", "released", "cleanupPending");
+        add(fields, r.path("cleanup"), "local", "remote", "restored");
+        return fields;
+    }
+
+    private static void add(Map<String, String> fields, JsonNode object, String... keys) {
+        for (var key : keys) if (object.hasNonNull(key)) fields.put(key, object.path(key).asText());
+    }
+
     private static byte[] exportHtml(ObjectNode doc) {
         JsonNode r = doc.path("report");
         StringBuilder sb = new StringBuilder();
@@ -36,8 +56,15 @@ public final class ReportExporter {
                 .append("<p>Report ID: ").append(escHtml(r.path("reportId").asText()))
                 .append(" | Type: ").append(escHtml(r.path("type").asText()))
                 .append(" | Scene: ").append(escHtml(r.path("sceneId").asText()))
-                .append(" | Created: ").append(escHtml(r.path("createdAt").asText())).append("</p>")
-                .append("<table border=\"1\"><tr><th>Item</th><th>Action</th><th>Target</th><th>Verdict</th></tr>");
+                .append(" | Created: ").append(escHtml(r.path("createdAt").asText())).append("</p>");
+        var summary = pressureSummary(r);
+        if (!summary.isEmpty()) {
+            sb.append("<h2>压测条件和结果</h2><dl>");
+            summary.forEach((k,v) -> sb.append("<dt>").append(escHtml(k))
+                    .append("</dt><dd>").append(escHtml(v)).append("</dd>"));
+            sb.append("</dl><h2>设备明细</h2>");
+        }
+        sb.append("<table border=\"1\"><tr><th>Item</th><th>Action</th><th>Target</th><th>Verdict</th></tr>");
         for (JsonNode f : doc.path("findings")) {
             sb.append("<tr><td>").append(escHtml(f.path("itemId").asText()))
                     .append("</td><td>").append(escHtml(f.path("action").asText()))
@@ -50,7 +77,9 @@ public final class ReportExporter {
     }
 
     private static byte[] exportXlsx(ObjectNode doc) {
-        List<String> headers = List.of("itemId", "action", "targetKind", "targetId", "verdict");
+        List<String> headers = new ArrayList<>(List.of("itemId", "action", "targetKind", "targetId", "verdict"));
+        var summary = pressureSummary(doc.path("report"));
+        for (var key : summary.keySet()) headers.add("task." + key);
         List<Map<String, String>> rows = new ArrayList<>();
         for (JsonNode f : doc.path("findings")) {
             Map<String, String> row = new LinkedHashMap<>();
@@ -60,6 +89,11 @@ public final class ReportExporter {
             row.put("targetId", f.path("target").path("id").asText());
             row.put("verdict", f.path("verdict").asText());
             rows.add(row);
+        }
+        // Show run totals only once, so summing a column cannot multiply them by the fleet size.
+        if (!summary.isEmpty()) {
+            if (rows.isEmpty()) rows.add(new LinkedHashMap<>());
+            summary.forEach((k,v) -> rows.get(0).put("task." + k, v));
         }
         return TabularCodec.writeXlsx(headers, rows);
     }
@@ -74,9 +108,23 @@ public final class ReportExporter {
         JsonNode c = r.path("counts");
         lines.add("Counts: planned=" + c.path("planned").asInt() + " passed=" + c.path("passed").asInt()
                 + " failed=" + c.path("failed").asInt() + " unconfirmed=" + c.path("unconfirmed").asInt());
+        StringBuilder row = new StringBuilder();
+        for (var field : pressureSummary(r).entrySet()) {
+            String text = field.getKey() + "=" + asciiSafe(field.getValue());
+            if (!row.isEmpty() && row.length() + text.length() > 72) {
+                lines.add(row.toString());
+                row.setLength(0);
+            }
+            row.append(text).append("  ");
+        }
+        if (!row.isEmpty()) lines.add(row.toString());
         int shown = 0;
+        int pageLimit = Math.min(30, 48 - lines.size());
         for (JsonNode f : doc.path("findings")) {
-            if (++shown > 30) break;
+            if (++shown > pageLimit) {
+                lines.add("More findings in the JSON, HTML and XLSX exports.");
+                break;
+            }
             lines.add(" - " + asciiSafe(f.path("itemId").asText()) + " " + asciiSafe(f.path("action").asText())
                     + " [" + asciiSafe(f.path("verdict").asText()) + "]");
         }

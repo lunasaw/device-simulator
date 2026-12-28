@@ -48,6 +48,21 @@ class GbLabDeploymentTest {
         }
     }
 
+    @Test void localOnvifObserverCanBeSelectedOnlyWhenEnabled(@TempDir Path dir) throws Exception {
+        var observer = obj().put("name", "Client").put("role", "ONVIF_CLIENT").put("source", "EXTERNAL")
+                .put("targetRef", "voglander-onvif");
+        try (var mount = Main.openV2(dir.resolve("disabled"))) {
+            assertThatThrownBy(() -> mount.app().peers().createPeerDirectly("S1", observer.deepCopy(), true))
+                    .isInstanceOf(V2Exception.class);
+        }
+        try (var mount = Main.openV2(dir.resolve("lab"), null, null,
+                Map.of("DS_V2_VOGLANDER_ONVIF_CLIENT", "1", "DS_V2_START_SCENES", "S1"))) {
+            String peer = mount.app().peers().createPeerDirectly("S1", observer, true);
+            assertThat(mount.app().peers().getPeer("S1", peer).at("/active/targetRef").asText())
+                    .isEqualTo("voglander-onvif");
+        }
+    }
+
     @Test void explicitLabSettingsApplyToTheUnifiedConsole(@TempDir Path dir) throws Exception {
         var env = Map.of("DS_V2_LISTEN_PORT_RANGE", "20100-20109",
                 "DS_V2_ALLOW_PRIVATE", "true", "DS_V2_START_SCENES", "S1");

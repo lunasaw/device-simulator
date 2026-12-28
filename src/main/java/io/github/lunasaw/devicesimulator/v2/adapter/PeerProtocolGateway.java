@@ -82,6 +82,21 @@ public interface PeerProtocolGateway {
     void stopPeer(String peerId, String role, long generation);
     DeviceProtocolGateway.RegistrationResult registerLowerBinding(String peerId, String bindingId, ObjectNode upper, long generation);
     void unregisterLowerBinding(String peerId, String bindingId, long generation);
+
+    default DeviceProtocolGateway.RegistrationResult releaseLowerBinding(String peerId, String bindingId, long generation) {
+        unregisterLowerBinding(peerId, bindingId, generation);
+        return null;
+    }
+
+    default DeviceProtocolGateway.BindingTraffic lowerTraffic(String peerId, String bindingId, long generation) {
+        return new DeviceProtocolGateway.BindingTraffic(false, 0, 0);
+    }
+
+    default Integer sendLowerReport(String peerId, String bindingId, long generation, String action, String channelId) {
+        return null;
+    }
+
+    default boolean lowerBusy(String peerId, String bindingId, long generation) { return false; }
     List<ObjectNode> discoverOnvif(String peerId, String targetRef, int timeoutMs);
 
     default void setLowerHeartbeatPaused(String peerId, String bindingId, boolean paused, long generation) {}

@@ -132,6 +132,22 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
     }
 
     @Override
+    public BindingTraffic bindingTraffic(String deviceId, String bindingId, long generation) {
+        var rt = gbRuntimes.get(deviceId);
+        var b = rt != null && rt.generation == generation ? rt.bindings.get(bindingId) : null;
+        return b == null ? new BindingTraffic(false, 0, 0)
+                : new BindingTraffic(b.registered && !b.manualOff, b.heartbeatAcks.get(), b.heartbeatFailures.get());
+    }
+
+    @Override
+    public Integer sendDeviceReport(String deviceId, String bindingId, long generation, String action) {
+        var rt = gbRuntimes.get(deviceId);
+        if (rt == null || rt.generation != generation) return null;
+        var b = rt.bindings.get(bindingId);
+        return b == null ? null : rt.sendReport(b, action);
+    }
+
+    @Override
     public RegistrationResult registerBinding(String deviceId, String bindingId, ObjectNode upper, long generation) {
         RegistrationEvidence ev = registerBindingDetailed(deviceId, bindingId, upper, generation);
         return new RegistrationResult(ev.state(), ev.heartbeat(), ev.issue());
@@ -715,6 +731,8 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             volatile boolean registered;
             volatile boolean manualOff;
             volatile boolean heartbeatPaused;
+            final AtomicLong heartbeatAcks = new AtomicLong();
+            final AtomicLong heartbeatFailures = new AtomicLong();
             volatile ScheduledFuture<?> keepaliveTask;
             final AtomicBoolean broadcastPending = new AtomicBoolean();
             final Map<String, GbDeviceSubscription> subscriptions = new ConcurrentHashMap<>();
@@ -1512,14 +1530,25 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
 
         private void scheduleKeepalive(BindingSession bs) {
             bs.cancelKeepalive();
-            bs.keepaliveTask = scheduler.scheduleAtFixedRate(() -> {
-                if (rtClosed.get() || bs.manualOff || !bs.registered || bs.heartbeatPaused) return;
-                if (registry.isNetworkDown(deviceId)) return;
-                String xml = LoopbackSipSupport.manscdp("Notify", "Keepalive",
-                        String.valueOf(snCounter.incrementAndGet()), bs.registeredId,
-                        LoopbackSipSupport.xmlTag("Status", "OK"));
-                sendMessageAndAwait(bs, xml);
-            }, 500, KEEPALIVE_PERIOD_MS, TimeUnit.MILLISECONDS);
+            bs.keepaliveTask = scheduler.scheduleAtFixedRate(() -> sendReport(bs, "HEARTBEAT"),
+                    500, KEEPALIVE_PERIOD_MS, TimeUnit.MILLISECONDS);
+        }
+
+        private Integer sendReport(BindingSession bs, String action) {
+            if (rtClosed.get() || bs.manualOff || !bs.registered || registry.isNetworkDown(deviceId)) return null;
+            boolean heartbeat = "HEARTBEAT".equals(action);
+            if (heartbeat && bs.heartbeatPaused) return null;
+            String body = heartbeat ? LoopbackSipSupport.xmlTag("Status", "OK") : positionBody(registry.stateBridge());
+            if (body == null) return null;
+            String xml = LoopbackSipSupport.manscdp("Notify", heartbeat ? "Keepalive" : "MobilePosition",
+                    String.valueOf(snCounter.incrementAndGet()), bs.registeredId, body);
+            Response response = sendMessageAndAwait(bs, xml);
+            Integer code = response == null ? null : response.getStatusCode();
+            if (heartbeat) {
+                if (code != null && code >= 200 && code < 300) bs.heartbeatAcks.incrementAndGet();
+                else bs.heartbeatFailures.incrementAndGet();
+            }
+            return code;
         }
 
         private Request reportRequest(BindingSession bs, String xml, GbDeviceSubscription subscription) throws Exception {
@@ -3185,18 +3214,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
     }
 
     static String buildAlarmNotifyXml(String sn, String channelGbId, ObjectNode alarm, Instant occurredAt) {
-        String type = alarm == null ? "MOTION" : alarm.path("type").asText("MOTION");
-        var code = GbDeviceDetails.code(type);
-        String method = code.method();
-        String nestedType = code.type();
-        String priority = alarm != null && alarm.has("priority") ? alarm.path("priority").asText("2") : "2";
-        String timestamp = occurredAt.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString();
-        String body = LoopbackSipSupport.xmlTag("AlarmPriority", priority)
-                + LoopbackSipSupport.xmlTag("AlarmMethod", method)
-                + LoopbackSipSupport.xmlTag("AlarmTime", timestamp)
-                + LoopbackSipSupport.xmlTag("AlarmDescription", type)
-                + "<Info>" + LoopbackSipSupport.xmlTag("AlarmType", nestedType) + "</Info>";
-        return LoopbackSipSupport.manscdp("Notify", "Alarm", sn, channelGbId, body);
+        return GbDeviceDetails.alarmNotifyXml(sn, channelGbId, alarm, occurredAt, "2");
     }
 
     private static UUID parseEprUuid(String epr, String fallbackSeed) {

@@ -64,6 +64,6 @@
 
 | 编号 / 操作 | 归属 · 阶段 | 使用场景 | 实现位置 | 状态 / 证据 | 缺口或适用边界 | 验收用例与断言 |
 | --- | --- | --- | --- | --- | --- | --- |
-| CORE-LOAD-001 批量信令 · GB UDP | 设备 · 4 | 批量验收 | Coordinator、DeviceManager.bulk、GbBinding | 已实现且已验证 · 两轮 Mock · CoreContracts · TC-CORE-LOAD-001 | 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
+| CORE-LOAD-001 批量信令 · GB UDP | 设备 · 4 | 批量验收 | Coordinator、DeviceManager.bulk、GbBinding、PressureRun、LowerPressureSession | 已实现且已验证 · 两轮 Mock · CoreContracts · TC-CORE-LOAD-001。DS2 另见 PressureExecutionTest 与 docs/acceptance/test-center-pressure-20261227.md | Mock 验证状态与隔离。本机 UDP 验证接入、心跳、重连与报警记录，Voglander 事件中心绑定需要直连 TCP | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
 | CORE-LOAD-002 原生 TCP · 小档与候选 | 测试 · 4 | SDK 基准 | loadtest/native-sip | 已实现但未验证 · 保留既有独立入口 | 本轮不发压，不计设备能力 | TC-CORE-LOAD-002 单列制品、档位、连接、心跳与零残留 |
-| CORE-LOAD-003 混跑与媒体 · 按协议和流分开验证 | 设备 · 4 | 联合容量 | DeviceManager.bulk、DeviceMedia、Metrics | 已实现且已验证 · 两轮 Mock · CoreContracts · TC-CORE-LOAD-003 | 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | TC-CORE-LOAD-003 Mock 契约核对六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收。可选专项观察为选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收 |
+| CORE-LOAD-003 混跑与媒体 · 按协议和流分开验证 | 设备 · 4 | 联合容量 | DeviceManager.bulk、DeviceMedia、Metrics、PressureRun、LoopbackRtspServer | 已实现且已验证 · 两轮 Mock · CoreContracts · TC-CORE-LOAD-003。DS2 另见 PressureExecutionTest 与 docs/acceptance/test-center-pressure-20261227.md | 回环混跑与平台验证分开计数。工作站实测国标 10 路点播和 ONVIF 3 路预览，未验证专机混合容量与长稳 | TC-CORE-LOAD-003 Mock 契约核对六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收。可选专项观察为选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收 |

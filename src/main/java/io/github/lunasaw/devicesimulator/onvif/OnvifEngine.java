@@ -40,6 +40,7 @@ public final class OnvifEngine implements ProtocolEngine {
     private final URI mainRtsp;
     private final URI subRtsp;
     private final int capacity;
+    private final int firstListener;
     private final OnvifClient client = new OnvifClient(Duration.ofSeconds(2));
     private final Map<String, Camera> cameras = new HashMap<>();
     private final Object state = new Object();
@@ -51,11 +52,20 @@ public final class OnvifEngine implements ProtocolEngine {
     }
 
     public OnvifEngine(URI mainRtsp, URI subRtsp, int maxDevices) {
+        this(mainRtsp, subRtsp, maxDevices, 0);
+    }
+
+    /** Optional consecutive SOAP/discovery pairs for the port-bounded local baseline. */
+    public OnvifEngine(URI mainRtsp, URI subRtsp, int maxDevices, int firstListener) {
         this.mainRtsp = loopbackSource(mainRtsp);
         this.subRtsp = loopbackSource(subRtsp);
         if (maxDevices < 1 || maxDevices > MAX_DEVICE_LIMIT) {
             throw new IllegalArgumentException("ONVIF lab capacity must be 1–" + MAX_DEVICE_LIMIT);
         }
+        if (firstListener != 0 && (firstListener < 1024 || firstListener > 65536 - maxDevices * 2)) {
+            throw new IllegalArgumentException("Invalid ONVIF baseline listener range");
+        }
+        this.firstListener = firstListener;
         capacity = maxDevices;
         int concurrentPolls = Math.min(capacity, 4);
         probes = new ThreadPoolExecutor(concurrentPolls, concurrentPolls, 0, TimeUnit.SECONDS,
@@ -77,7 +87,12 @@ public final class OnvifEngine implements ProtocolEngine {
             if (existing != null) return existing.ready.copy();
             if (cameras.size() >= capacity) return CompletableFuture.completedFuture(false);
             try {
-                var config = new OnvifServer.Config(BIND, 0, 0, mainRtsp, subRtsp, deviceId, null, null, false);
+                int soap = firstListener;
+                if (soap != 0) {
+                    var used = cameras.values().stream().map(c -> c.endpoint.soap().getPort()).toList();
+                    while (used.contains(soap)) soap += 2;
+                }
+                var config = new OnvifServer.Config(BIND, soap, soap == 0 ? 0 : soap + 1, mainRtsp, subRtsp, deviceId, null, null, false);
                 pending = new Camera(OnvifServer.start(config, ignored -> {}));
                 cameras.put(deviceId, pending);
                 probes.execute(() -> {

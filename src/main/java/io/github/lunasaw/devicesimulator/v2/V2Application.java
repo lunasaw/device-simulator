@@ -165,6 +165,7 @@ public final class V2Application implements AutoCloseable {
         this.recipes = new RecipeService(store, runtime, plans, scenes, templates, ids);
         this.testCenter = new TestCenterService(store, runtime, plans, settings, files, scenes, templates, groups,
                 devices, peers, ids, recipes);
+        this.testCenter.bindAdapters(adapterBundle);
         this.reports = new ReportService(store, runtime, plans, settings, files, scenes, devices, labs, timeline, testCenter);
         this.runtimeCenter = new RuntimeCenterService(runtime, ports, devices, peers, labs, logBuffer);
         this.backups = new BackupManager(store, runtime, plans, this::reloadAllAfterRestore);
@@ -291,16 +292,19 @@ public final class V2Application implements AutoCloseable {
 
             @Override
             public void onInboundInvite(DeviceProtocolGateway.InboundInviteEvent event) {
+                testCenter.observeInbound(event.deviceId(), event.deviceGeneration(), event.peerId(), true, event.channelId(), false);
                 labs.onInboundInvite(event, ops);
             }
 
             @Override
             public void onInboundAck(DeviceProtocolGateway.InboundAckEvent event) {
+                testCenter.observeStream(event.deviceId(), event.deviceGeneration(), event.peerId(), event.dialogKey(), 0, -1);
                 labs.onInboundAck(event, ops);
             }
 
             @Override
             public void onInboundSenderProgress(DeviceProtocolGateway.InboundSenderStats stats) {
+                testCenter.observeStream(stats.deviceId(), stats.deviceGeneration(), null, stats.dialogKey(), stats.sentBytes(), stats.elapsedMs());
                 labs.onInboundSenderProgress(stats, ops);
             }
 
@@ -316,41 +320,50 @@ public final class V2Application implements AutoCloseable {
 
             @Override
             public void onInboundBye(DeviceProtocolGateway.InboundByeEvent event) {
+                testCenter.observeStream(event.deviceId(), event.deviceGeneration(), event.peerId(), event.dialogKey(), -1, 0);
                 labs.onInboundBye(event, ops);
             }
 
             @Override
             public void onInboundMessage(DeviceProtocolGateway.InboundMessageEvent event) {
+                testCenter.observeInbound(event.deviceId(), event.deviceGeneration(), event.peerId(), event.sipStatus() / 100 == 2,
+                        event.channelId(), "Catalog".equals(event.cmdType()));
                 labs.onInboundMessage(event);
             }
 
             @Override
             public void onInboundSubscribe(DeviceProtocolGateway.InboundSubscribeEvent event) {
+                testCenter.observeInbound(event.deviceId(), event.deviceGeneration(), event.peerId(), event.sipStatus() / 100 == 2);
                 labs.onInboundSubscribe(event);
             }
 
             @Override
             public void onInboundOnvifSoap(DeviceProtocolGateway.InboundOnvifSoapEvent event) {
+                testCenter.observeInbound(event.deviceId(), event.deviceGeneration(), null, event.success());
                 labs.onInboundOnvifSoap(event);
             }
 
             @Override
             public void onInboundRtspEvent(DeviceProtocolGateway.InboundRtspEvent event) {
+                testCenter.observeInbound(event.deviceId(), event.deviceGeneration(), null, event.rtspStatus() / 100 == 2);
                 labs.onInboundRtspEvent(event);
             }
 
             @Override
             public void onInboundRtspPlay(DeviceProtocolGateway.InboundRtspPlayEvent event) {
+                testCenter.observeStream(event.deviceId(), event.deviceGeneration(), null, event.rtspSession(), 0, -1);
                 labs.onInboundRtspPlay(event, ops);
             }
 
             @Override
             public void onInboundRtspSenderProgress(DeviceProtocolGateway.InboundRtspSenderStats stats) {
+                testCenter.observeStream(stats.deviceId(), stats.deviceGeneration(), null, stats.rtspSession(), stats.sentBytes(), stats.elapsedMs());
                 labs.onInboundRtspSenderProgress(stats, ops);
             }
 
             @Override
             public void onInboundRtspRelease(DeviceProtocolGateway.InboundRtspReleaseEvent event) {
+                testCenter.observeStream(event.deviceId(), event.deviceGeneration(), null, event.rtspSession(), -1, 0);
                 labs.onInboundRtspRelease(event, ops);
             }
         });

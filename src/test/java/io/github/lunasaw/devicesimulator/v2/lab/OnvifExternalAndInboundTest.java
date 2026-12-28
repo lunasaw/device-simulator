@@ -724,7 +724,7 @@ class OnvifExternalAndInboundTest {
             // External RTSP Reader #1 (TCP) starts PLAY with ZERO open labs
             try (var reader1 = new StandaloneRtspClient(streamUri, false);
                  var reader2 = new StandaloneRtspClient(streamUri, true)) {
-                reader1.describeSetupAndPlay();
+                reader1.describeSetupAndPlay(";mode=\"PLAY\"");
                 assertThat(reader1.readRtpPacket(2000)).isTrue();
 
                 awaitCondition(() -> !app.labs().listSessions(SCENE, devId, null, null).isEmpty()
@@ -810,7 +810,7 @@ class OnvifExternalAndInboundTest {
                         });
 
                 // Start concurrent external RTSP Reader #2 (UDP)
-                reader2.describeSetupAndPlay();
+                reader2.describeSetupAndPlay(";mode=play");
                 assertThat(reader2.readRtpPacket(2000)).isTrue();
                 awaitCondition(() -> app.labs().listSessions(SCENE, devId, null, "ACTIVE").size() == 2, 2000);
                 String sid2 = app.labs().listSessions(SCENE, devId, null, "ACTIVE").stream()
@@ -1168,16 +1168,18 @@ class OnvifExternalAndInboundTest {
             this.out = new DataOutputStream(socket.getOutputStream());
         }
 
-        void describeSetupAndPlay() throws IOException {
+        void describeSetupAndPlay() throws IOException { describeSetupAndPlay(""); }
+
+        void describeSetupAndPlay(String mode) throws IOException {
             send("OPTIONS", uri, "");
             send("DESCRIBE", uri, "Accept: application/sdp\r\n");
             URI track = URI.create(uri.toASCIIString().replaceFirst("/$", "") + "/trackID=0");
             if (udp) {
                 udpRx = new DatagramSocket(new InetSocketAddress(socket.getLocalAddress(), 0));
                 int p = udpRx.getLocalPort();
-                send("SETUP", track, "Transport: RTP/AVP/UDP;unicast;client_port=" + p + "-" + (p + 1) + "\r\n");
+                send("SETUP", track, "Transport: RTP/AVP/UDP;unicast;client_port=" + p + "-" + (p + 1) + mode + "\r\n");
             } else {
-                send("SETUP", track, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n");
+                send("SETUP", track, "Transport: RTP/AVP/TCP;unicast;interleaved=0-1" + mode + "\r\n");
             }
             send("PLAY", uri, "");
         }

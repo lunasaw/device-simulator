@@ -506,9 +506,9 @@ A/B 片定位、空洞、取消与正常 EOF 有独立证据，缺片不补直�
 
 | 范围 | 归属 · 阶段 | 状态与实现 | 负责模块与改动 | 依赖或复用点 | 独立验收 |
 | --- | --- | --- | --- | --- | --- |
-| CORE-LOAD-001 批量信令 | 设备 · 4 | 已实现且已验证 · Coordinator、DeviceManager.bulk、GbBinding | Coordinator · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | 1.8.12 / 独立上级 | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
+| CORE-LOAD-001 批量信令 | 设备 · 4 | 已实现且已验证 · Coordinator、DeviceManager.bulk、GbBinding、PressureRun、LowerPressureSession | Coordinator · Mock 验证状态与隔离。本机 UDP 验证接入、心跳、重连与报警记录，Voglander 事件中心绑定需要直连 TCP | 1.8.12 / 独立上级 | TC-CORE-LOAD-001 Mock 契约核对两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零。可选专项观察为按窗比对真实身份，清理后复跑 |
 | CORE-LOAD-002 原生 TCP | 测试 · 4 | 已实现但未验证 · loadtest/native-sip | NativeRuns · 本轮不发压，不计设备能力 | 专用制品 / Linux | TC-CORE-LOAD-002 单列制品、档位、连接、心跳与零残留 |
-| CORE-LOAD-003 混跑与媒体 | 设备 · 4 | 已实现且已验证 · DeviceManager.bulk、DeviceMedia、Metrics | 批量设备与媒体 · 六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离 | PR4 等 / 专用测试机 | TC-CORE-LOAD-003 Mock 契约核对六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收。可选专项观察为选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收 |
+| CORE-LOAD-003 混跑与媒体 | 设备 · 4 | 已实现且已验证 · DeviceManager.bulk、DeviceMedia、Metrics、PressureRun、LoopbackRtspServer | 批量设备与媒体 · 回环混跑与平台验证分开计数。工作站实测国标 10 路点播和 ONVIF 3 路预览，未验证专机混合容量与长稳 | PR4 等 / 专用测试机 | TC-CORE-LOAD-003 Mock 契约核对六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收。可选专项观察为选定档内各协议实际在线，独立接收端验证媒体并发窗口和回收 |
 
 ## 外部观察
 

@@ -3482,9 +3482,9 @@ groups:
     business: 批量验收
     status: "已实现且已验证"
     sdk: 1.8.12
-    implementation: "Coordinator、DeviceManager.bulk、GbBinding"
-    evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-001"
-    gap: "六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离"
+    implementation: "Coordinator、DeviceManager.bulk、GbBinding、PressureRun、LowerPressureSession"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-001。DS2 另见 PressureExecutionTest 与 docs/acceptance/test-center-pressure-20261227.md"
+    gap: "Mock 验证状态与隔离。本机 UDP 验证接入、心跳、重连与报警记录，Voglander 事件中心绑定需要直连 TCP"
     module: Coordinator
     dependency: 独立上级
     mock_contract: "两次启动同一组六台逻辑设备，按四个国标身份核对在线集合，停机后绑定清零"
@@ -3512,9 +3512,9 @@ groups:
     business: 联合容量
     status: "已实现且已验证"
     sdk: PR4 等
-    implementation: "DeviceManager.bulk、DeviceMedia、Metrics"
-    evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-003"
-    gap: "六台设备、四个国标和四个 ONVIF 绑定，结果仅代表状态与隔离"
+    implementation: "DeviceManager.bulk、DeviceMedia、Metrics、PressureRun、LoopbackRtspServer"
+    evidence: "两轮 Mock · CoreContracts · TC-CORE-LOAD-003。DS2 另见 PressureExecutionTest 与 docs/acceptance/test-center-pressure-20261227.md"
+    gap: "回环混跑与平台验证分开计数。工作站实测国标 10 路点播和 ONVIF 3 路预览，未验证专机混合容量与长稳"
     module: 批量设备与媒体
     dependency: 专用测试机
     mock_contract: "六台中各四个国标和 ONVIF 绑定，两路并存分别收取六帧，逐路回收"

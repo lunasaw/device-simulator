@@ -272,6 +272,15 @@ public interface DeviceProtocolGateway {
         return new RegistrationEvidence("MANUAL_OFF", "NONE", null, "LOCAL", null, 0, null, null);
     }
 
+    /** Counters refer to one live binding, never to a device startup or an in-memory state transition. */
+    record BindingTraffic(boolean registered, long heartbeatAcks, long heartbeatFailures) {}
+    default BindingTraffic bindingTraffic(String deviceId, String bindingId, long generation) {
+        return new BindingTraffic(false, 0, 0);
+    }
+    default Integer sendDeviceReport(String deviceId, String bindingId, long generation, String action) {
+        return null;
+    }
+
     default void attachStateBridge(DeviceStateBridge bridge) {}
     default void setBindingHeartbeatPaused(String deviceId, String bindingId, boolean paused, long generation) {}
     /** Real alarm delivery evidence carrying redacted SIP transcript without leaking credentials/nonces. */

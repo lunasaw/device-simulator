@@ -11,12 +11,13 @@ import {
   Star,
   StopCircle,
 } from 'lucide-vue-next';
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { message } from 'ant-design-vue';
 import { ds2Api, ds2Client } from '@/api/ds2';
-import type { DS2ListResponse, DS2Plan, DS2Report, DS2Task } from '@/api/types';
+import type { DS2ListResponse, DS2Operation, DS2Plan, DS2Receipt, DS2Report, DS2Task } from '@/api/types';
 import PlanConfirmModal from '@/components/PlanConfirmModal.vue';
+import PressureEvidence from './PressureEvidence.vue';
 import LegacyBaselinePanel from '@/views/test-center/LegacyBaselinePanel.vue';
 import { useInstanceStore } from '@/stores/instance';
 import { useSceneStore } from '@/stores/scene';
@@ -31,6 +32,7 @@ import {
   allowedLoadActions,
   allowedLoadModes,
   buildPressureInput,
+  isListenerAddress,
   compatibleLowerPeers,
   compatibleTargetPeers,
   createDefaultPressureForm,
@@ -88,7 +90,27 @@ const compatForm = reactive({
 
 const previewPlanOpen = ref(false);
 const previewPlan = ref<DS2Plan | null>(null);
-const pendingPressureBody = ref<{ pressure: Record<string, unknown> } | null>(null);
+interface SavedPressure {
+  recipeId: string;
+  revision: number;
+  name: string;
+  recipe: { type: string; pressure: Record<string, unknown> };
+}
+const recipes = ref<SavedPressure[]>([]);
+const recipeName = ref('');
+const recipeError = ref('');
+const savingRecipe = ref(false);
+const pendingPressureBody = ref<{ pressure: Record<string, unknown> } | { recipeId: string; recipeRevision: number } | null>(null);
+const previewPressure = ref<Record<string, unknown>>();
+function describeTarget(spec?: Record<string, unknown>) {
+  if (!spec) return '';
+  const peer = peers.value.find((p) => p.peerId === spec.peerId);
+  const load = spec.load as { mode: string; action?: string; durationSeconds: number; ratePerSecond?: number; concurrency?: number };
+  const details = load.mode === 'PASSIVE' ? '被动观测' : [ACTION_LABELS[load.action || ''] || load.action,
+    `${load.ratePerSecond} 台/秒`, `并发 ${load.concurrency}`].join(' · ');
+  return [peer?.name, spec.peerId, peer?.source === 'EXTERNAL' ? '外部平台' : peer ? '本地测试端' : '目标待核对',
+    spec.role, details, `${load.durationSeconds} 秒`].filter(Boolean).join(' · ');
+}
 const previewLoading = ref(false);
 const previewing = ref(false);
 const previewError = ref<string | null>(null);
@@ -144,7 +166,8 @@ const previewAllocations = computed<Array<Record<string, unknown>>>(() =>
 function syncSelections() {
   const validTargets = targetPeerOptions.value;
   if (!validTargets.some((p) => p.peerId === pressureForm.peerId)) {
-    pressureForm.peerId = validTargets[0]?.peerId || '';
+    const requested = validTargets.find((p) => p.peerId === route.query.peerId);
+    pressureForm.peerId = requested?.peerId || validTargets[0]?.peerId || '';
   }
   if (pressureForm.role === 'GB_LOWER') {
     const validLowers = lowerPeerOptions.value;
@@ -170,6 +193,11 @@ function syncSelections() {
 watch(
   () => pressureForm.role,
   (role) => {
+    if (role === 'GB_LOWER') pressureForm.source = 'EXISTING';
+    if (role === 'ONVIF_DEVICE' && !pressureForm.passiveIp) {
+      const host = window.location.hostname;
+      pressureForm.passiveIp = isListenerAddress(host) ? host : '127.0.0.1';
+    }
     const next = syncLoadForRole(role, pressureForm.loadMode, pressureForm.action);
     pressureForm.loadMode = next.loadMode;
     pressureForm.action = next.action;
@@ -213,19 +241,24 @@ async function loadMeta() {
     sceneDevices.value = [];
     sceneGroups.value = [];
     deviceTemplates.value = [];
+    recipes.value = [];
     metaError.value = null;
     return;
   }
   metaLoading.value = true;
   metaError.value = null;
   try {
-    const [pRes, dRes, gRes, tplRes] = await Promise.allSettled([
+    const [pRes, dRes, gRes, tplRes, rules] = await Promise.allSettled([
       ds2Api.peers<DS2ListResponse<unknown>>({ pathParams: { sceneId: sid } }),
       ds2Api.devices<DS2ListResponse<unknown>>({ pathParams: { sceneId: sid } }),
       ds2Api.groups<DS2ListResponse<unknown>>({ pathParams: { sceneId: sid } }),
       ds2Api.templates<DS2ListResponse<unknown>>({ query: { type: 'DEVICE' } }),
+      ds2Api.recipes<DS2ListResponse<SavedPressure>>({ pathParams: { sceneId: sid }, query: { limit: 100 } }),
     ]);
     if (seq !== metaLoadSeq || sid !== sceneId.value) return;
+    recipes.value = rules.status === 'fulfilled'
+      ? (rules.value?.items || []).filter((v) => v.recipe?.type === 'PRESSURE' && v.recipe.pressure) : [];
+    recipeError.value = rules.status === 'rejected' ? describeTestCenterError(rules.reason, '读取压测配方失败') : '';
     peers.value =
       pRes.status === 'fulfilled'
         ? (pRes.value?.items || []).map(normalizePeerOption).filter((x): x is PeerOption => x !== null)
@@ -255,24 +288,55 @@ async function loadMeta() {
   }
 }
 
-async function loadData() {
-  if (v2Unavailable.value) return;
-  loading.value = true;
+const activeStates = new Set(['QUEUED', 'RUNNING', 'STOPPING', 'CLEANING']);
+const pendingOperation = ref('');
+const pressureBusy = computed(() => Boolean(pendingOperation.value) ||
+  tasks.value.some((t) => t.type === 'PRESSURE' && activeStates.has(t.state)));
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+let dataSeq = 0;
+let disposed = false;
+
+async function loadData(poll = false) {
+  if (v2Unavailable.value || disposed) return;
+  clearTimeout(refreshTimer);
+  const seq = ++dataSeq;
+  const sid = sceneId.value;
+  const current = () => !disposed && seq === dataSeq && sid === sceneId.value;
+  if (!poll) loading.value = true;
   try {
+    const operationId = pendingOperation.value;
+    if (operationId) {
+      const op = await ds2Api.operation<DS2Operation>({ pathParams: { operationId } });
+      if (!current()) return;
+      if (!['ACCEPTED', 'RUNNING'].includes(op.state) || op.taskId) {
+        pendingOperation.value = '';
+        if (op.issue) previewError.value = op.issue.message || '压测执行异常';
+      }
+    }
+    const page = await ds2Api.tasks<DS2ListResponse<DS2Task>>({ query: { sceneId: sid, limit: 100 } });
+    if (!current()) return;
+    tasks.value = page.items || [];
     tasksError.value = null;
-    const [tRes, rRes] = await Promise.all([
-      ds2Api.tasks<DS2ListResponse<DS2Task>>().catch((e) => {
-        tasksError.value = describeTestCenterError(e, '读取任务记录失败');
-        return { items: [] };
-      }),
-      ds2Api.reports<DS2ListResponse<DS2Report>>().catch(() => ({ items: [] })),
-    ]);
-    tasks.value = tRes.items || [];
-    reports.value = rRes.items || [];
+    if (!poll || !pressureBusy.value) {
+      const reportPage = await ds2Api.reports<DS2ListResponse<DS2Report>>({ query: { limit: 100 } });
+      if (current()) reports.value = reportPage.items || [];
+    }
+  } catch (e) {
+    if (current()) tasksError.value = describeTestCenterError(e, '读取任务或报告失败');
   } finally {
-    loading.value = false;
+    if (current()) {
+      loading.value = false;
+      if (pressureBusy.value || tasksError.value) {
+        refreshTimer = setTimeout(() => void loadData(true), tasksError.value ? 3500 : 1000);
+      }
+    }
   }
 }
+
+onUnmounted(() => {
+  disposed = true;
+  clearTimeout(refreshTimer);
+});
 
 function refreshAll() {
   loadData();
@@ -281,6 +345,8 @@ function refreshAll() {
 
 onMounted(refreshAll);
 watch(sceneId, () => {
+  pendingOperation.value = '';
+  tasks.value = [];
   previewPlanOpen.value = false;
   previewPlan.value = null;
   pendingPressureBody.value = null;
@@ -297,15 +363,39 @@ function selectAllSceneDevices() {
   pressureForm.selectedDeviceIds = sceneDevices.value.map((d) => d.deviceId);
 }
 
-async function handlePreviewPressure() {
+async function savePressureRecipe() {
+  const sid = sceneId.value;
+  if (!sid || !recipeName.value.trim() || activePressureBlocker.value || savingRecipe.value) return;
+  savingRecipe.value = true;
+  try {
+    requireSuccess(await ds2Client.executeAndWait('saveRecipe', {
+      pathParams: { sceneId: sid },
+      body: { name: recipeName.value.trim(), recipe: { type: 'PRESSURE', ...buildPressureInput(pressureForm) } },
+    }));
+    if (sid === sceneId.value) {
+      recipeName.value = '';
+      await loadMeta();
+      message.success('压测配方已保存');
+    }
+  } catch (e) {
+    message.error(describeTestCenterError(e, '保存压测配方失败'));
+  } finally {
+    savingRecipe.value = false;
+  }
+}
+
+async function handlePreviewPressure(saved?: SavedPressure) {
   previewError.value = null;
-  const blocker = activePressureBlocker.value;
+  const blocker = saved ? serviceBlocker.value : activePressureBlocker.value;
   if (blocker) {
     message.warning(blocker.title);
     return;
   }
   if (previewing.value) return;
-  const requestBody = buildPressureInput(pressureForm);
+  const sid = sceneId.value;
+  const requestBody = saved
+    ? { recipeId: saved.recipeId, recipeRevision: saved.revision }
+    : buildPressureInput(pressureForm);
   previewing.value = true;
   const controller = new AbortController();
   let timedOut = false;
@@ -319,6 +409,8 @@ async function handlePreviewPressure() {
       pathParams: { sceneId: sceneId.value },
       body: requestBody,
     });
+    if (sid !== sceneId.value) return;
+    previewPressure.value = saved?.recipe.pressure ?? ('pressure' in requestBody ? requestBody.pressure : undefined);
     pendingPressureBody.value = requestBody;
     previewPlan.value = plan;
     previewPlanOpen.value = true;
@@ -342,15 +434,20 @@ async function handleConfirmPressure({ planId }: { planId: string }) {
   previewLoading.value = true;
   previewError.value = null;
   try {
-    await ds2Client.executeAndWait('startPressure', {
-      pathParams: { sceneId: sceneId.value },
+    const sid = sceneId.value;
+    const receipt = await ds2Client.invoke<DS2Receipt>('startPressure', {
+      pathParams: { sceneId: sid },
+      mode: 'EXECUTE',
+      waitForTerminal: false,
       planId,
       body: requestBody,
     });
+    if (sid !== sceneId.value || disposed) return;
+    pendingOperation.value = receipt.operationId;
     previewPlanOpen.value = false;
     pendingPressureBody.value = null;
     previewPlan.value = null;
-    message.success('压测任务已启动（关闭页面不会取消后台任务）');
+    message.success('已受理压测请求，关闭页面后任务仍会运行');
     await loadData();
   } catch (e) {
     previewPlanOpen.value = false;
@@ -373,21 +470,38 @@ function summarizePressure(p: Record<string, unknown> | undefined): string {
     .join(' / ');
 }
 
+function requireSuccess(op: DS2Operation) {
+  if (op.state !== 'SUCCEEDED') throw new Error(op.issue?.message || `操作未完成（${op.state}）`);
+}
+
 async function stopTask(task: DS2Task, mode: 'CANCEL' | 'EMERGENCY') {
-  await ds2Client.executeAndWait('stopTask', {
-    pathParams: { sceneId: task.sceneId, taskId: task.taskId },
-    body: { mode },
-  });
-  message.warning(mode === 'EMERGENCY' ? '已发起紧急停止，正在核对三列清理结果' : '已取消新增负载');
+  try {
+    requireSuccess(await ds2Client.executeAndWait('stopTask', {
+      pathParams: { sceneId: task.sceneId, taskId: task.taskId },
+      body: { mode },
+    }));
+    message.warning(mode === 'EMERGENCY' ? '已发起紧急停止，正在核对清理结果' : '已取消新增负载');
+  } catch (e) {
+    message.error(describeTestCenterError(e, '停止压测失败'));
+  }
   await loadData();
 }
 
-async function retryTaskItems(task: DS2Task, scope: 'FAILED_ITEMS' | 'CLEANUP') {
-  await ds2Client.executeAndWait('retryItems', {
+async function retryCleanup(task: DS2Task) {
+  const itemIds = [...new Set((task.cleanup?.remaining ?? []).map((r) => r.itemId).filter(Boolean))];
+  if (!itemIds.length) return;
+  const request = {
     pathParams: { sceneId: task.sceneId, taskId: task.taskId },
-    body: { scope },
-  });
-  message.success(scope === 'CLEANUP' ? '已仅重试未完成清理项' : '已仅重试失败行');
+    body: { mode: 'CLEANUP', itemIds },
+  };
+  try {
+    const plan = await ds2Client.preview('retryItems', request);
+    if (!plan.executable) throw new Error(plan.issues[0]?.message || '清理预览未通过');
+    requireSuccess(await ds2Client.executeAndWait('retryItems', { ...request, planId: plan.planId }));
+    message.success('已重试未完成的清理项');
+  } catch (e) {
+    message.error(describeTestCenterError(e, '清理失败'));
+  }
   await loadData();
 }
 
@@ -405,25 +519,55 @@ async function runCompatibilityCheck() {
 }
 
 async function toggleReportFlag(rep: DS2Report, patch: { favorite?: boolean; baseline?: boolean }) {
-  await ds2Api.markReport({
-    pathParams: { reportId: rep.reportId },
-    revision: rep.revision,
-    body: patch,
-  });
-  await loadData();
+  try {
+    requireSuccess(await ds2Client.executeAndWait('markReport', {
+      pathParams: { reportId: rep.reportId },
+      revision: rep.revision,
+      body: { favorite: rep.favorite, baseline: rep.baseline, ...patch },
+    }));
+    await loadData();
+  } catch (e) {
+    message.error(describeTestCenterError(e, '更新报告失败'));
+  }
 }
 
+const baselineId = ref('');
+const baselines = computed(() => reports.value.filter((r) => r.baseline));
+watch(baselines, (choices) => {
+  if (!choices.some((r) => r.reportId === baselineId.value)) baselineId.value = choices[0]?.reportId || '';
+});
 async function compareWithBaseline(rep: DS2Report) {
-  compareResult.value = await ds2Api.compareReports({ pathParams: { reportId: rep.reportId } });
-  compareOpen.value = true;
+  if (!baselineId.value || baselineId.value === rep.reportId) return;
+  try {
+    compareResult.value = await ds2Api.compareReports({
+      pathParams: { reportId: rep.reportId }, query: { baselineId: baselineId.value },
+    });
+    compareOpen.value = true;
+  } catch (e) {
+    message.error(describeTestCenterError(e, '对比报告失败'));
+  }
 }
 
-async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'XLSX') {
-  await ds2Client.executeAndWait('exportReport', {
-    pathParams: { reportId: rep.reportId },
-    body: { format },
-  });
-  message.success(`已生成脱敏离线报告导出（${format}）`);
+const exportFormats = ['HTML', 'JSON', 'XLSX', 'PDF'] as const;
+async function exportReport(rep: DS2Report, format: (typeof exportFormats)[number]) {
+  try {
+    const op = await ds2Client.executeAndWait('exportReport', {
+      pathParams: { reportId: rep.reportId }, body: { format },
+    });
+    requireSuccess(op);
+    if (!op.fileId) throw new Error('未获得导出文件');
+    const file = await ds2Api.file<Blob | { contentBase64: string }>({ pathParams: { fileId: op.fileId } });
+    const blob = file instanceof Blob ? file : new Blob([Uint8Array.from(atob(file.contentBase64), (v) => v.charCodeAt(0))]);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${rep.reportId}.${format.toLowerCase()}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.success(`已导出脱敏报告（${format}）`);
+  } catch (e) {
+    message.error(describeTestCenterError(e, '报告导出失败'));
+  }
 }
 </script>
 
@@ -458,15 +602,30 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
               </a-button>
             </div>
 
+            <details class="text-xs" data-testid="pressure-recipes">
+              <summary class="cursor-pointer py-2">压测配方（{{ recipes.length }}）</summary>
+              <div class="flex items-center gap-2 my-2">
+                <a-input v-model:value="recipeName" placeholder="为下方参数命名" :maxlength="96" data-testid="pressure-recipe-name" />
+                <a-button :loading="savingRecipe" :disabled="!recipeName.trim() || !!activePressureBlocker" @click="savePressureRecipe">保存当前参数</a-button>
+              </div>
+              <p v-if="recipeError" class="text-amber-600">{{ recipeError }}</p>
+              <div v-for="r in recipes" :key="r.recipeId" class="flex gap-2 items-center justify-between py-1">
+                <div>
+                  <strong>{{ r.name }}</strong>
+                  <div class="ds-caption">{{ describeTarget(r.recipe.pressure) }}</div>
+                </div>
+                <a-button size="small" :disabled="pressureBusy || previewing || !!serviceBlocker" @click="handlePreviewPressure(r)">预览配方</a-button>
+              </div>
+            </details>
             <a-form layout="vertical">
-              <a-form-item label="设备来源（页面决策 09）">
+              <a-form-item label="设备来源">
                 <a-radio-group v-model:value="pressureForm.source" data-testid="pressure-source-radio">
-                  <a-radio value="TEMPORARY">临时生成（默认 · 结束自动释放）</a-radio>
+                  <a-radio value="TEMPORARY" :disabled="pressureForm.role === 'GB_LOWER'">临时生成（默认 · 结束自动释放）</a-radio>
                   <a-radio value="EXISTING">复用已有设备</a-radio>
                 </a-radio-group>
               </a-form-item>
 
-              <a-form-item v-if="pressureForm.source === 'TEMPORARY'" label="临时设备身份策略（页面决策 10）">
+              <a-form-item v-if="pressureForm.source === 'TEMPORARY'" label="临时设备身份策略">
                 <a-radio-group v-model:value="pressureForm.identityPolicy" data-testid="pressure-identity-radio">
                   <a-radio value="FIXED">固定身份（默认 · 适合稳定性与跨版本对比）</a-radio>
                   <a-radio value="FRESH">每次生成新身份（适合验证首次接入）</a-radio>
@@ -505,6 +664,9 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                 </div>
               </a-form-item>
 
+              <p v-if="pressureForm.role === 'GB_LOWER'" class="ds-caption">
+                选择已授权给目标上级的共享设备。同一下级仅注册一次，设备数与上级注册数分别统计。
+              </p>
               <a-form-item v-if="pressureForm.role === 'GB_LOWER'" label="模拟国标下级（lowerId）">
                 <a-select
                   v-model:value="pressureForm.lowerId"
@@ -550,6 +712,10 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                     {{ ACTION_LABELS[act] || act }}
                   </a-select-option>
                 </a-select>
+                <div v-if="pressureForm.action === 'ALARM'" class="ds-caption mt-1">
+                  新绑定在首次心跳应答后续注册一次，再按所选设备各发一条移动侦测报警。
+                  要在 Voglander 事件中心核对结果，请选直连 TCP 上级。UDP 可在报警记录中核对。
+                </div>
               </a-form-item>
               <a-alert
                 v-else
@@ -578,8 +744,12 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                   </a-form-item>
                 </div>
 
-                <a-form-item label="起始 20 位国标编码">
-                  <a-input v-model:value="pressureForm.startGbId" class="ds-mono" placeholder="留空使用服务端默认值" />
+                <a-form-item v-if="pressureProtocol === 'GB28181'" label="起始 20 位国标编码">
+                  <a-input v-model:value="pressureForm.startGbId" class="ds-mono" placeholder="请输入 20 位国标编码" />
+                </a-form-item>
+                <a-form-item v-else-if="pressureForm.role === 'ONVIF_DEVICE'" label="模拟设备监听与通告 IPv4">
+                  <a-input v-model:value="pressureForm.passiveIp" class="ds-mono" data-testid="pressure-onvif-ip" />
+                  <div class="ds-caption mt-1">启动后展开设备明细，按服务地址在平台接入。请使用平台允许访问的本机内网地址。</div>
                 </a-form-item>
 
                 <div class="grid grid-cols-3 gap-2">
@@ -680,8 +850,8 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                 block
                 data-testid="pressure-preview-btn"
                 :loading="previewing"
-                :disabled="!!activePressureBlocker"
-                @click="handlePreviewPressure"
+                :disabled="!!activePressureBlocker || pressureBusy"
+                @click="handlePreviewPressure()"
               >
                 <Play class="w-4 h-4 inline mr-1" />
                 预览设备身份、冲突与影响范围
@@ -692,6 +862,9 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
           <!-- Task List & 3-Column Cleanup Ledger -->
           <div class="lg:col-span-7 ds-card p-4 space-y-3">
             <div class="ds-section-title">专项任务与三列清理账本（本地释放 / 对端注销 / 已有恢复）</div>
+            <div v-if="pendingOperation" class="ds-caption" role="status">正在启动压测任务…</div>
+            <div v-else-if="pressureBusy" class="ds-caption" role="status">压测进行中，指标每秒更新</div>
+            <div v-if="tasksError && tasks.length" class="text-amber-600">{{ tasksError }}</div>
             <div v-if="tasks.length === 0" class="py-8 text-center ds-caption" data-testid="pressure-task-empty">
               <template v-if="v2Unavailable">未挂载设备实例接口（/sim/v2），无法读取任务记录</template>
               <template v-else-if="tasksError">任务记录读取失败：{{ tasksError }}</template>
@@ -710,7 +883,7 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                 </div>
                 <div class="flex gap-1.5">
                   <a-button v-if="t.state === 'RUNNING'" size="small" @click="stopTask(t, 'CANCEL')">取消</a-button>
-                  <a-button v-if="t.state === 'RUNNING'" size="small" danger @click="stopTask(t, 'EMERGENCY')">
+                  <a-button v-if="['RUNNING', 'STOPPING', 'CLEANING'].includes(t.state)" size="small" danger @click="stopTask(t, 'EMERGENCY')">
                     <StopCircle class="w-3.5 h-3.5 inline mr-0.5" />
                     紧急停止
                   </a-button>
@@ -718,7 +891,7 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                     v-if="(t.cleanup?.remaining?.length || 0) > 0"
                     size="small"
                     type="link"
-                    @click="retryTaskItems(t, 'CLEANUP')"
+                    @click="retryCleanup(t)"
                   >
                     <RotateCcw class="w-3 h-3 inline mr-0.5" />
                     重试未清理项
@@ -739,6 +912,7 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                 <div class="text-amber-600">未确认: {{ t.counts.unconfirmed ?? 0 }}</div>
               </div>
 
+              <PressureEvidence v-if="t.type === 'PRESSURE'" :task="t" />
               <div v-if="t.cleanup" class="flex flex-wrap gap-3 text-xs text-[var(--ds-text-secondary)]">
                 <span>本地释放: <strong>{{ t.cleanup.local }}</strong></span>
                 <span>对端注销: <strong>{{ t.cleanup.remote }}</strong></span>
@@ -803,10 +977,17 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
             实例级报告独立存储，原场景删除后仍可查阅、收藏（免自动清理）、对比基准及导出离线 HTML / PDF / JSON / Excel。
           </div>
 
+          <div v-if="reports.length" class="flex flex-wrap items-center gap-2">
+            <span class="ds-caption">对比基准</span>
+            <a-select v-if="baselines.length" v-model:value="baselineId" class="min-w-56">
+              <a-select-option v-for="r in baselines" :key="r.reportId" :value="r.reportId">{{ r.sceneId }} · {{ r.name }}</a-select-option>
+            </a-select>
+            <span v-else class="ds-caption">先将一份报告设为基准，再选择其他报告进行对比。</span>
+          </div>
           <div v-for="rep in reports" :key="rep.reportId" class="p-3.5 rounded-xl border border-[var(--ds-border)] space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2 flex-wrap">
-                <span class="font-semibold text-sm">{{ rep.name }}</span>
+                <span class="font-semibold text-sm">{{ rep.sceneId }} · {{ rep.name }}</span>
                 <a-tag color="blue" class="m-0">{{ rep.type }}</a-tag>
                 <a-tag v-if="rep.baseline" color="purple" class="m-0">基准报告</a-tag>
                 <a-tag v-if="rep.favorite" color="gold" class="m-0">已收藏 · 免淘汰</a-tag>
@@ -819,17 +1000,21 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
                 <a-button size="small" @click="toggleReportFlag(rep, { baseline: !rep.baseline })">
                   {{ rep.baseline ? '取消基准' : '设为基准' }}
                 </a-button>
-                <a-button size="small" @click="compareWithBaseline(rep)">
+                <a-button size="small" :disabled="!baselineId || baselineId === rep.reportId" @click="compareWithBaseline(rep)">
                   <GitCompare class="w-3.5 h-3.5 inline mr-0.5" />
                   对比基准
                 </a-button>
-                <a-button size="small" @click="exportReport(rep, 'HTML')">
-                  <Download class="w-3.5 h-3.5 inline mr-0.5" />
-                  导出 HTML
+                <a-button v-for="format in exportFormats" :key="format" size="small" @click="exportReport(rep, format)">
+                  <Download class="w-3.5 h-3.5 inline mr-0.5" />导出 {{ format }}
                 </a-button>
               </div>
             </div>
 
+            <div v-if="rep.type === 'PRESSURE' && rep.metrics" class="ds-caption">
+              {{ rep.conditions.role }} · 在线 {{ rep.metrics.online }} · 心跳应答 {{ rep.metrics.heartbeatAcks }}
+              <template v-if="rep.conditions.actualDurationMs != null"> · 实际用时 {{ (Number(rep.conditions.actualDurationMs) / 1000).toFixed(1) }} 秒</template>
+              <template v-if="rep.metrics.p95Ms != null"> · P95 {{ rep.metrics.p95Ms }} ms</template>
+            </div>
             <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs ds-mono bg-[var(--ds-canvas)] p-2 rounded-lg">
               <div>计划: {{ rep.counts.planned ?? 0 }}</div>
               <div>实跑: {{ rep.counts.executed ?? 0 }}</div>
@@ -857,6 +1042,7 @@ async function exportReport(rep: DS2Report, format: 'HTML' | 'PDF' | 'JSON' | 'X
     >
       <template #details="{ plan }">
         <div class="space-y-2 text-xs" data-testid="pressure-preview-details">
+          <div class="font-medium text-sm break-words" data-testid="pressure-target-summary">{{ describeTarget(previewPressure) }}</div>
           <div v-if="plan.targets?.length" class="rounded-lg bg-[var(--ds-canvas)] p-2.5 space-y-1">
             <div class="font-medium">影响目标（{{ plan.targets.length }}）</div>
             <div class="flex flex-wrap gap-1.5">
