@@ -352,9 +352,11 @@ final class Archive implements AutoCloseable {
     }
 
     static Source mux(Path tmp,String id,boolean hevc,Pipe input,int timeout) {
-        Video.run(List.of("ffmpeg","-hide_banner","-nostdin","-v","error","-y","-r","10",
+        // setts evaluates timestamps in packet time-base units, which need not be milliseconds.
+        String frame="1/("+FPS+"*TB)";
+        Video.run(List.of("ffmpeg","-hide_banner","-nostdin","-v","error","-y","-r",Integer.toString(FPS),
                 "-f",hevc?"hevc":"h264","-i","pipe:0","-map","0:v:0","-c:v","copy",
-                "-bsf:v","setts=ts=N*100:duration=100:time_base=1/1000","-f","matroska",tmp.toString()),input,timeout);
+                "-bsf:v","setts=ts=N*"+frame+":duration="+frame,"-f","matroska",tmp.toString()),input,timeout);
         Source check=Source.local(id,tmp,hevc);
         Video.run(List.of("ffmpeg","-nostdin","-v","error","-xerror","-threads","1",
                 "-i",tmp.toString(),"-map","0:v:0","-f","null","-"),null,timeout);

@@ -60,7 +60,7 @@
 | 编号 / 操作 | 归属 · 阶段 | 使用场景 | 实现位置 | 状态 / 证据 | 缺口或适用边界 | 验收用例与断言 |
 | --- | --- | --- | --- | --- | --- | --- |
 | MEDIA-ARCHIVE-001 按时检索 · UTC 区间 | 设备 · 2 | 设备录像查询 | Archive.query / DeviceMedia.query | 已实现且已验证 · 两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-001 | 内存存储与合成录像片段 | TC-MEDIA-ARCHIVE-001 Mock 契约核对跨日、半开边界、空洞和分页快照集合一致，重复或重叠片段拒绝。可选专项观察为跨天、边界、空洞与分页集合一致 |
-| MEDIA-ARCHIVE-002 实时录制 · 关键帧封片 | 设备 · 3 | 设备录像 | Archive.Recorder / Archive.seal | 已实现且已验证 · 两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-002 | 内存存储与合成录像片段 | TC-MEDIA-ARCHIVE-002 Mock 契约核对模拟写入、封存发布和失败，未封口不可查，失败不发布半片。可选专项观察为停录后片可解，未封口不展示 |
+| MEDIA-ARCHIVE-002 实时录制 · 关键帧封片 | 设备 · 3 | 设备录像 | Archive.Recorder / Archive.seal | 已实现且已验证 · 两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-002 | 内存存储与合成录像片段 | TC-MEDIA-ARCHIVE-002 Mock 契约核对模拟写入、封存发布和失败，未封口不可查，失败不发布半片。可选专项观察为停录后片可解，未封口不展示，10 帧/秒时每 10 帧封装时长为 1 秒 |
 | MEDIA-ARCHIVE-003 循环覆盖 · 配额回收 | 设备 · 3 | 存储管理 | Archive.retain / Archive.release / Archive.seal | 已实现且已验证 · 两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-003 | 内存存储与合成录像片段 | TC-MEDIA-ARCHIVE-003 Mock 契约核对配额耗尽保护在读和预置片，释放后重试按最早自有片回收。可选专项观察为读中片不删，满盘失败后可恢复 |
 | MEDIA-ARCHIVE-004 历史预生成 · 带时码分段 | 设备 · 2 | 合成取证 | ArchiveFixture、Archive.mux、Video.Block | 已实现且已验证 · 两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-004 | 内存存储与合成录像片段 | TC-MEDIA-ARCHIVE-004 Mock 契约核对预生成计划绑定 UTC、颜色和机位，拒绝越界帧和无效片名。可选专项观察为按时间命中正确色块和机位 |
 | MEDIA-ARCHIVE-005 回放控制 · seek pause scale | 设备 · 2 | 历史播放 | Stream.control / Stream.frame | 已实现且已验证 · 两轮 Mock · MediaContracts · TC-MEDIA-ARCHIVE-005 | 内存存储与合成录像片段 | TC-MEDIA-ARCHIVE-005 Mock 契约核对虚拟时钟核对暂停冻结、跳转第二片、倍速间隔与非法操作不改状态。可选专项观察为暂停冻结，跳转到 B，倍速按标记验算 |

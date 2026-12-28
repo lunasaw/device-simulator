@@ -286,7 +286,7 @@ final class GbDialogs implements AutoCloseable {
     private synchronized void end(Session session) {
         if (active.get(session.key)!=session) return;
         if (session.started && session.finished.get() && session.offer.historical()) {
-            service.engine.publish(service.id,"MediaStatus",frame("Notify","MediaStatus",service.engine.serial(service.id),
+            service.engine.mediaEnd(service.id,session.invitation,session.answer,frame("Notify","MediaStatus",service.engine.serial(service.id),
                     session.wireId,tag("NotifyType",121)));
         }
         remove(session);

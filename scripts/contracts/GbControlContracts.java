@@ -56,7 +56,7 @@ public final class GbControlContracts {
                     + "<PresetIndex>7</PresetIndex></HomePosition>";
             f.reject("Control", "DeviceControl", A, home, 400);
             f.preset(0x81, 7);
-            f.control(A, home, false);
+            f.control(A, home, true);
             var response = f.query("HomePositionQuery", A);
             eq("1", field(response, "Enabled"));
             eq("7", field(response, "PresetIndex"));
@@ -68,6 +68,8 @@ public final class GbControlContracts {
             closeTo(.25, f.axis("pan"));
             f.advance(1);
             closeTo(0, f.axis("pan"));
+            f.control(A, "<HomePosition><Enabled>0</Enabled></HomePosition>", true);
+            eq("0", field(f.query("HomePositionQuery", A), "Enabled"));
             pass("QUERY-004", "拒绝未定义的看守点，启用后回读目标与间隔，到期回位");
 
             eq("0", field(f.query("SDCardStatus", DEVICE), "SumNum"));

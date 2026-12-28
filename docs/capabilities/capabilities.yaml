@@ -485,7 +485,7 @@ groups:
     module: 云台查询
     dependency: 独立上级
     mock_contract: "拒绝未定义的看守点，启用后回读目标与间隔，到期回位"
-    acceptance: 读回启用、间隔与目标位
+    acceptance: 看守位启停各返回同 SN 的业务应答，再读回启用、间隔与目标位
     case: TC-GB-QUERY-004
     phase: 3
   - id: GB-QUERY-005
@@ -1492,7 +1492,7 @@ groups:
     module: SegmentWriter
     dependency: 临时卷
     mock_contract: "模拟写入、封存发布和失败，未封口不可查，失败不发布半片"
-    acceptance: 停录后片可解，未封口不展示
+    acceptance: 停录后片可解，未封口不展示，10 帧/秒时每 10 帧封装时长为 1 秒
     case: TC-MEDIA-ARCHIVE-002
     phase: 3
   - id: MEDIA-ARCHIVE-003
@@ -1804,7 +1804,7 @@ groups:
     module: 历史会话
     dependency: 独立 SIP 上级
     mock_contract: "自然结束只发送一次 121 通知，同通道直播继续"
-    acceptance: 仅自然结束一次，旁路直播不受影响
+    acceptance: 仅自然结束时在原 INVITE 对话内通知一次，旁路直播不受影响
     case: TC-GB-PLAYBACK-011
   - id: GB-PLAYBACK-012
     name: 下载结束
@@ -1819,7 +1819,7 @@ groups:
     module: 下载会话
     dependency: 文件接收器
     mock_contract: "完整下载仅末段完成后发出 121 通知，中断下载无完成回执"
-    acceptance: 仅最后一段完成后通知，残缺文件失败
+    acceptance: 仅最后一段完成后在原 INVITE 对话内通知，残缺文件失败
     case: TC-GB-PLAYBACK-012
   - id: GB-PLAYBACK-013
     name: 主动停止
@@ -2550,7 +2550,7 @@ groups:
     module: 预置位
     dependency: 独立 SIP 上级
     mock_contract: "分通道核对预置位编号、名称和列表数量，其他通道无该项"
-    acceptance: 编号和名称与保存结果一致
+    acceptance: 编号和名称与保存结果一致，空通道也返回 SumNum 和带 Num 的 PresetList
     case: TC-GB-PTZ-008
   - id: GB-PTZ-009
     name: 调用预置位
@@ -2640,7 +2640,7 @@ groups:
     module: 巡航调度
     dependency: 独立对端
     mock_contract: "巡航总表与明细组名、点序、驻留和速度一致，其他通道不泄露"
-    acceptance: 列表与轨迹明细点序一致
+    acceptance: 列表与轨迹明细点序一致，查询速度为 1 至 15
     case: TC-GB-PTZ-014
   - id: GB-PTZ-015
     name: 精准位置

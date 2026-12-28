@@ -423,7 +423,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                         true, "确认目标已向当前本地上级注册且租约有效");
             }
             String targetGbId = client.deviceGbId();
-            boolean channelScoped = "RECORDINGS".equals(queryType) || "PRESETS".equals(queryType);
+            boolean channelScoped = "RECORDINGS".equals(queryType) || "PRESETS".equals(queryType)
+                    || "PTZ_STATUS".equals(queryType);
             if (channelScoped) {
                 if (localDevice) {
                     var grant = currentGrant(deviceId, peerId, client, channelId, sharedCode);
@@ -1173,12 +1174,12 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 case "RECORDINGS" -> "RecordInfo";
                 case "PRESETS" -> "PresetQuery";
                 case "POSITION" -> "MobilePosition";
+                // GB/T 28181-2022 A.2.4.13 / A.2.6.15.
+                case "PTZ_STATUS" -> "PTZPosition";
                 default -> null;
             };
             if (cmdType == null) {
-                String msg = "PTZ_STATUS".equals(queryType)
-                        ? "GB/T 28181 标准未定义云台实时姿态查询（无 PTZPosition 协议报文），不以设备状态冒充；请使用「预置位」查询或在设备侧查看姿态"
-                        : "当前本地 GB28181 上级暂不支持查询类型: " + queryType;
+                String msg = "当前本地 GB28181 上级暂不支持查询类型: " + queryType;
                 return QueryOutcome.failed("UNSUPPORTED", msg, false,
                         "请改用 CATALOG、DEVICE_INFO、STATUS、PRESETS、POSITION 或 RECORDINGS");
             }
@@ -1299,6 +1300,27 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                     fArr.add(StrictJson.obj().put("key", "longitude").put("value", lonRaw));
                     fArr.add(StrictJson.obj().put("key", "latitude").put("value", latRaw));
                     if (altRaw != null) fArr.add(StrictJson.obj().put("key", "altitudeM").put("value", altRaw));
+                    entries.add(e);
+                } else if ("PTZPosition".equals(cmdType)) {
+                    String panRaw = parsed.fields().get("Pan");
+                    String tiltRaw = parsed.fields().get("Tilt");
+                    String zoomRaw = parsed.fields().get("Zoom");
+                    if (panRaw == null || tiltRaw == null || zoomRaw == null) {
+                        return QueryOutcome.failed("UNCONFIRMED",
+                                "设备未返回完整 PTZPosition 姿态",
+                                true, "检查设备侧 PTZPosition Response 是否包含 Pan、Tilt、Zoom");
+                    }
+                    ObjectNode e = StrictJson.obj().put("name", deviceId).put("online", true);
+                    e.set("target", StrictJson.obj().put("kind", "CHANNEL").put("id", channelId)
+                            .put("sceneId", sceneId).put(ownerField, deviceId));
+                    ObjectNode pose = StrictJson.obj().put("moving", false).put("direction", "STOP").put("speed", 0.0);
+                    pose.set("pose", StrictJson.obj().put("panDeg", Double.parseDouble(panRaw))
+                            .put("tiltDeg", Double.parseDouble(tiltRaw)).put("zoom", Double.parseDouble(zoomRaw)));
+                    e.set("pose", pose);
+                    var fArr = e.putArray("fields");
+                    fArr.add(StrictJson.obj().put("key", "panDeg").put("value", panRaw));
+                    fArr.add(StrictJson.obj().put("key", "tiltDeg").put("value", tiltRaw));
+                    fArr.add(StrictJson.obj().put("key", "zoom").put("value", zoomRaw));
                     entries.add(e);
                 } else if ("DeviceInfo".equals(cmdType)) {
                     ObjectNode e = StrictJson.obj()
@@ -2752,7 +2774,8 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
 
             var bridge = registry.stateBridge();
             boolean ptz = control && xml.fields().containsKey("PTZCmd");
-            boolean channelQuery = query && ("RecordInfo".equals(xml.cmdType()) || "PresetQuery".equals(xml.cmdType()));
+            boolean channelQuery = query && ("RecordInfo".equals(xml.cmdType()) || "PresetQuery".equals(xml.cmdType())
+                    || "PTZPosition".equals(xml.cmdType()));
             PeerConfiguration.LowerSharedChannel mapping = null;
             if (channelQuery || ptz) {
                 mapping = resolveGrant(lb.upperPeerId, null, target);
@@ -2896,6 +2919,22 @@ public final class LoopbackPeerProtocolGateway implements PeerProtocolGateway {
                 }
                 case "MobilePosition" -> LoopbackSipSupport.manscdp("Response", "MobilePosition", sn, targetId,
                         LoopbackSipSupport.xmlTag("Result", "ERROR"));
+                case "PTZPosition" -> {
+                    ObjectNode srcView = (bridge == null || mapping == null) ? null : bridge.deviceView(mapping.sourceDeviceId());
+                    JsonNode pose = null;
+                    if (srcView != null && mapping != null) {
+                        for (JsonNode ch : srcView.path("status").path("channels")) {
+                            if (mapping.sourceChannelId().equals(ch.path("channelId").asText())) {
+                                pose = ch.path("ptz").path("pose");
+                                break;
+                            }
+                        }
+                    }
+                    yield LoopbackSipSupport.manscdp("Response", "PTZPosition", sn, targetId,
+                            LoopbackSipSupport.xmlTag("Pan", pose == null ? 180.0 : pose.path("panDeg").asDouble(180.0))
+                                    + LoopbackSipSupport.xmlTag("Tilt", pose == null ? 0.0 : pose.path("tiltDeg").asDouble(0.0))
+                                    + LoopbackSipSupport.xmlTag("Zoom", pose == null ? 1.0 : pose.path("zoom").asDouble(1.0)));
+                }
                 default -> LoopbackSipSupport.manscdp("Response", xml.cmdType(), sn, targetId,
                         LoopbackSipSupport.xmlTag("Result", "OK"));
             };

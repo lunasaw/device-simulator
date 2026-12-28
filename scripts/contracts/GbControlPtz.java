@@ -124,10 +124,14 @@ final class GbControlPtz {
             pass("PTZ-007", "同编号覆盖保留令牌，重复设置不重复保存，重建机头后预置位仍可读");
 
             var result = f.query("PresetQuery", A);
+            eq("1", field(result, "SumNum"));
             eq("1", rows(result, "PresetList").get(0).getAttribute("Num"));
             eq("7", field(result, "PresetID"));
             eq("Preset 7", field(result, "PresetName"));
-            eq(0, rows(f.query("PresetQuery", B), "PresetID").size());
+            var empty = f.query("PresetQuery", B);
+            eq("0", field(empty, "SumNum"));
+            eq("0", rows(empty, "PresetList").get(0).getAttribute("Num"));
+            eq(0, rows(empty, "PresetID").size());
             pass("PTZ-008", "分通道核对预置位编号、名称和列表数量，其他通道无该项");
 
             f.move(2 | 4 | 32, 255, 255, 15);
@@ -193,8 +197,11 @@ final class GbControlPtz {
             eq("4", field(points.get(1), "PresetIndex"));
             for (var p : points) {
                 eq("2", field(p, "StayTime"));
-                eq("128", field(p, "Speed"));
+                eq("15", field(p, "Speed"));
             }
+            f.command(0x86, 2, 7);
+            var slow = f.query("CruiseTrackQuery", A, tag("Number", 2));
+            for (var point : rows(slow, "CruisePoint")) eq("7", field(point, "Speed"));
             f.reject("Query", "CruiseTrackQuery", B, tag("Number", 2), 400);
             pass("PTZ-014", "巡航总表与明细组名、点序、驻留和速度一致，其他通道不泄露");
         }
