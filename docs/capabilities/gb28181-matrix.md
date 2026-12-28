@@ -43,7 +43,7 @@
 | GB-QUERY-001 设备信息 · DeviceInfo | 设备 · 1 | query-info | GbCommands.query、DeviceInfo | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-QUERY-001 | 内存 SIP 对端和设备快照 | TC-GB-QUERY-001 Mock 契约核对按 GB18030 回读中文名称、型号、通道数，拒绝未知编号与重复 SN。可选专项观察为SN、型号、中文名和通道数一致 |
 | GB-QUERY-002 基本状态 · DeviceStatus | 设备 · 1 | query-status | GbCommands.query | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-QUERY-002 | 内存 SIP 对端和设备快照 | TC-GB-QUERY-002 Mock 契约核对通道离线时状态变为 OFFLINE 和 ERROR，未知通道无业务应答。可选专项观察为在线取回同 SN 和状态，掉线不误报 |
 | GB-QUERY-003 动态状态 · DeviceStatus | 设备 · 3 | 布防故障状态 | GbCommands.query、DeviceMedia.recording | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-QUERY-003 | 内存 SIP 对端和设备快照 | TC-GB-QUERY-003 Mock 契约核对录制、撤防和报警后读回动态状态，录像不串通道。可选专项观察为录像和布防改变后反查对应字段 |
-| GB-QUERY-004 看守位查询 · HomePositionQuery | 设备 · 3 | 设备扩展日志 | GbPtz.read、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-QUERY-004 | 内存 SIP 对端和设备快照 | TC-GB-QUERY-004 Mock 契约核对拒绝未定义的看守点，启用后回读目标与间隔，到期回位。可选专项观察为读回启用、间隔与目标位 |
+| GB-QUERY-004 看守位查询 · HomePositionQuery | 设备 · 3 | 设备扩展日志 | GbPtz.read、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-QUERY-004 | 内存 SIP 对端和设备快照 | TC-GB-QUERY-004 Mock 契约核对拒绝未定义的看守点，启用后回读目标与间隔，到期回位。可选专项观察为看守位启停各返回同 SN 的业务应答，再读回启用、间隔与目标位 |
 | GB-QUERY-005 存储卡状态 · SDCardStatus | 设备 · 3 | 存储状态日志 | GbCommands.query、DeviceMedia.storage | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-QUERY-005 | 内存 SIP 对端和设备快照 | TC-GB-QUERY-005 Mock 契约核对模拟缺卡、占用和满盘故障，核对容量、非负余量和错误状态。可选专项观察为写入后余量变化，故障状态可见 |
 
 ## T-GB-CATALOG · 多通道目录
@@ -97,8 +97,8 @@
 | GB-PLAYBACK-008 快放 · PLAY Scale | 设备 · 2 | PLAY_SPEED | GbDialogs.control、Stream.video | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-008 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-008 Mock 契约核对两倍速下 20 帧的首末包间隔为 950 毫秒。可选专项观察为2 倍下内容推进与墙钟比约 2 |
 | GB-PLAYBACK-009 慢放 · PLAY Scale | 设备 · 2 | PLAY_SPEED | GbDialogs.control、Stream.video | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-009 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-009 Mock 契约核对半速下 20 帧的首末包间隔为 3800 毫秒。可选专项观察为0.5 倍下内容推进与墙钟比约 0.5 |
 | GB-PLAYBACK-010 拖动定位 · PLAY Range | 设备 · 2 | PLAY_RANGE | GbDialogs.control、Stream.control | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-010 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-010 Mock 契约核对拖动至第 60 秒，越界请求返回 400，保留末段 20 帧。可选专项观察为偏移 60 秒命中目标画面，越界不移动 |
-| GB-PLAYBACK-011 回放结束 · MediaStatus 121 | 设备 · 2 | 历史会话关闭 | GbDialogs.end、Stream.video | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-011 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-011 Mock 契约核对自然结束只发送一次 121 通知，同通道直播继续。可选专项观察为仅自然结束一次，旁路直播不受影响 |
-| GB-PLAYBACK-012 下载结束 · MediaStatus 121 | 设备 · 2 | 独立下载验收 | GbDialogs.end、Stream.video | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-012 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-012 Mock 契约核对完整下载仅末段完成后发出 121 通知，中断下载无完成回执。可选专项观察为仅最后一段完成后通知，残缺文件失败 |
+| GB-PLAYBACK-011 回放结束 · MediaStatus 121 | 设备 · 2 | 历史会话关闭 | GbDialogs.end、Stream.video | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-011 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-011 Mock 契约核对自然结束只发送一次 121 通知，同通道直播继续。可选专项观察为仅自然结束时在原 INVITE 对话内通知一次，旁路直播不受影响 |
+| GB-PLAYBACK-012 下载结束 · MediaStatus 121 | 设备 · 2 | 独立下载验收 | GbDialogs.end、Stream.video | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-012 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-012 Mock 契约核对完整下载仅末段完成后发出 121 通知，中断下载无完成回执。可选专项观察为仅最后一段完成后在原 INVITE 对话内通知，残缺文件失败 |
 | GB-PLAYBACK-013 主动停止 · INFO TEARDOWN 或 BYE | 设备 · 2 | playback/stop | GbDialogs.control、GbDialogs.remove | 已实现且已验证 · 两轮 Mock · GbDialogContracts · TC-GB-PLAYBACK-013 | 预置跨日片段、模拟时钟与内存接收端 | TC-GB-PLAYBACK-013 Mock 契约核对BYE 先于 EOF，迟到回调不会生成完成通知。可选专项观察为先停后到 EOF 回调不重复通知 |
 
 ## T-GB-CONFIG · 配置与远控
@@ -131,13 +131,13 @@
 | GB-PTZ-005 光圈 · PTZCmd 44/48 | 设备 · 3 | 独立对端 | GbPtz.decode、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-005 | 内存云台、镜头和预置配置 | TC-GB-PTZ-005 Mock 契约核对光圈开合改变镜头读数且不影响方位与焦点，拒绝冲突位。可选专项观察为开合改变目标字段且不改变方位 |
 | GB-PTZ-006 停止 · PTZCmd 00/40 | 设备 · 3 | ptz/stop | GbPtz.decode、CameraHead.stop | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-006 | 内存云台、镜头和预置配置 | TC-GB-PTZ-006 Mock 契约核对00 停 PTZ 保留 FI，40 停 FI 保留 PTZ，跨看门狗期限姿态稳定。可选专项观察为停后两次读数相同，旧定时器无效 |
 | GB-PTZ-007 设置预置位 · PTZCmd 81 | 设备 · 3 | ptz/preset | GbPtz.decode、CameraHead.command | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-007 | 内存云台、镜头和预置配置 | TC-GB-PTZ-007 Mock 契约核对同编号覆盖保留令牌，重复设置不重复保存，重建机头后预置位仍可读。可选专项观察为同编号再次设置只更新一次 |
-| GB-PTZ-008 预置位查询 · PresetQuery | 设备 · 3 | query-preset | GbPtz.read | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-008 | 内存云台、镜头和预置配置 | TC-GB-PTZ-008 Mock 契约核对分通道核对预置位编号、名称和列表数量，其他通道无该项。可选专项观察为编号和名称与保存结果一致 |
+| GB-PTZ-008 预置位查询 · PresetQuery | 设备 · 3 | query-preset | GbPtz.read | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-008 | 内存云台、镜头和预置配置 | TC-GB-PTZ-008 Mock 契约核对分通道核对预置位编号、名称和列表数量，其他通道无该项。可选专项观察为编号和名称与保存结果一致，空通道也返回 SumNum 和带 Num 的 PresetList |
 | GB-PTZ-009 调用预置位 · PTZCmd 82 | 设备 · 3 | ptz/preset | GbPtz.decode、CameraHead.go | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-009 | 内存云台、镜头和预置配置 | TC-GB-PTZ-009 Mock 契约核对偏离后调用预置位，读回保存的水平角、垂直角与倍率。可选专项观察为离开后调用回到保存位置和倍率 |
 | GB-PTZ-010 删除预置位 · PTZCmd 83 | 设备 · 3 | ptz/preset | GbPtz.decode、CameraHead.command | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-010 | 内存云台、镜头和预置配置 | TC-GB-PTZ-010 Mock 契约核对拒绝删除巡航引用点，解除引用后可删除，再调用被拒且不移动。可选专项观察为删除后列表无此项，再调用不移动 |
 | GB-PTZ-011 巡航 · PTZCmd 84 至 88 | 设备 · 3 | 独立对端 | GbPtz.decode、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-011 | 内存云台、镜头和预置配置 | TC-GB-PTZ-011 Mock 契约核对双点巡航按序驻留并到达，停止后不再切点，拒绝未知组。可选专项观察为按序访问两点，驻留可量测，停止无后续动作 |
 | GB-PTZ-012 自动扫描 · PTZCmd 89/8A | 设备 · 3 | 独立对端 | GbPtz.decode、CameraHead.tick | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-012 | 内存云台、镜头和预置配置 | TC-GB-PTZ-012 Mock 契约核对缺扫描边界时拒绝启动，设定后两端换向并可停止。可选专项观察为到左右边界换向且停止生效 |
 | GB-PTZ-013 辅助开关 · PTZCmd 8C/8D | 设备 · 3 | 独立对端 | GbPtz.decode、CameraHead.command | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-013 | 内存云台、镜头和预置配置 | TC-GB-PTZ-013 Mock 契约核对重复辅助开关指令幂等，关闭可读，编号零被拒绝。可选专项观察为指定开关正确变化，重复包不重复步进 |
-| GB-PTZ-014 巡航信息 · CruiseTrackListQuery、CruiseTrackQuery | 设备 · 3 | 轨迹日志 | GbPtz.read | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-014 | 内存云台、镜头和预置配置 | TC-GB-PTZ-014 Mock 契约核对巡航总表与明细组名、点序、驻留和速度一致，其他通道不泄露。可选专项观察为列表与轨迹明细点序一致 |
+| GB-PTZ-014 巡航信息 · CruiseTrackListQuery、CruiseTrackQuery | 设备 · 3 | 轨迹日志 | GbPtz.read | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-014 | 内存云台、镜头和预置配置 | TC-GB-PTZ-014 Mock 契约核对巡航总表与明细组名、点序、驻留和速度一致，其他通道不泄露。可选专项观察为列表与轨迹明细点序一致，查询速度为 1 至 15 |
 | GB-PTZ-015 精准位置 · PTZPosition | 设备 · 3 | 设备扩展状态 | GbPtz.position | 已实现且已验证 · 两轮 Mock · GbControlContracts · TC-GB-PTZ-015 | 内存云台、镜头和预置配置 | TC-GB-PTZ-015 Mock 契约核对运动中精确位置按角度和倍率读回，停止后三个轴保持稳定。可选专项观察为运动中变化，停止后稳定 |
 
 ## T-GB-EVENT · 事件与订阅

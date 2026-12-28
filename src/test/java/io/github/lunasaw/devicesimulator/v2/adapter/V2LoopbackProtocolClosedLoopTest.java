@@ -794,7 +794,8 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(subTl.path("items").get(0).path("raw").asText()).contains("b=AS:512");
             awaitOp(app, app.labs().stopSession(app.operations(), "b38-sstop", "fp-b38-sstop", sGb, subPlay.path("sessionId").asText()));
 
-            // Batch 5: PTZ MOVE/SAVE_PRESET 99/CALL_PRESET 99, PRESETS query, DEVICE_INFO/STATUS fields, POSITION & PTZ_STATUS UNSUPPORTED
+            // Batch 5: PTZ MOVE/SAVE_PRESET 99/CALL_PRESET 99, PRESETS query, DEVICE_INFO/STATUS fields,
+            // POSITION and GB/T 28181-2022 PTZPosition query.
             awaitOp(app, app.labs().remotePtz(app.operations(), "b38-mv", "fp-b38-mv", sGb, lGb,
                     StrictJson.obj().put("action", "MOVE").put("pan", 0.5).put("tilt", 0.0).put("zoom", 0.0).put("timeoutMs", 500)));
             awaitOp(app, app.labs().remotePtz(app.operations(), "b38-sp", "fp-b38-sp", sGb, lGb,
@@ -819,8 +820,9 @@ class V2LoopbackProtocolClosedLoopTest {
             assertThat(posQ.path("state").asText()).isEqualTo("FAILED");
             ObjectNode ptzsGbQ = awaitOp(app, app.labs().query(app.operations(), "b38-gb-ptzs", "fp-b38-gb-ptzs",
                     sGb, lGb, StrictJson.obj().put("type", "PTZ_STATUS")));
-            assertThat(ptzsGbQ.path("state").asText()).isEqualTo("FAILED");
-            assertThat(ptzsGbQ.path("issue").path("code").asText()).isEqualTo("UNSUPPORTED");
+            assertThat(ptzsGbQ.path("state").asText()).isEqualTo("SUCCEEDED");
+            ObjectNode ptzGbRes = app.labs().getQueryResult(sGb, lGb, ptzsGbQ.path("operationId").asText(), cursors, "fh-gb-ptzs", 50, null);
+            assertThat(ptzGbRes.path("entries")).hasSize(1);
 
             // Batch 6: GB Alarm timeline evidence with redacted SIP Notify/Alarm
             ObjectNode alOp = awaitOp(app, physical.alarm(app.operations(), "b38-al", "fp-b38-al", sGb, dGb, "C1",

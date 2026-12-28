@@ -1893,7 +1893,7 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
             boolean record = control && xml.fields().containsKey("RecordCmd");
             boolean reset = control && xml.fields().containsKey("AlarmCmd");
             boolean channelQuery = query && ("PresetQuery".equals(xml.cmdType()) || "RecordInfo".equals(xml.cmdType())
-                    || "Alarm".equals(xml.cmdType()));
+                    || "Alarm".equals(xml.cmdType()) || "PTZPosition".equals(xml.cmdType()));
             boolean channelScoped = channelQuery || record || reset || ptz || broadcast;
             String target = xml.deviceId();
             String recipient = LoopbackSipSupport.requestUser(req);
@@ -2091,6 +2091,27 @@ public final class LoopbackDeviceProtocolGateway implements DeviceProtocolGatewa
                     yield LoopbackSipSupport.manscdp("Response", "MobilePosition", sn, targetId,
                             body == null ? LoopbackSipSupport.xmlTag("Result", "ERROR")
                                     : LoopbackSipSupport.xmlTag("Result", "OK") + body);
+                }
+                case "PTZPosition" -> {
+                    ObjectNode view = bridge.deviceView(deviceId);
+                    JsonNode ptz = null;
+                    if (view != null) {
+                        for (JsonNode ch : view.path("status").path("channels")) {
+                            if (channelId.equals(ch.path("channelId").asText())) {
+                                ptz = ch.path("ptz");
+                                break;
+                            }
+                        }
+                    }
+                    if (ptz == null || !ptz.isObject()) {
+                        yield LoopbackSipSupport.manscdp("Response", "PTZPosition", sn, targetId,
+                                LoopbackSipSupport.xmlTag("Result", "ERROR"));
+                    }
+                    JsonNode pose = ptz.path("pose");
+                    yield LoopbackSipSupport.manscdp("Response", "PTZPosition", sn, targetId,
+                            LoopbackSipSupport.xmlTag("Pan", pose.path("panDeg").asDouble(180.0))
+                                    + LoopbackSipSupport.xmlTag("Tilt", pose.path("tiltDeg").asDouble(0.0))
+                                    + LoopbackSipSupport.xmlTag("Zoom", pose.path("zoom").asDouble(1.0)));
                 }
                 case "ConfigDownload" -> LoopbackSipSupport.manscdp("Response", "ConfigDownload", sn, targetId,
                         GbDeviceDetails.config(activeConfig, xml.fields().getOrDefault("ConfigType", ""),

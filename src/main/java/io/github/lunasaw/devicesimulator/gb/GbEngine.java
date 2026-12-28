@@ -575,6 +575,26 @@ public final class GbEngine implements ProtocolEngine {
         return registered(id) ? message(devices.get(id),kind,xml) : no();
     }
 
+    // GB/T 28181 §9.8 完成通知沿用接收 INVITE 形成的对话，不能另建 MESSAGE 会话。
+    CompletableFuture<Boolean> mediaEnd(String id,Request invite,Response answer,String xml) {
+        if (!registered(id)) return no();
+        try {
+            var device=devices.get(id);
+            var local=(ToHeader)answer.getHeader(ToHeader.NAME);
+            var peer=(FromHeader)invite.getHeader(FromHeader.NAME);
+            String call=((CallIdHeader)invite.getHeader(CallIdHeader.NAME)).getCallId();
+            var body=declaration()+xml;
+            var request=SipRequestBuilderFactory.createMessageRequest(device.from,to(),body,call);
+            var headers=SipFactory.getInstance().createHeaderFactory();
+            request.setHeader(headers.createFromHeader(local.getAddress(),local.getTag()));
+            request.setHeader(headers.createToHeader(peer.getAddress(),peer.getTag()));
+            encodeXml(request,body);
+            return transact(sequence(request,device),"MediaStatus").thenApply(GbEngine::ok);
+        } catch (Exception e) {
+            return no();
+        }
+    }
+
     String serial(String id) { return devices.get(id).sn(); }
 
     CompletableFuture<Response> notify(String id,String target,String call,String localTag,String remoteTag,

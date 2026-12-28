@@ -86,8 +86,12 @@ public final class GbDialogContracts {
             return req;
         }
         Request notify(String body) throws Exception { return make("MESSAGE","msg"+(++serial),null,1,"MANSCDP+xml",body); }
-        void finishNotice() throws Exception {
+        void finishNotice(Dialog dialog) throws Exception {
             var m=request("MESSAGE");
+            String call=((CallIdHeader)m.getHeader(CallIdHeader.NAME)).getCallId();
+            check(call.equals(((CallIdHeader)dialog.invite.getHeader(CallIdHeader.NAME)).getCallId())
+                && dialog.tag.equals(((FromHeader)m.getHeader(FromHeader.NAME)).getTag())
+                && "upper".equals(((ToHeader)m.getHeader(ToHeader.NAME)).getTag()),"121 must use original INVITE dialog");
             var notice=GbXml.read(m,config.charset);
             check("MediaStatus".equals(notice.command()) && CHANNEL.equals(notice.target())
                 && notice.fields().path("NotifyType").asInt()==121,"natural end notification");
@@ -286,7 +290,7 @@ public final class GbDialogContracts {
             h.info(2,"PLAY","Range: npt=63-\r\n",400);
             var live=new Dialog(r,sdp("Play",MAIN,""));live.answer();live.ack();
             frames(r.media,h.lease,0,20,false,1900);
-            r.drain();r.finishNotice();
+            r.drain();r.finishNotice(h);
             check(live.view().path("active").asBoolean() && readers(r.media)==1,"sibling playback");
             MediaFixture.eof(r.media,h.lease.sessionId());r.drain();r.pendingNone();
             pass("PLAYBACK-004","核对回放时间窗、每帧 PS 结构、时钟、末帧内容时间");
@@ -304,7 +308,7 @@ public final class GbDialogContracts {
                 catch(Exception ex) { throw new AssertionError(ex); }
                 check(h.view().path("speed").asDouble()==speed,"resume speed");
             });
-            frames(r.media,h.lease,0,20,false,(long)(1900/speed));r.drain();r.finishNotice();
+            frames(r.media,h.lease,0,20,false,(long)(1900/speed));r.drain();r.finishNotice(h);
             if(speed==2) {
                 pass("PLAYBACK-006","INFO 暂停期间推进虚拟时钟 500 毫秒，时标不前进且无包");
                 pass("PLAYBACK-007","原位置续播保留倍速，未跳过首帧");
@@ -314,7 +318,7 @@ public final class GbDialogContracts {
         try (var r=new Rig()) {
             var h=history(r,32,true);
             frames(r.media,h.lease,0,320,false,15950);
-            r.drain();r.finishNotice();
+            r.drain();r.finishNotice(h);
             check(h.view().path("bytesSent").asInt()==320*(2713+36),"download length");
             pass("PLAYBACK-005","跨片段下载重组 320 个模拟访问单元，核对总字节和末帧");
             var partial=history(r,32,true);

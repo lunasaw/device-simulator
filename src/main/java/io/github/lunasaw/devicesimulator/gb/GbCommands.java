@@ -259,6 +259,8 @@ final class GbCommands {
                 if (enable!=0 && enable!=1) throw invalid();
                 device.change(local,"ptz",object().put("action","home").put("enabled",enable==1)
                         .put("resetTime",number(home,"ResetTime",60)).put("presetId",number(home,"PresetIndex",1)));
+                // GB/T 28181—2022 9.3.1 e)：看守位控制需另发同 SN 的执行结果。
+                return true;
             }
             case "IFrameCmd","IFameCmd" -> {
                 if (!"Send".equals(value) || "IFameCmd".equals(action) && !policy.sdk()) throw invalid();

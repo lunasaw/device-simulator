@@ -170,12 +170,12 @@ class LowerCascadeMultiUpperTest {
             assertThatThrownBy(() -> app.labs().query(app.operations(), reqId(), reqId(), SCENE, labB_C1, recBody))
                     .isInstanceOf(V2Exception.class).extracting("httpStatus", "code").containsExactly(403, "NOT_SHARED");
 
-            // PTZ_STATUS: 403 NOT_SHARED on ungranted C3; honest UNSUPPORTED on granted C2 (GB/T 28181 has no PTZPosition)
+            // PTZ_STATUS: 403 NOT_SHARED on ungranted C3; granted C2 uses GB/T 28181 PTZPosition.
             assertThatThrownBy(() -> app.labs().query(app.operations(), reqId(), reqId(), SCENE, labA_C3, obj().put("type", "PTZ_STATUS")))
                     .isInstanceOf(V2Exception.class).extracting("httpStatus", "code").containsExactly(403, "NOT_SHARED");
             ObjectNode ptzStOp = awaitOp(app, app.labs().query(app.operations(), reqId(), reqId(), SCENE, labA_C2, obj().put("type", "PTZ_STATUS")));
-            assertThat(ptzStOp.path("state").asText()).isEqualTo("FAILED");
-            assertThat(ptzStOp.at("/issue/code").asText()).isEqualTo("UNSUPPORTED");
+            assertThat(ptzStOp.path("state").asText()).isEqualTo("SUCCEEDED");
+            assertThat(queryResult(app, labA_C2, ptzStOp).path("entries")).hasSize(1);
 
             // 1d. Shared physical state PTZ + Preset cross-upper readback, unauthorized PTZ rejected without mutation
             double c2PanBefore = app.devices().getChannel(SCENE, devId, "C2").at("/ptz/pose/panDeg").asDouble();

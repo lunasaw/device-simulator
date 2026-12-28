@@ -55,7 +55,8 @@ final class GbPtz {
             case "PresetQuery":
                 for (var p : ptz.path("presets")) items.add("<Item>"+tag("PresetID",p.path("presetId").asInt())
                         +tag("PresetName",text(p,"name"))+"</Item>");
-                return list("PresetList",items);
+                // 空列表也必须显式携带总数和本页条数，不能把空结果与缺失响应混淆。
+                return tag("SumNum",items.size())+(items.isEmpty()?"<PresetList Num=\"0\"/>":list("PresetList",items));
             case "PTZPosition": return position(ptz);
             case "HomePositionQuery":
                 var home=ptz.path("home");
@@ -71,8 +72,10 @@ final class GbPtz {
             case "CruiseTrackQuery":
                 int group=query.number("Number",-1);
                 for (var cruise : ptz.path("cruises")) if (cruise.path("group").asInt()==group) {
+                    // 86H 的控制速度值可超出 A.2.6.14 的应答范围，保留原始运动设置，仅限制读回档位。
+                    int speed=Math.max(1,Math.min(15,cruise.path("speed").asInt(64)));
                     for (var point : cruise.path("points")) items.add("<CruisePoint>"+tag("PresetIndex",point.asInt())
-                            +tag("StayTime",cruise.path("dwell").asInt(2))+tag("Speed",cruise.path("speed").asInt(64))+"</CruisePoint>");
+                            +tag("StayTime",cruise.path("dwell").asInt(2))+tag("Speed",speed)+"</CruisePoint>");
                     return tag("Number",group)+tag("Name","Cruise "+group)+tag("SumNum",items.size())+list("CruisePointList",items);
                 }
                 throw invalid();
