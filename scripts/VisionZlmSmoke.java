@@ -112,7 +112,9 @@ class VisionZlmSmoke {
                     publisher = new ProcessBuilder(ffmpeg.toString(), "-hide_banner", "-loglevel", "error",
                             "-re", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", WIDTH + "x" + HEIGHT, "-framerate", "5",
                             "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-                            "-pix_fmt", "yuv420p", "-g", "5", "-f", "rtsp", "-rtsp_transport", "tcp", url)
+                            // zerolatency uses slice threads. An RTSP reader can join on the tail of a multi-slice IDR.
+                            "-pix_fmt", "yuv420p", "-threads:v", "1", "-g", "5",
+                            "-f", "rtsp", "-rtsp_transport", "tcp", url)
                             .directory(dir.toFile()).redirectError(dir.resolve("ffmpeg.log").toFile()).start();
                     change(catalog, "present");
                     if ("smoke".equals(args[0])) {

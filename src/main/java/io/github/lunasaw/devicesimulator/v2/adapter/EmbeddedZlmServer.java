@@ -587,8 +587,10 @@ public final class EmbeddedZlmServer implements AutoCloseable {
             desired.get("rtsp").put("port", Integer.toString(publish.rtspPort()));
             desired.put("protocol", mapOf("enable_hls", "0", "enable_hls_fmp4", "0",
                     "enable_audio", "0", "add_mute_audio", "0"));
+            // On a mid-GOP join, never encode a concealed H.264 frame into a valid-looking JPEG.
             desired.put("ffmpeg", mapOf("bin", publish.ffmpeg().toString(),
-                    "snap", "%s -rtsp_transport tcp -analyzeduration 100000 -probesize 65536 -i %s -y -f mjpeg -frames:v 1 -an %s"));
+                    "snap", "%s -xerror -rtsp_transport tcp -err_detect explode -skip_frame nokey -threads:v 1 "
+                            + "-analyzeduration 100000 -probesize 524288 -i %s -y -f mjpeg -frames:v 1 -an %s"));
         }
 
         Map<String, Map<String, String>> remaining = new LinkedHashMap<>();
