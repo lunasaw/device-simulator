@@ -26,6 +26,7 @@ import io.github.lunasaw.devicesimulator.v2.lab.LabService;
 import io.github.lunasaw.devicesimulator.v2.lab.M5Routes;
 import io.github.lunasaw.devicesimulator.v2.lab.PreviewService;
 import io.github.lunasaw.devicesimulator.v2.lab.TimelineService;
+import io.github.lunasaw.devicesimulator.v2.media.SourceCatalog;
 import io.github.lunasaw.devicesimulator.v2.peer.M4Routes;
 import io.github.lunasaw.devicesimulator.v2.peer.PeerService;
 import io.github.lunasaw.devicesimulator.v2.runtime.CapabilityCatalog;
@@ -78,6 +79,7 @@ public final class V2Application implements AutoCloseable {
     private final DeviceService devices;
     private final PhysicalStateService physical;
     private final PreviewService previews;
+    private final SourceCatalog sourceCatalog;
     private final PeerService peers;
     private final TimelineService timeline;
     private final LabService labs;
@@ -154,8 +156,9 @@ public final class V2Application implements AutoCloseable {
         this.devices = new DeviceService(store, runtime, plans, settings, templates, scenes, groups, ids, ports,
                 adapterBundle.deviceGateway());
         this.physical = new PhysicalStateService(devices, files, safeClock);
+        this.sourceCatalog = new SourceCatalog(safeClock);
         this.physical.setPlanEngine(plans);
-        this.previews = new PreviewService(scenes, devices, adapterBundle.previewGateway(), safeClock);
+        this.previews = new PreviewService(scenes, devices, adapterBundle.previewGateway(), safeClock, sourceCatalog);
         this.peers = new PeerService(store, runtime, plans, settings, policy, scenes, devices, ports,
                 adapterBundle.peerGateway());
         this.timeline = new TimelineService(runtime.runId(), scenes);
@@ -200,6 +203,11 @@ public final class V2Application implements AutoCloseable {
         this.httpHandler = new V2HttpHandler(router, catalog, runtime.runId(), token, safePageToken, web);
         this.logBuffer.append("INFO", "DS2 v2 control plane initialized (" + router.registered().size()
                 + " operations, adapters=" + adapterBundle.mode() + ")", null, null, null);
+    }
+
+    /** Safe synthetic media catalog used by device/channel snapshots and runtime tests. */
+    public SourceCatalog sourceCatalog() {
+        return sourceCatalog;
     }
 
     private void wireAdapterBridges() {

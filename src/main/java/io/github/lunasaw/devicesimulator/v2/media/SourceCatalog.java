@@ -1,0 +1,272 @@
+package io.github.lunasaw.devicesimulator.v2.media;
+
+import io.github.lunasaw.devicesimulator.v2.adapter.SyntheticMediaCodec;
+import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Registry for the small, safe material set used by the simulator.
+ *
+ * <p>Only built-in synthetic references are accepted. A binding is immutable from the
+ * point of view of an acquired {@link AssetSession}, so changing a channel's material
+ * cannot alter a preview/session that already captured the old generation.</p>
+ */
+public final class SourceCatalog {
+    public static final String PERSON_PRESENT = "person-present";
+    public static final String PERSON_ABSENT = "person-absent";
+    public static final String ROLE_MAIN = "main";
+    public static final String ROLE_SUB = "sub";
+    private static final Set<String> ROLES = Set.of(ROLE_MAIN, ROLE_SUB);
+    private static final Set<String> TYPES = Set.of(PERSON_PRESENT, PERSON_ABSENT);
+
+    public record MediaAsset(String id, String displayName, String type, String sourceRef,
+                             String contentSha256, boolean available,
+                             Set<String> deviceIds, Set<String> channelIds, Set<String> roles) {
+        public MediaAsset {
+            id = requireToken(id, "id");
+            displayName = requireText(displayName, "displayName");
+            type = requireType(type);
+            sourceRef = requireSourceRef(sourceRef);
+            contentSha256 = requireSha(contentSha256, "contentSha256");
+            deviceIds = Set.copyOf(deviceIds == null ? Set.of("*") : deviceIds);
+            channelIds = Set.copyOf(channelIds == null ? Set.of("*") : channelIds);
+            roles = Set.copyOf(roles == null ? ROLES : roles);
+            if (!roles.stream().allMatch(ROLES::contains)) throw invalid("roles", "仅支持 main 或 sub");
+        }
+
+        public boolean appliesTo(String deviceId, String channelId, String role) {
+            return available && roles.contains(role)
+                    && (deviceIds.contains("*") || deviceIds.contains(deviceId))
+                    && (channelIds.contains("*") || channelIds.contains(channelId));
+        }
+    }
+
+    public record Binding(String sceneId, String deviceId, String channelId, String role,
+                          String assetId, long generation, Instant boundAt) {
+        public Binding {
+            sceneId = requireToken(sceneId, "sceneId");
+            deviceId = requireToken(deviceId, "deviceId");
+            channelId = requireToken(channelId, "channelId");
+            role = requireRole(role);
+            assetId = requireToken(assetId, "assetId");
+            if (generation < 1) throw invalid("generation", "必须为正整数");
+            boundAt = Objects.requireNonNull(boundAt, "boundAt");
+        }
+    }
+
+    public record AssetSession(String sceneId, String deviceId, String channelId, String role,
+                               String assetId, long generation, Instant openedAt) {
+        public AssetSession {
+            sceneId = requireToken(sceneId, "sceneId");
+            deviceId = requireToken(deviceId, "deviceId");
+            channelId = requireToken(channelId, "channelId");
+            role = requireRole(role);
+            assetId = requireToken(assetId, "assetId");
+            if (generation < 1) throw invalid("generation", "必须为正整数");
+            openedAt = Objects.requireNonNull(openedAt, "openedAt");
+        }
+    }
+
+    public record Snapshot(String assetId, String contentSha256, byte[] bytes,
+                           String sceneId, String deviceId, String channelId, String role,
+                           long generation, Instant capturedAt) {
+        public Snapshot {
+            bytes = bytes == null ? new byte[0] : bytes.clone();
+            capturedAt = Objects.requireNonNull(capturedAt, "capturedAt");
+        }
+        @Override public byte[] bytes() { return bytes.clone(); }
+    }
+
+    private final Clock clock;
+    private final Map<String, MediaAsset> assets = new ConcurrentHashMap<>();
+    private final Map<BindingKey, Binding> bindings = new ConcurrentHashMap<>();
+    private final AtomicLong generation = new AtomicLong(1);
+    private final Map<String, byte[]> content = new ConcurrentHashMap<>();
+
+    public SourceCatalog() { this(Clock.systemUTC()); }
+
+    public SourceCatalog(Clock clock) {
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+        addBuiltin(PERSON_ABSENT, "Person absent", new Color(35, 102, 74), "No person");
+        addBuiltin(PERSON_PRESENT, "Person present", new Color(148, 48, 52), "Person present");
+    }
+
+    private void addBuiltin(String type, String displayName, Color color, String marker) {
+        String sourceRef = "synthetic:" + type;
+        byte[] bytes = renderDeterministic(displayName, marker, color);
+        String digest = StrictJson.sha256Hex(bytes);
+        content.put(sourceRef, bytes.clone());
+        assets.put(type, new MediaAsset(type, displayName, type, sourceRef, digest, true,
+                Set.of("*"), Set.of("*"), ROLES));
+    }
+
+    /** Returns the two built-in assets in stable id order. */
+    public List<MediaAsset> list() {
+        return assets.values().stream().sorted(Comparator.comparing(MediaAsset::id)).toList();
+    }
+
+    public MediaAsset get(String assetId) {
+        MediaAsset asset = assets.get(requireToken(assetId, "assetId"));
+        if (asset == null) throw V2Exception.notFound("未找到素材: " + assetId);
+        return asset;
+    }
+
+    /** Validates a material reference and returns its immutable descriptor. */
+    public MediaAsset validate(String assetId, String deviceId, String channelId, String role) {
+        String did = requireToken(deviceId, "deviceId");
+        String cid = requireToken(channelId, "channelId");
+        String r = requireRole(role);
+        MediaAsset asset = get(assetId);
+        if (!asset.appliesTo(did, cid, r)) {
+            throw V2Exception.unprocessable("MATERIAL_NOT_APPLICABLE", "素材不适用于指定设备、通道或码流角色",
+                    "选择适用的素材或调整设备通道范围");
+        }
+        if (!content.containsKey(asset.sourceRef())) {
+            throw V2Exception.unprocessable("MATERIAL_UNAVAILABLE", "素材内容不可用",
+                    "重新准备已登记的合成素材");
+        }
+        return asset;
+    }
+
+    /** Binds only the built-in synthetic source. Failed validation leaves the old binding unchanged. */
+    public Binding bind(String sceneId, String deviceId, String channelId, String role, String assetId) {
+        String sid = requireToken(sceneId, "sceneId");
+        String did = requireToken(deviceId, "deviceId");
+        String cid = requireToken(channelId, "channelId");
+        String r = requireRole(role);
+        MediaAsset asset = validate(assetId, did, cid, r);
+        BindingKey key = new BindingKey(sid, did, cid, r);
+        long next = generation.incrementAndGet();
+        Binding replacement = new Binding(sid, did, cid, r, asset.id(), next, clock.instant());
+        bindings.put(key, replacement);
+        return replacement;
+    }
+
+    /** Returns the current explicit binding, or the deterministic absent default if none was set. */
+    public Binding currentBinding(String sceneId, String deviceId, String channelId, String role) {
+        String sid = requireToken(sceneId, "sceneId");
+        String did = requireToken(deviceId, "deviceId");
+        String cid = requireToken(channelId, "channelId");
+        String r = requireRole(role);
+        Binding found = bindings.get(new BindingKey(sid, did, cid, r));
+        if (found != null) return found;
+        return new Binding(sid, did, cid, r, PERSON_ABSENT, 0L + 1, clock.instant());
+    }
+
+    /** Captures the current generation for a session. */
+    public AssetSession openSession(String sceneId, String deviceId, String channelId, String role) {
+        Binding b = currentBinding(sceneId, deviceId, channelId, role);
+        return new AssetSession(b.sceneId(), b.deviceId(), b.channelId(), b.role(), b.assetId(), b.generation(), clock.instant());
+    }
+
+    /** Captures a deterministic snapshot from the session's asset, even after a rebind. */
+    public Snapshot snapshot(AssetSession session) {
+        Objects.requireNonNull(session, "session");
+        MediaAsset asset = validate(session.assetId(), session.deviceId(), session.channelId(), session.role());
+        byte[] bytes = content.get(asset.sourceRef());
+        if (bytes == null) throw V2Exception.unprocessable("MATERIAL_UNAVAILABLE", "素材内容不可用", "重新准备素材");
+        return new Snapshot(asset.id(), asset.contentSha256(), bytes,
+                session.sceneId(), session.deviceId(), session.channelId(), session.role(),
+                session.generation(), clock.instant());
+    }
+
+    /** Resolves and captures the current binding in one operation. */
+    public Snapshot snapshot(String sceneId, String deviceId, String channelId, String role) {
+        return snapshot(openSession(sceneId, deviceId, channelId, role));
+    }
+
+    /** Stable JSON-friendly descriptor for control-plane responses. */
+    public Map<String, Object> describe(MediaAsset asset) {
+        return Map.of("id", asset.id(), "displayName", asset.displayName(), "type", asset.type(),
+                "sourceRef", asset.sourceRef(), "contentSha256", asset.contentSha256(),
+                "available", asset.available(), "deviceIds", asset.deviceIds(),
+                "channelIds", asset.channelIds(), "roles", asset.roles());
+    }
+
+    private record BindingKey(String sceneId, String deviceId, String channelId, String role) {}
+
+    private static byte[] renderDeterministic(String title, String marker, Color color) {
+        try {
+            BufferedImage img = new BufferedImage(320, 180, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = img.createGraphics();
+            try {
+                g.setColor(color);
+                g.fillRect(0, 0, img.getWidth(), img.getHeight());
+                g.setColor(Color.WHITE);
+                g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 18));
+                g.drawString(title, 20, 70);
+                g.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 14));
+                g.drawString(marker, 20, 100);
+                g.drawString("Voglander simulator", 20, 130);
+            } finally {
+                g.dispose();
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
+            if (!ImageIO.write(img, "jpg", out) || out.size() <= 32) throw new IOException("jpeg encoder unavailable");
+            return out.toByteArray();
+        } catch (IOException | RuntimeException e) {
+            // The media adapter has a valid minimal JPEG fallback and remains usable in headless JREs.
+            return SyntheticMediaCodec.renderJpeg(title, marker, 0, 0, 1);
+        }
+    }
+
+    private static String requireType(String value) {
+        String type = requireToken(value, "type");
+        if (!TYPES.contains(type)) throw invalid("type", "仅支持 person-present 或 person-absent");
+        return type;
+    }
+
+    private static String requireRole(String value) {
+        String role = requireToken(value, "role").toLowerCase();
+        if (!ROLES.contains(role)) throw invalid("role", "仅支持 main 或 sub");
+        return role;
+    }
+
+    private static String requireSourceRef(String value) {
+        String ref = requireText(value, "sourceRef");
+        if (!ref.matches("synthetic:(person-present|person-absent)")) {
+            throw invalid("sourceRef", "只允许已登记的 synthetic 素材引用");
+        }
+        return ref;
+    }
+
+    private static String requireSha(String value, String field) {
+        String sha = requireText(value, field);
+        if (!sha.matches("[0-9a-fA-F]{64}")) throw invalid(field, "必须为 SHA-256 摘要");
+        return sha.toLowerCase();
+    }
+
+    private static String requireToken(String value, String field) {
+        String v = requireText(value, field);
+        if (!v.matches("[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")) throw invalid(field, "标识格式无效");
+        return v;
+    }
+
+    private static String requireText(String value, String field) {
+        if (value == null || value.isBlank()) throw invalid(field, "不能为空");
+        return value.strip();
+    }
+
+    private static V2Exception invalid(String field, String message) {
+        return V2Exception.invalidInput(message, "/" + field);
+    }
+}

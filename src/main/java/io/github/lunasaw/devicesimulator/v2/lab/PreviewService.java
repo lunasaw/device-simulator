@@ -8,6 +8,7 @@ import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.devicesimulator.v2.media.SourceCatalog;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -87,6 +88,7 @@ public final class PreviewService {
     private final DeviceService devices;
     private final PreviewStreamGateway gateway;
     private final Clock clock;
+    private final SourceCatalog sourceCatalog;
     private final Map<String, Lease> leases = new ConcurrentHashMap<>();
     private final AtomicLong seq = new AtomicLong();
     private volatile BiPredicate<String, String> receiverDecodedPredicate = (sceneId, sessionId) -> false;
@@ -106,10 +108,16 @@ public final class PreviewService {
     }
 
     public PreviewService(SceneService scenes, DeviceService devices, PreviewStreamGateway gateway, Clock clock) {
+        this(scenes, devices, gateway, clock, null);
+    }
+
+    public PreviewService(SceneService scenes, DeviceService devices, PreviewStreamGateway gateway,
+                          Clock clock, SourceCatalog sourceCatalog) {
         this.scenes = scenes;
         this.devices = devices;
         this.gateway = gateway == null ? PreviewStreamGateway.defaultSyntheticGateway() : gateway;
         this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.sourceCatalog = sourceCatalog;
     }
 
     public void setReceiverDecodedPredicate(BiPredicate<String, String> predicate) {
@@ -133,6 +141,9 @@ public final class PreviewService {
         ObjectNode ch = devices.getChannel(sceneId, deviceId, channelId);
         if (!ch.path("online").asBoolean(false)) {
             throw V2Exception.unprocessable("PRECONDITION", "通道离线，无法获取本地静态图", "请先启动设备并保持通道在线");
+        }
+        if (sourceCatalog != null) {
+            return sourceCatalog.snapshot(sceneId, deviceId, channelId, SourceCatalog.ROLE_MAIN).bytes();
         }
         return gateway.snapshotJpeg(sceneId, deviceId, channelId);
     }
