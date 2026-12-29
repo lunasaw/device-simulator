@@ -8,9 +8,9 @@ JAR=${JAR:-"$ROOT/target/device-simulator-0.1.0-SNAPSHOT.jar"}
 fail() { echo "$*" >&2; exit 2; }
 mode=${1:-smoke}
 case "$mode" in
-  smoke) run=$(mktemp -d "${TMPDIR:-/tmp}/vision-device.XXXXXXXX") ;;
+  smoke|long-smoke) run=$(mktemp -d "${TMPDIR:-/tmp}/vision-device.XXXXXXXX") ;;
   serve|switch|stop) run=${2:?supply a fresh private run directory} ;;
-  *) fail "usage: $0 [smoke | serve DIR | switch DIR present|absent | stop DIR]" ;;
+  *) fail "usage: $0 [smoke | long-smoke | serve DIR | switch DIR present|absent | stop DIR]" ;;
 esac
 [[ -d "$run" && ! -L "$run" && $(stat -f '%u:%Lp' "$run") == "$(id -u):700" ]] ||
   fail "use an owner-only directory created with mktemp -d"

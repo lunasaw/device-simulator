@@ -117,6 +117,14 @@ class VisionZlmSmoke {
                     change(catalog, "present");
                     if ("smoke".equals(args[0])) {
                         change(catalog, "absent");
+                    } else if ("long-smoke".equals(args[0])) {
+                        // Model warmup leaves the stream without a reader beyond ZLM's 20 s idle window.
+                        long wake = System.nanoTime() + TimeUnit.SECONDS.toNanos(28);
+                        while (!closing && System.nanoTime() < wake) Thread.sleep(250);
+                        for (String material : new String[]{"absent", "present", "present", "absent", "absent", "present"}) {
+                            if (closing) break;
+                            change(catalog, material);
+                        }
                     } else {
                         while (!closing && !Files.exists(dir.resolve("stop"))) {
                             if (!publisher.isAlive() || !zlm.isRunning()) throw new IOException("publisher or ZLM exited");
@@ -201,14 +209,16 @@ class VisionZlmSmoke {
 
     private byte[] awaitSnapshot() throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(16);
-        long first = -1;
+        long firstBytes = -1;
+        Track track = null;
         while (System.nanoTime() < deadline && !closing) {
             if (!publisher.isAlive()) throw new IOException("FFmpeg exited, see ffmpeg.log");
             Thread.sleep(250);
-            long frames = readyFrames();
-            if (frames <= 0) continue;
-            if (first < 0) first = frames;
-            if (frames < first + 6) continue;
+            track = readyTrack();
+            if (track == null) continue;
+            // tracks.frames can stop updating without a reader, even as the RTSP publisher keeps sending.
+            if (firstBytes < 0) firstBytes = track.totalBytes();
+            if (track.totalBytes() <= firstBytes) continue;
             byte[] snap = zlm("getSnap", "url=" + URLEncoder.encode(info.path("streamUrl").asText(), StandardCharsets.UTF_8)
                     + "&timeout_sec=5&expire_sec=0");
             if (snap.length < 4 || snap[0] != -1 || snap[1] != (byte) 0xd8) {
@@ -217,14 +227,16 @@ class VisionZlmSmoke {
             var decoded = ImageIO.read(new ByteArrayInputStream(snap));
             if (decoded != null && decoded.getWidth() == WIDTH && decoded.getHeight() == HEIGHT
                     && difference(decoded, frame) < 15) {
-                info.put("frames", frames);
+                info.put("frames", track.frames()).put("totalBytes", track.totalBytes());
                 return snap;
             }
         }
-        throw new IOException("no matching getSnap frame from an advancing H.264 track, first=" + first);
+        throw new IOException("no matching getSnap from live H.264, firstBytes=" + firstBytes + ", last=" + track);
     }
 
-    private long readyFrames() throws Exception {
+    private record Track(long frames, long totalBytes) {}
+
+    private Track readyTrack() throws Exception {
         JsonNode list = StrictJson.MAPPER.readTree(zlm("getMediaList", "schema=rtsp&app=live&stream=" + info.path("stream").asText()));
         if (list.path("code").asInt(-1) != 0) throw new IOException("getMediaList failed");
         for (JsonNode media : list.path("data")) {
@@ -232,11 +244,12 @@ class VisionZlmSmoke {
                     || !info.path("stream").equals(media.path("stream")) || !info.path("vhost").equals(media.path("vhost"))) continue;
             for (JsonNode track : media.path("tracks")) {
                 if (track.path("ready").asBoolean() && "H264".equalsIgnoreCase(track.path("codec_id_name").asText())) {
-                    return track.path("frames").asLong();
+                    long bytes = media.path("totalBytes").asLong();
+                    if (bytes > 0) return new Track(track.path("frames").asLong(), bytes);
                 }
             }
         }
-        return -1;
+        return null;
     }
 
     // Lossy H.264/JPEG transcoding changes bytes. Compare sampled RGB values against the bound frame.

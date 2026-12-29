@@ -23,7 +23,9 @@ export PERSON_JPEG=/path/to/ultralytics/assets/bus.jpg
 scripts/vision-zlm-smoke.sh
 ```
 
-一次性运行会建立独立临时目录、启动回环设备和内置 ZLM，依次发布有人和无人画面，再停止服务。脚本使用在线设备 C1 主流的实际 v2 快照，核对素材摘要后按原比例放入 648×864 视频帧。FFmpeg 以 H.264 发布到本次实例的 RTSP 地址。脚本要求 `getMediaList` 命中指定流、H.264 轨道就绪且帧数递增。它会解码 ZLM `getSnap` 返回的 JPEG，比较抽样 RGB 和当前绑定帧，拒绝空流、损坏图、旧图或无法区分的素材。保留 `present.jpg` 和 `absent.jpg` 供核对。这是静态素材的实时编码与回环收流，不涉及 SIP 点播、外部摄像头或人物检测模型。
+一次性运行会建立独立临时目录、启动回环设备和内置 ZLM，依次发布有人和无人画面，再停止服务。脚本使用在线设备 C1 主流的实际 v2 快照，核对素材摘要后按原比例放入 648×864 视频帧。FFmpeg 以 H.264 发布到本次实例的 RTSP 地址。脚本要求 `getMediaList` 命中指定流、H.264 轨道就绪且同一 RTSP 流的累计收流字节数 `totalBytes` 递增。它会解码 ZLM `getSnap` 返回的 JPEG，比较抽样 RGB 和当前绑定帧，拒绝空流、损坏图、旧图或无法区分的素材。保留 `present.jpg` 和 `absent.jpg` 供核对。这是静态素材的实时编码与回环收流，不涉及 SIP 点播、外部摄像头或人物检测模型。
+
+长时间没有读者时，内置 ZLM 的 `tracks.frames` 可能停止更新，`ready.json` 中的 `frames` 只供观察。用 `scripts/vision-zlm-smoke.sh long-smoke` 复查模型启动等待场景。首次有人截图后保持推流 28 秒，随后依次切换为无人、有人、有人、无人、无人、有人。每一步都重新调用 `getSnap` 并核对画面，结束时自动停止服务。
 
 ## 供后端按需切换
 
