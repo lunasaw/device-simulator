@@ -73,7 +73,7 @@
 | [MEDIA-SOURCE-001](../roadmap/development-backlog.md#t-media-source) 合成 H.264 | 2 | LocalPsFixtureProvider / Video.Block | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-001 | 核对编码计划及内存访问单元 |
 | [MEDIA-SOURCE-002](../roadmap/development-backlog.md#t-media-source) 预编码共享 | 2 | Video.Read / Video.Job | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-002 | 核对编码计划及内存访问单元 |
 | [MEDIA-SOURCE-003](../roadmap/development-backlog.md#t-media-source) 文件循环 | 2 | Video.Source.local / Block.encode | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-003 | 核对编码计划及内存访问单元 |
-| [MEDIA-SOURCE-004](../roadmap/development-backlog.md#t-media-source) 独立通道与主辅 | 2 | DeviceMedia.source / Video.Block / v2.media.SourceCatalog | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004 | 默认人物调试素材与快照绑定使用定向 Mock；编码计划及内存访问单元仍按原用例核对 |
+| [MEDIA-SOURCE-004](../roadmap/development-backlog.md#t-media-source) 独立通道与主辅 | 2 | DeviceMedia.source / Video.Block / v2.media.SourceCatalog | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004 | v2 主辅绑定有定向测试，vision-zlm-smoke.sh 可验证本机 C1 主流 JPEG 切换和 ZLM 截图，编码计划和内存访问单元按原用例核对 |
 | [MEDIA-SOURCE-005](../roadmap/development-backlog.md#t-media-source) H.265 | 2 | Video.Block / Packets.ps / Packets.video | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-005 | 核对编码计划及内存访问单元 |
 | [MEDIA-SOURCE-006](../roadmap/development-backlog.md#t-media-source) 图像联动 | 3 | VirtualDevice.Boot.tick / Stream.frame / Video.Block | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-006 | 核对编码计划及内存访问单元 |
 | [MEDIA-SESSION-001](../roadmap/development-backlog.md#t-media-session) 单租约 | 2 | DeviceMedia.reserve / Stream.start / Stream.finish | 两轮 Mock · MediaContracts · TC-MEDIA-SESSION-001 | 内存传输、租约与模拟时钟 |

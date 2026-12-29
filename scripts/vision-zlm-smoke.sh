@@ -1,50 +1,58 @@
 #!/usr/bin/env bash
+# Apple Silicon, JDK 17, FFmpeg/libx264. See docs/media/person-assets.md.
 set -euo pipefail
-
-# macOS Apple Silicon smoke test for the built-in ZLM and synthetic device material.
-# This validates the simulator/ZLM boundary. The local fixture intentionally has no
-# GB target, so getMediaList may be empty until a SIP play/push is configured.
-
+umask 077
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 JAR=${JAR:-"$ROOT/target/device-simulator-0.1.0-SNAPSHOT.jar"}
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/voglander-vision-zlm-smoke.XXXXXX")
-PID=""
 
-cleanup() {
-  if [[ -n "$PID" ]] && kill -0 "$PID" 2>/dev/null; then
-    kill "$PID" 2>/dev/null || true
-    wait "$PID" 2>/dev/null || true
+fail() { echo "$*" >&2; exit 2; }
+mode=${1:-smoke}
+case "$mode" in
+  smoke) run=$(mktemp -d "${TMPDIR:-/tmp}/vision-device.XXXXXXXX") ;;
+  serve|switch|stop) run=${2:?supply a fresh private run directory} ;;
+  *) fail "usage: $0 [smoke | serve DIR | switch DIR present|absent | stop DIR]" ;;
+esac
+[[ -d "$run" && ! -L "$run" && $(stat -f '%u:%Lp' "$run") == "$(id -u):700" ]] ||
+  fail "use an owner-only directory created with mktemp -d"
+run=$(cd "$run" && pwd -P)
+
+if [[ "$mode" == switch || "$mode" == stop ]]; then
+  [[ -f "$run/ready.json" ]] || fail "no ready publisher in $run"
+  if [[ "$mode" == stop ]]; then
+    touch "$run/stop"
+  else
+    [[ ${3:-} == present || ${3:-} == absent ]] || fail "expected present or absent"
+    request=$(mktemp "$run/request.XXXXXXXX")
+    echo "$3" > "$request"
+    if ! ln "$request" "$run/switch"; then
+      rm "$request"
+      fail "switch already pending"
+    fi
+    rm "$request"
   fi
-}
-trap cleanup EXIT
+  for ((i=0; i<300; i++)); do
+    if [[ "$mode" == stop && -f "$run/stopped" ]]; then exit 0; fi
+    if [[ "$mode" == switch && ! -e "$run/switch" ]]; then
+      cat "$run/ready.json"
+      exit 0
+    fi
+    [[ ! -f "$run/failed" ]] || fail "publisher failed, check the private service log"
+    sleep .1
+  done
+  fail "timed out waiting for $mode in $run"
+fi
 
-[[ -x "$(command -v java)" ]] || { echo "java is required" >&2; exit 2; }
-[[ -x "$(command -v curl)" ]] || { echo "curl is required" >&2; exit 2; }
-[[ -f "$JAR" ]] || { echo "missing simulator jar: $JAR" >&2; exit 2; }
-
-cp "$ROOT/examples/local.properties" "$WORK/device.properties"
-java -jar "$JAR" run --config "$WORK/device.properties" --instance "$WORK/instance" \
-  --web --zlm --decoder none >"$WORK/simulator.log" 2>&1 &
-PID=$!
-
-for _ in $(seq 1 40); do
-  if curl -fsS http://127.0.0.1:19760/sim/v1/status >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.25
+for output in instance secret ready.json pending.json ffmpeg.log present.jpg absent.jpg switch stop stopped failed; do
+  [[ ! -e "$run/$output" && ! -L "$run/$output" ]] || fail "run directory already used: $run"
 done
-
-STATUS=$(java -jar "$JAR" start --instance "$WORK/instance" --device D7 --json)
-echo "$STATUS" | grep -q '"ok":true'
-
-SNAPSHOT=$(java -jar "$JAR" snapshot --instance "$WORK/instance" --device D7 --channel C1 --role main --json)
-echo "$SNAPSHOT" | grep -q '"ok":true'
-echo "$SNAPSHOT" | grep -q '"imageJpeg"'
-
-CONFIG=$(find "$WORK/instance.state" -name config.ini -print -quit)
-SECRET=$(sed -n 's/^secret=//p' "$CONFIG" | head -1)
-PORT=$(sed -n 's/^port=//p' "$CONFIG" | head -1)
-MEDIA=$(curl -fsS "http://127.0.0.1:${PORT}/index/api/getMediaList?secret=${SECRET}")
-echo "$MEDIA" | grep -q '"code"[[:space:]]*:[[:space:]]*0'
-
-printf 'vision-zlm-smoke ok control=http://127.0.0.1:19760 zlm=http://127.0.0.1:%s media=%s\n' "$PORT" "$MEDIA"
+[[ -f "$JAR" ]] || fail "build the simulator first: mvn -DskipTests package"
+command -v java >/dev/null || fail "JDK 17 is required"
+ffmpeg=$(command -v ffmpeg) || fail "ffmpeg with libx264 is required"
+if [[ -z ${PERSON_JPEG:-} ]]; then
+  PERSON_JPEG=$(python3 -c 'import importlib.util as u; from pathlib import Path; print(Path(u.find_spec("ultralytics").origin).parent / "assets/bus.jpg")' 2>/dev/null) ||
+    fail "set PERSON_JPEG to a local Ultralytics bus.jpg"
+fi
+[[ -f "$PERSON_JPEG" ]] || fail "missing PERSON_JPEG"
+echo "vision-zlm-smoke run=$run"
+exec java -Djava.awt.headless=true -cp "$JAR:$(dirname "$JAR")/lib/*" "$ROOT/scripts/VisionZlmSmoke.java" \
+  "$mode" "$run" "$ffmpeg" "$PERSON_JPEG" "${ABSENT_JPEG:-}"

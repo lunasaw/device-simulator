@@ -57,6 +57,25 @@ class SourceCatalogTest {
     }
 
     @Test
+    void registeredJpegIsImmutableAndKeepsTheOriginalBindingOnBadInput() {
+        SourceCatalog catalog = new SourceCatalog(CLOCK);
+        byte[] jpeg = catalog.snapshot("S1", "D1", "C1", "main").bytes();
+        var asset = catalog.registerJpeg("person-present", jpeg);
+        assertThat(catalog.registerJpeg("person-present", jpeg)).isEqualTo(asset);
+        var binding = catalog.bind("S1", "D1", "C1", "main", asset.id());
+        jpeg[0] = 0;
+        assertThatThrownBy(() -> catalog.registerJpeg("person-present", jpeg))
+                .isInstanceOf(V2Exception.class);
+        assertThatThrownBy(() -> catalog.registerJpeg("person-present", new byte[]{-1, -40, -1, -39}))
+                .isInstanceOf(V2Exception.class);
+        assertThatThrownBy(() -> catalog.registerJpeg("video", jpeg)).isInstanceOf(V2Exception.class);
+        assertThat(catalog.currentBinding("S1", "D1", "C1", "main")).isEqualTo(binding);
+        assertThat(catalog.snapshot("S1", "D1", "C1", "main").bytes()[0]).isEqualTo((byte) 0xff);
+        assertThat(catalog.list()).hasSize(3);
+        assertThat(new SourceCatalog(CLOCK).list()).hasSize(2);
+    }
+
+    @Test
     void roleAndTypeValidationAreStable() {
         SourceCatalog catalog = new SourceCatalog(CLOCK);
         assertThatThrownBy(() -> catalog.bind("S1", "D1", "C1", "audio", "person-present"))

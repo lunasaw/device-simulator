@@ -6,15 +6,16 @@ import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
 import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Registry for the small, safe material set used by the simulator.
  *
- * <p>Only built-in synthetic references are accepted. A binding is immutable from the
+ * <p>Only built-in sources and explicitly registered in-memory JPEGs are accepted. A binding is immutable from the
  * point of view of an acquired {@link AssetSession}, so changing a channel's material
  * cannot alter a preview/session that already captured the old generation.</p>
  */
@@ -134,7 +135,36 @@ public final class SourceCatalog {
                 Set.of("*"), Set.of("*"), ROLES));
     }
 
-    /** Returns the two built-in assets in stable id order. */
+    /** Register local bytes only. Neither a path nor a URL can enter the binding or the descriptor. */
+    public MediaAsset registerJpeg(String type, byte[] jpeg) {
+        type = requireType(type);
+        if (jpeg == null || jpeg.length < 4 || jpeg.length > 4 * 1024 * 1024) {
+            throw invalid("jpeg", "请提供不超过 4 MiB 的 JPEG");
+        }
+        byte[] bytes = jpeg.clone();
+        var reader = ImageIO.getImageReadersByFormatName("JPEG").next();
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+            reader.setInput(input, true, true);
+            if ((long) reader.getWidth(0) * reader.getHeight(0) > 8_000_000
+                    || bytes[bytes.length - 2] != (byte) 0xff || bytes[bytes.length - 1] != (byte) 0xd9) {
+                throw invalid("jpeg", "JPEG 不完整或超过 800 万像素");
+            }
+            reader.read(0);
+        } catch (IOException e) {
+            throw invalid("jpeg", "无法解码 JPEG");
+        } finally {
+            reader.dispose();
+        }
+        String digest = StrictJson.sha256Hex(bytes);
+        String ref = "jpeg:" + digest;
+        MediaAsset asset = new MediaAsset(type + "-" + digest, type, type, ref, digest, true,
+                Set.of("*"), Set.of("*"), ROLES);
+        content.putIfAbsent(ref, bytes);
+        assets.putIfAbsent(asset.id(), asset);
+        return asset;
+    }
+
+    /** Returns built-in and registered assets in stable id order. */
     public List<MediaAsset> list() {
         return assets.values().stream().sorted(Comparator.comparing(MediaAsset::id)).toList();
     }
@@ -162,12 +192,12 @@ public final class SourceCatalog {
         }
         if (!content.containsKey(asset.sourceRef())) {
             throw V2Exception.unprocessable("MATERIAL_UNAVAILABLE", "素材内容不可用",
-                    "重新准备已登记的合成素材");
+                    "重新准备已登记的素材");
         }
         return asset;
     }
 
-    /** Binds only the built-in synthetic source. Failed validation leaves the old binding unchanged. */
+    /** Binds a registered source. Failed validation leaves the old binding unchanged. */
     public Binding bind(String sceneId, String deviceId, String channelId, String role, String assetId) {
         String sid = requireToken(sceneId, "sceneId");
         String did = requireToken(deviceId, "deviceId");
@@ -290,8 +320,8 @@ public final class SourceCatalog {
 
     private static String requireSourceRef(String value) {
         String ref = requireText(value, "sourceRef");
-        if (!ref.matches("synthetic:(person-present|person-absent)")) {
-            throw invalid("sourceRef", "只允许已登记的 synthetic 素材引用");
+        if (!ref.matches("synthetic:(person-present|person-absent)|jpeg:[0-9a-f]{64}")) {
+            throw invalid("sourceRef", "只允许合成素材引用或 JPEG 摘要");
         }
         return ref;
     }
