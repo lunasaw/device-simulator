@@ -1,5 +1,6 @@
 package io.github.lunasaw.devicesimulator.v2.media;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.lunasaw.devicesimulator.v2.adapter.SyntheticMediaCodec;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
@@ -31,6 +32,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * cannot alter a preview/session that already captured the old generation.</p>
  */
 public final class SourceCatalog {
+    @FunctionalInterface
+    public interface ChannelResolver {
+        ObjectNode resolve(String sceneId, String deviceId, String channelId);
+    }
     public static final String PERSON_PRESENT = "person-present";
     public static final String PERSON_ABSENT = "person-absent";
     public static final String ROLE_MAIN = "main";
@@ -97,15 +102,25 @@ public final class SourceCatalog {
     }
 
     private final Clock clock;
+    private final ChannelResolver channelResolver;
+    private final boolean defaultSnapshotEnabled;
     private final Map<String, MediaAsset> assets = new ConcurrentHashMap<>();
     private final Map<BindingKey, Binding> bindings = new ConcurrentHashMap<>();
     private final AtomicLong generation = new AtomicLong(1);
     private final Map<String, byte[]> content = new ConcurrentHashMap<>();
 
-    public SourceCatalog() { this(Clock.systemUTC()); }
+    public SourceCatalog() { this(Clock.systemUTC(), null, true); }
 
-    public SourceCatalog(Clock clock) {
+    public SourceCatalog(Clock clock) { this(clock, null, true); }
+
+    public SourceCatalog(Clock clock, ChannelResolver channelResolver) {
+        this(clock, channelResolver, true);
+    }
+
+    public SourceCatalog(Clock clock, ChannelResolver channelResolver, boolean defaultSnapshotEnabled) {
         this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.channelResolver = channelResolver;
+        this.defaultSnapshotEnabled = defaultSnapshotEnabled;
         addBuiltin(PERSON_ABSENT, "Person absent", new Color(35, 102, 74), "No person");
         addBuiltin(PERSON_PRESENT, "Person present", new Color(148, 48, 52), "Person present");
     }
@@ -132,10 +147,15 @@ public final class SourceCatalog {
 
     /** Validates a material reference and returns its immutable descriptor. */
     public MediaAsset validate(String assetId, String deviceId, String channelId, String role) {
+        return validate(null, assetId, deviceId, channelId, role);
+    }
+
+    public MediaAsset validate(String sceneId, String assetId, String deviceId, String channelId, String role) {
         String did = requireToken(deviceId, "deviceId");
         String cid = requireToken(channelId, "channelId");
         String r = requireRole(role);
         MediaAsset asset = get(assetId);
+        validateChannel(sceneId, did, cid);
         if (!asset.appliesTo(did, cid, r)) {
             throw V2Exception.unprocessable("MATERIAL_NOT_APPLICABLE", "素材不适用于指定设备、通道或码流角色",
                     "选择适用的素材或调整设备通道范围");
@@ -153,7 +173,7 @@ public final class SourceCatalog {
         String did = requireToken(deviceId, "deviceId");
         String cid = requireToken(channelId, "channelId");
         String r = requireRole(role);
-        MediaAsset asset = validate(assetId, did, cid, r);
+        MediaAsset asset = validate(sid, assetId, did, cid, r);
         BindingKey key = new BindingKey(sid, did, cid, r);
         long next = generation.incrementAndGet();
         Binding replacement = new Binding(sid, did, cid, r, asset.id(), next, clock.instant());
@@ -167,6 +187,7 @@ public final class SourceCatalog {
         String did = requireToken(deviceId, "deviceId");
         String cid = requireToken(channelId, "channelId");
         String r = requireRole(role);
+        validateChannel(sid, did, cid);
         Binding found = bindings.get(new BindingKey(sid, did, cid, r));
         if (found != null) return found;
         return new Binding(sid, did, cid, r, PERSON_ABSENT, 0L + 1, clock.instant());
@@ -181,9 +202,11 @@ public final class SourceCatalog {
     /** Captures a deterministic snapshot from the session's asset, even after a rebind. */
     public Snapshot snapshot(AssetSession session) {
         Objects.requireNonNull(session, "session");
-        MediaAsset asset = validate(session.assetId(), session.deviceId(), session.channelId(), session.role());
+        MediaAsset asset = get(session.assetId());
         byte[] bytes = content.get(asset.sourceRef());
-        if (bytes == null) throw V2Exception.unprocessable("MATERIAL_UNAVAILABLE", "素材内容不可用", "重新准备素材");
+        if (!asset.available() || bytes == null) {
+            throw V2Exception.unprocessable("MATERIAL_UNAVAILABLE", "素材内容不可用", "重新准备素材");
+        }
         return new Snapshot(asset.id(), asset.contentSha256(), bytes,
                 session.sceneId(), session.deviceId(), session.channelId(), session.role(),
                 session.generation(), clock.instant());
@@ -200,6 +223,30 @@ public final class SourceCatalog {
                 "sourceRef", asset.sourceRef(), "contentSha256", asset.contentSha256(),
                 "available", asset.available(), "deviceIds", asset.deviceIds(),
                 "channelIds", asset.channelIds(), "roles", asset.roles());
+    }
+
+    /** Whether an explicit binding exists for this channel and stream role. */
+    public boolean hasBinding(String sceneId, String deviceId, String channelId, String role) {
+        String sid = requireToken(sceneId, "sceneId");
+        String did = requireToken(deviceId, "deviceId");
+        String cid = requireToken(channelId, "channelId");
+        String r = requireRole(role);
+        return bindings.containsKey(new BindingKey(sid, did, cid, r));
+    }
+
+    /** Default catalog snapshots are enabled only for normal application wiring. */
+    public boolean usesDefaultSnapshot(String sceneId, String deviceId, String channelId, String role) {
+        return defaultSnapshotEnabled && !hasBinding(sceneId, deviceId, channelId, role);
+    }
+
+    private void validateChannel(String sceneId, String deviceId, String channelId) {
+        if (channelResolver == null || sceneId == null) return;
+        ObjectNode channel = channelResolver.resolve(sceneId, deviceId, channelId);
+        if (channel == null) throw V2Exception.notFound("未找到设备通道: " + deviceId + "/" + channelId);
+        String sourceType = channel.path("source").path("type").asText("BUILTIN");
+        if (!"BUILTIN".equals(sourceType)) {
+            throw V2Exception.unprocessable("PRECONDITION", "仅支持设备自有 BUILTIN 通道素材", "切换到未关联 IPC 的本地通道后重试");
+        }
     }
 
     private record BindingKey(String sceneId, String deviceId, String channelId, String role) {}

@@ -985,9 +985,9 @@ groups:
     business: 选流
     status: "已实现且已验证"
     sdk: 外部合成与中继
-    implementation: "DeviceMedia.source / Video.Block"
+    implementation: "DeviceMedia.source / Video.Block / v2.media.SourceCatalog"
     evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004"
-    gap: "核对编码计划及内存访问单元"
+    gap: "默认人物调试素材与快照绑定使用定向 Mock；编码计划及内存访问单元仍按原用例核对"
     module: Rendition
     dependency: FFmpeg
     mock_contract: "主辅流和第二通道独立选源，错误绑定保留原素材及规格"

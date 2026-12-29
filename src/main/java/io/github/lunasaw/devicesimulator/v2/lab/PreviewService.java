@@ -138,12 +138,17 @@ public final class PreviewService {
     }
 
     public byte[] snapshotJpeg(String sceneId, String deviceId, String channelId) {
+        return snapshotJpeg(sceneId, deviceId, channelId, SourceCatalog.ROLE_MAIN);
+    }
+
+    public byte[] snapshotJpeg(String sceneId, String deviceId, String channelId, String role) {
         ObjectNode ch = devices.getChannel(sceneId, deviceId, channelId);
         if (!ch.path("online").asBoolean(false)) {
             throw V2Exception.unprocessable("PRECONDITION", "通道离线，无法获取本地静态图", "请先启动设备并保持通道在线");
         }
-        if (sourceCatalog != null) {
-            return sourceCatalog.snapshot(sceneId, deviceId, channelId, SourceCatalog.ROLE_MAIN).bytes();
+        if (sourceCatalog != null && (sourceCatalog.hasBinding(sceneId, deviceId, channelId, role)
+                || sourceCatalog.usesDefaultSnapshot(sceneId, deviceId, channelId, role))) {
+            return sourceCatalog.snapshot(sceneId, deviceId, channelId, role).bytes();
         }
         return gateway.snapshotJpeg(sceneId, deviceId, channelId);
     }

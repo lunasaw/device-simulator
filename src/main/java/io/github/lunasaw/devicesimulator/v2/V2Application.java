@@ -156,7 +156,7 @@ public final class V2Application implements AutoCloseable {
         this.devices = new DeviceService(store, runtime, plans, settings, templates, scenes, groups, ids, ports,
                 adapterBundle.deviceGateway());
         this.physical = new PhysicalStateService(devices, files, safeClock);
-        this.sourceCatalog = new SourceCatalog(safeClock);
+        this.sourceCatalog = new SourceCatalog(safeClock, devices::getChannel, customBundle == null);
         this.physical.setPlanEngine(plans);
         this.previews = new PreviewService(scenes, devices, adapterBundle.previewGateway(), safeClock, sourceCatalog);
         this.peers = new PeerService(store, runtime, plans, settings, policy, scenes, devices, ports,
