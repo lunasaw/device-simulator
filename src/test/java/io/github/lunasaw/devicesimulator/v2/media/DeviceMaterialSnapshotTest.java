@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import io.github.lunasaw.devicesimulator.v2.V2Application;
+import io.github.lunasaw.devicesimulator.web.VisionDemo;
 import io.github.lunasaw.devicesimulator.v2.adapter.PreviewStreamGateway;
 import io.github.lunasaw.devicesimulator.v2.http.OpenApiSchemaValidator;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
@@ -33,6 +34,35 @@ import static org.mockito.Mockito.when;
 /** AC-71 on the production handler and DS2File schema, without a socket or media process. */
 class DeviceMaterialSnapshotTest {
     @TempDir Path dir;
+
+    @Test
+    void demoBindsEveryDefaultToTheNamedCameraWithoutChangingOrdinaryStartup() throws Exception {
+        try (var app = new V2Application(dir, "run", "test", "page", true, new Properties())) {
+            var catalog = app.sourceCatalog();
+            var cameras = VisionDemo.seed(app);
+            var request = StrictJson.obj().put("source", "LOCAL").put("channelId", "C1")
+                    .put("deviceId", cameras.get("route-north")).put("stream", "MAIN");
+            assertThat(catalog.demoPreview("S1", request)).isNull();
+            catalog.prepareDemoVideos(name -> new byte[]{42});
+            byte[] main = catalog.demoPreview("S1", request);
+            assertThat(main).isEqualTo(getClass().getResourceAsStream("/media/vision/route-amber-north.mp4").readAllBytes());
+            assertThat(catalog.demoPreview("S1", request.put("stream", "SUB")))
+                    .isEqualTo(getClass().getResourceAsStream("/media/vision/route-navy-north.mp4").readAllBytes());
+            assertThat(catalog.demoPreview("S1", request.put("source", "RECEIVER"))).isNull();
+            assertThat(cameras).hasSize(21);
+            assertThat(cameras.values()).doesNotHaveDuplicates();
+            assertThat(cameras.get("person")).isEqualTo("D1");
+            for (var asset : catalog.list()) {
+                String key = asset.id();
+                String camera = key.startsWith("person-") && !key.equals("person-shape") ? "person"
+                        : key.replace("route-amber-", "route-").replace("route-navy-", "route-");
+                String role = key.equals("person-absent") || key.startsWith("route-navy-") ? "SUB" : "MAIN";
+                String id = cameras.get(camera);
+                assertThat(id).as(key).isNotNull();
+                assertThat(jpeg(app, id, "C1", "?stream=" + role)).as(key).isEqualTo(asset.contentSha256());
+            }
+        }
+    }
 
     @Test
     void defaultChannelSelectsEachStreamAndPreservesACapturedFrame() throws Exception {

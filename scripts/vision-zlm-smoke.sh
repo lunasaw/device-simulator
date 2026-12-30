@@ -9,12 +9,18 @@ fail() { echo "$*" >&2; exit 2; }
 mode=${1:-smoke}
 case "$mode" in
   smoke|long-smoke) run=$(mktemp -d "${TMPDIR:-/tmp}/vision-device.XXXXXXXX") ;;
-  serve|switch|stop) run=${2:?supply a fresh private run directory} ;;
-  *) fail "usage: $0 [smoke | long-smoke | serve DIR | switch DIR present|absent | stop DIR]" ;;
+  desktop|serve|switch|stop) run=${2:?supply a fresh private run directory} ;;
+  *) fail "usage: $0 [smoke | long-smoke | serve DIR | desktop DIR | switch DIR present|absent | stop DIR]" ;;
 esac
 [[ -d "$run" && ! -L "$run" && $(stat -f '%u:%Lp' "$run") == "$(id -u):700" ]] ||
   fail "use an owner-only directory created with mktemp -d"
 run=$(cd "$run" && pwd -P)
+
+if [[ "$mode" == desktop ]]; then
+  root=$(cd "$HOME/.voglander/vision-mac" && pwd -P)
+  [[ $(dirname "$run") == "$root" && $(stat -f '%u:%Lp' "$root") == "$(id -u):700" ]] ||
+    fail "use scripts/vision-mac.sh for the private desktop session"
+fi
 
 if [[ "$mode" == switch || "$mode" == stop ]]; then
   [[ -f "$run/ready.json" ]] || fail "no ready publisher in $run"

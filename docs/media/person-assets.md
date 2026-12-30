@@ -1,5 +1,7 @@
 # 调试人物素材交接
 
+需要在新 Mac 上直接看到对应机位，按[互动演示](../../STARTUP.md#apple-芯片-mac-互动演示)执行 `./scripts/vision-mac.sh`。脚本专门创建一轮隔离的 `S1`，由 [VisionDemo](../../src/main/java/io/github/lunasaw/devicesimulator/web/VisionDemo.java) 创建 21 台摄像机。其他启动入口不导入这些设备。
+
 模拟器的 `SourceCatalog` 按场景、设备、通道、主辅流绑定素材。默认目录和验收脚本共用 JAR 中的 `media/vision/index.tsv`。每行依次为素材 ID、显示名、JPEG 和 MP4 的 SHA-256，缺少视频时用 `-` 标明。默认未绑定时仍按原规则处理，目录的缺省素材为无人。登记自定义素材只接收 JPEG 字节，控制面不解析宿主路径或远程 URL。
 
 | 场景 | 默认 ID | 素材 |
@@ -10,7 +12,7 @@
 | 几何验收 | `person-shape`、`face-shape` | 各 4.4 秒，仅验证几何图案 |
 | 天眼固定回放 | `tianyan-{a,b,c,d}` 和 `tianyan-fixture-{a00,a60,b15,b20,c40,c50}` | 沿用原机位和时间点，D 和 C50 仅有静帧 |
 
-后四组由 Voglander 的 `scripts/vision-mps-chain/export_materials.py` 从原插件和天眼样例导出。共 27 张可绑定的 JPEG，23 段同名 MP4 可从 JAR 的 `media/vision/` 提取离线回放。快照绑定选用对应静帧。单路 C1 回环只做人员检测，不会自动启动其他模型或把录像当作实时抓拍。
+后四组由 Voglander 的 `scripts/vision-mps-chain/export_materials.py` 从原插件和天眼样例导出。共 27 张可绑定的 JPEG，23 段同名 MP4 可从 JAR 的 `media/vision/` 提取离线回放。互动演示按索引校验视频摘要，四张没有视频的图由 FFmpeg 各编码成 2 秒预览片段。`LOCAL` 预览取对应主流或辅流视频，快照返回对应 JPEG。`RECEIVER` 和音频仍走原有网关。单路 C1 回环只做人员检测，不会自动启动其他模型或把录像当作实时抓拍。
 
 ```java
 var catalog = app.sourceCatalog();

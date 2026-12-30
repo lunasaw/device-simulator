@@ -1,6 +1,8 @@
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import io.github.lunasaw.devicesimulator.core.Coordinator;
+import io.github.lunasaw.devicesimulator.web.VisionDemo;
 import io.github.lunasaw.devicesimulator.v2.V2Application;
 import io.github.lunasaw.devicesimulator.v2.adapter.EmbeddedZlmServer;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
@@ -87,10 +89,22 @@ class VisionZlmSmoke {
             secret = props.getProperty("v2.zlm.secret");
             Files.createFile(key, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             Files.writeString(key, secret);
-            try (var app = V2Application.withLoopbackAdapters(state, runId, token, null, false, props)) {
-                var body = StrictJson.obj().put("templateId", "fixed").put("startNow", true);
-                body.putObject("overrides").putArray("protocols").add("ONVIF");
-                deviceId = app.devices().createDeviceDirectly("S1", body, null);
+            boolean desktop = "desktop".equals(args[0]);
+            String page = desktop ? UUID.randomUUID().toString() : null;
+            try (var app = V2Application.withLoopbackAdapters(state, runId, token, page, desktop, props);
+                 var coordinator = desktop ? new Coordinator(16, null, null) : null;
+                 var console = desktop ? VisionDemo.console(app, coordinator, page) : null) {
+                if (desktop) {
+                    var cameras = VisionDemo.seed(app);
+                    deviceId = cameras.get("person");
+                    app.sourceCatalog().prepareDemoVideos(id -> stillVideo(ffmpeg, id));
+                    info.put("demo", "vision-mac-v1").put("consolePort", console.port()).put("pid", ProcessHandle.current().pid());
+                    System.out.println("本机演示机位 " + cameras);
+                } else {
+                    var body = StrictJson.obj().put("templateId", "fixed").put("startNow", true);
+                    body.putObject("overrides").putArray("protocols").add("ONVIF");
+                    deviceId = app.devices().createDeviceDirectly("S1", body, null);
+                }
                 if (!app.devices().getChannel("S1", deviceId, "C1").path("online").asBoolean()) {
                     throw new IOException("device channel did not come online");
                 }
@@ -128,7 +142,18 @@ class VisionZlmSmoke {
                             change(catalog, material);
                         }
                     } else {
+                        var keyboard = !desktop || System.console() == null ? null : System.console().reader();
+                        if (desktop) {
+                            Path pointer = Files.writeString(dir.resolve("current"), dir.getFileName() + "\n");
+                            Files.move(pointer, dir.getParent().resolve("current"), StandardCopyOption.ATOMIC_MOVE);
+                            System.out.println("模拟器已就绪 http://127.0.0.1:19090/  现在启动后端。输入 0 切到无人，1 切到有人，回车确认。");
+                        }
                         while (!closing && !Files.exists(dir.resolve("stop"))) {
+                            if (desktop && keyboard != null && keyboard.ready()) {
+                                String input = System.console().readLine();
+                                if ("0".equals(input)) change(catalog, "absent");
+                                if ("1".equals(input)) change(catalog, "present");
+                            }
                             if (!publisher.isAlive() || !zlm.isRunning()) throw new IOException("publisher or ZLM exited");
                             Path request = dir.resolve("switch");
                             if (Files.exists(request)) {
@@ -150,6 +175,26 @@ class VisionZlmSmoke {
         } finally {
             Files.deleteIfExists(dir.resolve("ready.json"));
             Files.deleteIfExists(key);
+        }
+    }
+
+    private byte[] stillVideo(Path ffmpeg, String id) throws IOException {
+        var input = dir.resolve(id + ".jpg");
+        var output = dir.resolve(id + ".mp4");
+        try (var photo = SourceCatalog.class.getResourceAsStream("/media/vision/" + id + ".jpg")) {
+            Files.copy(photo, input);
+        }
+        var encoder = new ProcessBuilder(ffmpeg.toString(), "-nostdin", "-v", "error", "-loop", "1", "-framerate", "5",
+                "-i", input.toString(), "-t", "2", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-threads", "1", output.toString()).inheritIO().start();
+        try {
+            if (!encoder.waitFor(15, TimeUnit.SECONDS) || encoder.exitValue() != 0) throw new IOException("编码失败 " + id);
+            return Files.readAllBytes(output);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IOException(ex);
+        } finally {
+            if (encoder.isAlive()) encoder.destroyForcibly();
         }
     }
 
@@ -206,7 +251,8 @@ class VisionZlmSmoke {
                 .put("sourceSha256", digest).put("sha256", hash);
         Files.writeString(dir.resolve("pending.json"), info + "\n");
         Files.move(dir.resolve("pending.json"), dir.resolve("ready.json"), StandardCopyOption.ATOMIC_MOVE);
-        System.out.println(info);
+        if (info.has("demo")) System.out.println("P0 " + ("present".equals(material) ? "有人" : "无人") + " · ZLM 抓拍已确认");
+        else System.out.println(info);
     }
 
     private byte[] awaitSnapshot() throws Exception {

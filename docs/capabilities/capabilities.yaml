@@ -987,7 +987,7 @@ groups:
     sdk: 外部合成与中继
     implementation: "DeviceMedia.source / Video.Block / v2.media.SourceCatalog"
     evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004"
-    gap: "内置 27 张机位图与 23 段 MP4，SourceCatalogTest 校验摘要与主辅绑定。C1 回环发布使用 JPEG，MP4 供离线回放"
+    gap: "Apple 芯片 Mac 互动演示绑定 21 个机位、27 张图与 23 段 MP4。DeviceMaterialSnapshotTest 核对快照、主辅视频和接收端隔离。只有 P0 第一路发布给平台"
     module: Rendition
     dependency: FFmpeg
     mock_contract: "主辅流和第二通道独立选源，错误绑定保留原素材及规格"

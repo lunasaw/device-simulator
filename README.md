@@ -27,6 +27,8 @@
 - 内置 Web 控制台位于 [`web/`](web/package.json)，基于 **Vue 3 + Ant Design Vue + Pinia + Vue Router + Tailwind CSS + Vite**，由 JDK 内置 `HttpServer` 同源托管，无数据库、无 Redis、无账号/登录墙
 - 配套平台消费映射参考 [Voglander](https://github.com/lunasaw/voglander)（参见[业务映射](docs/capabilities/voglander-mapping.md)）
 
+> 使用 `dev` 分支在 Apple 芯片 Mac 上体验人员检测，请从[独立互动演示](STARTUP.md#apple-芯片-mac-互动演示)开始。演示附带机位、快照和本地预览视频。
+
 > **基线说明**：下文命令、配置项与能力边界以最新 `master@224dcf5` 为准（`pom.xml` 版本为 `0.1.0-SNAPSHOT`，尚无 Git Release Tag 与已发布容器镜像）。
 
 <div align="center">

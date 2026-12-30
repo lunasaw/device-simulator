@@ -129,6 +129,43 @@ public final class SourceCatalog {
         return input;
     }
 
+    @FunctionalInterface
+    public interface StillVideo {
+        byte[] encode(String id) throws IOException;
+    }
+
+    private volatile Map<String, byte[]> demoVideos = Map.of();
+
+    /** Enable playback only for the isolated demo, using JAR resources, never user paths. */
+    public void prepareDemoVideos(StillVideo stills) throws IOException {
+        var videos = new java.util.HashMap<String, byte[]>();
+        try (var reader = new BufferedReader(new InputStreamReader(resource("index.tsv"), StandardCharsets.UTF_8))) {
+            for (String line; (line = reader.readLine()) != null;) {
+                var fields = line.split("\t", -1);
+                String id = get(fields[0]).id();
+                if ("-".equals(fields[3])) {
+                    videos.put(id, stills.encode(id));
+                } else {
+                    try (var input = resource(id + ".mp4")) {
+                        byte[] clip = input.readAllBytes();
+                        if (!StrictJson.sha256Hex(clip).equals(fields[3])) throw new IOException("Invalid video: " + id);
+                        videos.put(id, clip);
+                    }
+                }
+            }
+        }
+        demoVideos = Map.copyOf(videos);
+    }
+
+    public byte[] demoPreview(String scene, ObjectNode input) {
+        if (demoVideos.isEmpty() || !"LOCAL".equals(input.path("source").asText())) return null;
+        String role = "SUB".equals(input.path("stream").asText()) ? ROLE_SUB : ROLE_MAIN;
+        String device = input.path("deviceId").asText(), channel = input.path("channelId").asText();
+        if (!hasBinding(scene, device, channel, role)) return null;
+        var video = demoVideos.get(currentBinding(scene, device, channel, role).assetId());
+        return video == null ? null : video.clone();
+    }
+
     private void loadBuiltins() {
         try (var reader = new BufferedReader(new InputStreamReader(resource("index.tsv"), StandardCharsets.UTF_8))) {
             for (String line; (line = reader.readLine()) != null;) {

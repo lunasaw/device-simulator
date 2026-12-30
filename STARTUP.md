@@ -2,6 +2,40 @@
 
 在 `device-simulator` 的 `dev` 仓库根目录执行。控制台可以独立使用，无需运行 Voglander、Redis 或外部数据库。要注册到平台，再启动 [Voglander 后端](https://github.com/lunasaw/voglander/blob/dev/STARTUP.md)和[管理端](https://github.com/lunasaw/voglander-vben-frontend/blob/dev/STARTUP.md)。
 
+## Apple 芯片 Mac 互动演示
+
+**本仓是第一个终端。** 需要 JDK 17、Maven 3.9+、Node.js 22.22 或 24.16、Corepack 和带 libx264 的 FFmpeg。首次启动会安装前端依赖并编译模拟器。在本仓根目录执行这一条命令即可，跳过第 1 至 5 节。
+
+```bash
+./scripts/vision-mac.sh
+```
+
+等终端显示「模拟器已就绪」，在[本机控制台](http://127.0.0.1:19090/) 查看 `S1` 下的 21 个机位。按[后端互动演示](https://github.com/lunasaw/voglander/blob/dev/STARTUP.md#apple-芯片-mac-互动演示)启动第二个终端，最后启动[管理端](https://github.com/lunasaw/voglander-vben-frontend/blob/dev/STARTUP.md#apple-芯片-mac-互动演示)。不需要创建上级、录入 SIP 口令或选择本地文件。
+
+| 机位 | 数量 | 自动绑定到 `C1` 的画面 |
+| --- | --- | --- |
+| `D1` 人员检测 | 1 | 主流 `person-present`，辅流 `person-absent`。主流同步发布给后端 |
+| 机器人 | 3 | `robot-north` 北门、`robot-studio` 实验室、`robot-south` 南厅 |
+| 五机位 | 5 | `north` 北门、`studio` 实验室、`west` 西廊、`plaza` 广场、`east` 东门。主流 `route-amber-*`，辅流 `route-navy-*` |
+| 几何 | 2 | `person-shape` 和 `face-shape` |
+| 天眼 | 10 | `tianyan-a/b/c/d` 四路和 `tianyan-fixture-*` 六个时间点 |
+
+[素材索引](src/main/resources/media/vision/index.tsv)含 27 张图和 23 个视频。演示按同名文件绑定快照与本地视频预览。四张没有 MP4 的图在启动时由 FFmpeg 生成静帧预览。控制台本地预览默认看主流，只有一份素材的机位主辅流相同。**仅 P0 一路进入后端**。其余机位供本地预览，旧合成插件独立运行。
+
+管理端的 `mps-observer` 启动检测后，等第一帧显示有人。在**本模拟器终端**输入 `0` 并回车切到无人，等管理端出现离开事件，再输入 `1` 回车切回有人。脚本会用 ZLM 截图确认切换。非交互终端可另开同仓终端执行 `./scripts/vision-mac.sh absent` 或 `./scripts/vision-mac.sh present`。初次启动后端时保持有人。
+
+每轮使用 `~/.voglander/vision-mac/device.XXXXXXXX` 下的私有实例，`current` 指向本轮目录。先停管理端和后端，再在此终端按 Ctrl+C。重新启动会载入相同的机位和素材，不继承上轮的操作、任务和账号。常驻控制台和演示共用 `19090`，同时只能开一个。
+
+## 普通启动与自动验收
+
+| 启动方式 | 机位与素材 | 人工操作 |
+| --- | --- | --- |
+| 普通控制台 `web.Main --v2` | 空状态下只有 `S1`，不预建外部上级或摄像机。素材在 [vision 目录](src/main/resources/media/vision/) | 第一次按第 3 节建机、绑定和注册。再次使用相同的状态目录，按需恢复场景 |
+| 第 5 节单独检查片源 | 私有实例的 `S1` 下创建一台设备，`C1` 主流自动绑定公交站图 | 在原终端切换无人和有人，无需填写素材路径 |
+| [后端单路自动验收](https://github.com/lunasaw/voglander/blob/dev/docs/acceptance/vision/macos-mps-yolo.md#新-mac-复现单路人员检测) | 脚本自行启动上面那路片源并登记临时通道，还会自动切换两张图 | 只运行后端验收命令，跳过本页第 2、3、5 节 |
+
+普通场景保存的是设备和上级配置。`SourceCatalog.bind` 的快照绑定仅在当前进程有效。普通国标实时流、静态快照、[合成插件的演练片源](https://github.com/lunasaw/voglander/blob/dev/STARTUP.md#机位与素材如何对应)是三个不同入口。相同名称不会自动将 MP4 变为国标直播。
+
 ## 1. 编译
 
 准备 JDK 17、Maven 3.9+、Node.js 22 和 pnpm 12。模拟器有自己的 Web 界面，先构建 `web/dist` 再运行 Maven。直接运行默认 JAR 的入口是单设备命令行，控制台使用下节的 `web.Main`。

@@ -292,7 +292,9 @@ public final class PreviewService {
         if ("UNAVAILABLE".equals(lease.activeState)) {
             throw V2Exception.unprocessable("PRECONDITION", "接收端尚无已解码画面，严禁回退本地图", "等待首帧解码成功后再试");
         }
-        PreviewStreamGateway.StreamPayload payload = gateway.openStream(sceneId, lease.sourceInput.deepCopy());
+        byte[] video = sourceCatalog == null ? null : sourceCatalog.demoPreview(sceneId, lease.sourceInput);
+        PreviewStreamGateway.StreamPayload payload = video == null ? gateway.openStream(sceneId, lease.sourceInput.deepCopy())
+                : new PreviewStreamGateway.StreamPayload("video/mp4", null, video);
         ensureLeaseStillValidAfterRead(lease);
         return payload;
     }
