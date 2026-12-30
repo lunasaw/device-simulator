@@ -8,6 +8,7 @@ import io.github.lunasaw.devicesimulator.v2.domain.SceneService;
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
+import io.github.lunasaw.devicesimulator.v2.media.SourceCatalog;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -87,6 +88,7 @@ public final class PreviewService {
     private final DeviceService devices;
     private final PreviewStreamGateway gateway;
     private final Clock clock;
+    private final SourceCatalog sourceCatalog;
     private final Map<String, Lease> leases = new ConcurrentHashMap<>();
     private final AtomicLong seq = new AtomicLong();
     private volatile BiPredicate<String, String> receiverDecodedPredicate = (sceneId, sessionId) -> false;
@@ -106,10 +108,16 @@ public final class PreviewService {
     }
 
     public PreviewService(SceneService scenes, DeviceService devices, PreviewStreamGateway gateway, Clock clock) {
+        this(scenes, devices, gateway, clock, null);
+    }
+
+    public PreviewService(SceneService scenes, DeviceService devices, PreviewStreamGateway gateway,
+                          Clock clock, SourceCatalog sourceCatalog) {
         this.scenes = scenes;
         this.devices = devices;
         this.gateway = gateway == null ? PreviewStreamGateway.defaultSyntheticGateway() : gateway;
         this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.sourceCatalog = sourceCatalog;
     }
 
     public void setReceiverDecodedPredicate(BiPredicate<String, String> predicate) {
@@ -130,9 +138,17 @@ public final class PreviewService {
     }
 
     public byte[] snapshotJpeg(String sceneId, String deviceId, String channelId) {
+        return snapshotJpeg(sceneId, deviceId, channelId, SourceCatalog.ROLE_MAIN);
+    }
+
+    public byte[] snapshotJpeg(String sceneId, String deviceId, String channelId, String role) {
         ObjectNode ch = devices.getChannel(sceneId, deviceId, channelId);
         if (!ch.path("online").asBoolean(false)) {
             throw V2Exception.unprocessable("PRECONDITION", "通道离线，无法获取本地静态图", "请先启动设备并保持通道在线");
+        }
+        if (sourceCatalog != null && (sourceCatalog.hasBinding(sceneId, deviceId, channelId, role)
+                || sourceCatalog.usesDefaultSnapshot(sceneId, deviceId, channelId, role))) {
+            return sourceCatalog.snapshot(sceneId, deviceId, channelId, role).bytes();
         }
         return gateway.snapshotJpeg(sceneId, deviceId, channelId);
     }
@@ -276,7 +292,9 @@ public final class PreviewService {
         if ("UNAVAILABLE".equals(lease.activeState)) {
             throw V2Exception.unprocessable("PRECONDITION", "接收端尚无已解码画面，严禁回退本地图", "等待首帧解码成功后再试");
         }
-        PreviewStreamGateway.StreamPayload payload = gateway.openStream(sceneId, lease.sourceInput.deepCopy());
+        byte[] video = sourceCatalog == null ? null : sourceCatalog.demoPreview(sceneId, lease.sourceInput);
+        PreviewStreamGateway.StreamPayload payload = video == null ? gateway.openStream(sceneId, lease.sourceInput.deepCopy())
+                : new PreviewStreamGateway.StreamPayload("video/mp4", null, video);
         ensureLeaseStillValidAfterRead(lease);
         return payload;
     }

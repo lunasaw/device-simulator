@@ -14,7 +14,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/lunasaw/device-simulator?style=flat&color=yellow)](https://github.com/lunasaw/device-simulator/stargazers)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/lunasaw/device-simulator/pulls)
 
-[🚀 快速开始](#-快速开始) · [🧭 角色与配对](#-协议角色与九条配对路径) · [🎬 媒体与观测](#-媒体引擎与诚实观测) · [📸 界面预览](#-界面预览) · [📊 证据与边界](#-已验证证据与能力边界) · [📚 文档总览](docs/README.md) · [📋 能力清单](docs/capabilities/device-list.md)
+[独立启动与机位素材](STARTUP.md) · [🚀 快速开始](#-快速开始) · [🧭 角色与配对](#-协议角色与九条配对路径) · [🎬 媒体与观测](#-媒体引擎与诚实观测) · [📸 界面预览](#-界面预览) · [📊 证据与边界](#-已验证证据与能力边界) · [📚 文档总览](docs/README.md) · [📋 能力清单](docs/capabilities/device-list.md)
 
 </div>
 
@@ -26,6 +26,8 @@
 - 媒体支持纯 Java 内置合成引擎（`builtin`）与默认 `AUTO` 模式的嵌入式 **ZLMediaKit `MediaServer`**（当前随仓内置 macOS Apple Silicon 二进制，其余架构自动回退或指定外部二进制/服务），配合可选本机 `ffmpeg` 真实接收解码观测
 - 内置 Web 控制台位于 [`web/`](web/package.json)，基于 **Vue 3 + Ant Design Vue + Pinia + Vue Router + Tailwind CSS + Vite**，由 JDK 内置 `HttpServer` 同源托管，无数据库、无 Redis、无账号/登录墙
 - 配套平台消费映射参考 [Voglander](https://github.com/lunasaw/voglander)（参见[业务映射](docs/capabilities/voglander-mapping.md)）
+
+> 使用 `dev` 分支在 Apple 芯片 Mac 上体验人员检测，请从[独立互动演示](STARTUP.md#apple-芯片-mac-互动演示)开始。演示附带机位、快照和本地预览视频。
 
 > **基线说明**：下文命令、配置项与能力边界以最新 `master@224dcf5` 为准（`pom.xml` 版本为 `0.1.0-SNAPSHOT`，尚无 Git Release Tag 与已发布容器镜像）。
 

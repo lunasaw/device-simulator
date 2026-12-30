@@ -2,8 +2,10 @@ package io.github.lunasaw.devicesimulator.v2.domain;
 
 import io.github.lunasaw.devicesimulator.v2.engine.OperationEngine;
 import io.github.lunasaw.devicesimulator.v2.http.CursorCodec;
+import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 import io.github.lunasaw.devicesimulator.v2.http.V2Router;
 import io.github.lunasaw.devicesimulator.v2.lab.PreviewService;
+import io.github.lunasaw.devicesimulator.v2.media.SourceCatalog;
 import io.github.lunasaw.devicesimulator.v2.runtime.M1Routes;
 import io.github.lunasaw.devicesimulator.v2.store.StagedFileStore;
 
@@ -166,8 +168,17 @@ public final class M3Routes {
                 physical.segments(ctx.pathParam("sceneId"), ctx.pathParam("deviceId"), ctx.pathParam("channelId"),
                         ctx.query("from"), ctx.query("to"))));
 
-        router.register("snapshot", ctx -> files.createTransientSnapshot(
-                previews.snapshotJpeg(ctx.pathParam("sceneId"), ctx.pathParam("deviceId"), ctx.pathParam("channelId"))));
+        router.register("snapshot", ctx -> {
+            String stream = ctx.query("stream");
+            String role = stream == null || stream.isBlank() || "MAIN".equals(stream)
+                    ? SourceCatalog.ROLE_MAIN
+                    : "SUB".equals(stream) ? SourceCatalog.ROLE_SUB : null;
+            if (role == null) {
+                throw V2Exception.invalidInput("stream 仅支持 MAIN 或 SUB", "/stream");
+            }
+            return files.createTransientSnapshot(previews.snapshotJpeg(
+                    ctx.pathParam("sceneId"), ctx.pathParam("deviceId"), ctx.pathParam("channelId"), role));
+        });
 
         router.register("openPreview", ctx -> previews.openPreview(ops, ctx.requestId(), ctx.requestFingerprint(),
                 ctx.pathParam("sceneId"), ctx.body()));

@@ -73,7 +73,7 @@
 | [MEDIA-SOURCE-001](../roadmap/development-backlog.md#t-media-source) 合成 H.264 | 2 | LocalPsFixtureProvider / Video.Block | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-001 | 核对编码计划及内存访问单元 |
 | [MEDIA-SOURCE-002](../roadmap/development-backlog.md#t-media-source) 预编码共享 | 2 | Video.Read / Video.Job | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-002 | 核对编码计划及内存访问单元 |
 | [MEDIA-SOURCE-003](../roadmap/development-backlog.md#t-media-source) 文件循环 | 2 | Video.Source.local / Block.encode | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-003 | 核对编码计划及内存访问单元 |
-| [MEDIA-SOURCE-004](../roadmap/development-backlog.md#t-media-source) 独立通道与主辅 | 2 | DeviceMedia.source / Video.Block | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004 | 核对编码计划及内存访问单元 |
+| [MEDIA-SOURCE-004](../roadmap/development-backlog.md#t-media-source) 独立通道与主辅 | 2 | DeviceMedia.source / Video.Block / v2.media.SourceCatalog | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004 | Apple 芯片 Mac 互动演示绑定 21 个机位、27 张图与 23 段 MP4。DeviceMaterialSnapshotTest 核对快照、主辅视频和接收端隔离。只有 P0 第一路发布给平台 |
 | [MEDIA-SOURCE-005](../roadmap/development-backlog.md#t-media-source) H.265 | 2 | Video.Block / Packets.ps / Packets.video | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-005 | 核对编码计划及内存访问单元 |
 | [MEDIA-SOURCE-006](../roadmap/development-backlog.md#t-media-source) 图像联动 | 3 | VirtualDevice.Boot.tick / Stream.frame / Video.Block | 两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-006 | 核对编码计划及内存访问单元 |
 | [MEDIA-SESSION-001](../roadmap/development-backlog.md#t-media-session) 单租约 | 2 | DeviceMedia.reserve / Stream.start / Stream.finish | 两轮 Mock · MediaContracts · TC-MEDIA-SESSION-001 | 内存传输、租约与模拟时钟 |

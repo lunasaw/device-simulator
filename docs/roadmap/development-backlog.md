@@ -160,7 +160,7 @@ CLI 和 Web 复用本机控制入口、配置与指标快照，先支持无界�
 | MEDIA-SOURCE-001 合成 H.264 | 设备 · 2 | 已实现且已验证 · LocalPsFixtureProvider / Video.Block | 素材准备 · 核对编码计划及内存访问单元 | FFmpeg libx264 / FFmpeg | TC-MEDIA-SOURCE-001 Mock 契约核对检查 H.264 编码参数、两周期访问单元和缺帧拒绝。可选专项观察为跨周期解出 160×90 变化帧且无子进程遗留 |
 | MEDIA-SOURCE-002 预编码共享 | 设备 · 2 | 已实现且已验证 · Video.Read / Video.Job | SourceCatalog · 核对编码计划及内存访问单元 | 无需协议 SDK / 素材预算 | TC-MEDIA-SOURCE-002 Mock 契约核对十读者只提交一次编码，提前退出不影响同伴，最后退出取消待编码任务。可选专项观察为十个读者共一份编码，关闭其一不影响其他 |
 | MEDIA-SOURCE-003 文件循环 | 设备 · 2 | 已实现且已验证 · Video.Source.local / Block.encode | SourceCatalog · 核对编码计划及内存访问单元 | FFmpeg 文件循环计划 / 合成文件 | TC-MEDIA-SOURCE-003 Mock 契约核对三轮非整块文件游标按时长回绕，检查转码与关键帧重入参数。可选专项观察为非闭合 GOP 输入受控规范化，三轮连续播放 |
-| MEDIA-SOURCE-004 独立通道与主辅 | 设备 · 2 | 已实现且已验证 · DeviceMedia.source / Video.Block | Rendition · 核对编码计划及内存访问单元 | 外部合成与中继 / FFmpeg | TC-MEDIA-SOURCE-004 Mock 契约核对主辅流和第二通道独立选源，错误绑定保留原素材及规格。可选专项观察为选 C1 主辅与 C2 可区分标记和规格 |
+| MEDIA-SOURCE-004 独立通道与主辅 | 设备 · 2 | 已实现且已验证 · DeviceMedia.source / Video.Block / v2.media.SourceCatalog | Rendition · Apple 芯片 Mac 互动演示绑定 21 个机位、27 张图与 23 段 MP4。DeviceMaterialSnapshotTest 核对快照、主辅视频和接收端隔离。只有 P0 第一路发布给平台 | 外部合成与中继 / FFmpeg | TC-MEDIA-SOURCE-004 Mock 契约核对主辅流和第二通道独立选源，错误绑定保留原素材及规格。可选专项观察为选 C1 主辅与 C2 可区分标记和规格 |
 | MEDIA-SOURCE-005 H.265 | 设备 · 2 | 已实现且已验证 · Video.Block / Packets.ps / Packets.video | SourceCatalog · 核对编码计划及内存访问单元 | 需编码器和解码器 / HEVC 工具链 | TC-MEDIA-SOURCE-005 Mock 契约核对核对 HEVC 选择、PS 映射、FU 重组及编码失败回收。可选专项观察为首个 GOP 可解且 probe 为 HEVC，缺依赖拒绝 |
 | MEDIA-SOURCE-006 图像联动 | 设备 · 3 | 已实现且已验证 · VirtualDevice.Boot.tick / Stream.frame / Video.Block | 画面变换 · 核对编码计划及内存访问单元 | 需受控滤镜 / 特征图 | TC-MEDIA-SOURCE-006 Mock 契约核对云台方向和变焦改变裁切参数，姿态稳定且非法设置不污染配置。可选专项观察为移动后特征点偏移符合方向，停止后保持 |
 

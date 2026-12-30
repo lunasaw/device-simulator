@@ -354,6 +354,24 @@ public final class EmbeddedZlmServer implements AutoCloseable {
                 EmbeddedZlmServer::probeHttpReady);
     }
 
+    /** Opt-in only. The standard embedded server keeps RTSP publishing disabled. */
+    public record LoopbackPublish(int rtspPort, Path ffmpeg) {
+        public LoopbackPublish {
+            validatePortOrAuto(rtspPort, "rtspPort");
+            if (rtspPort == 0 || !ffmpeg.toString().matches("/[a-zA-Z0-9_./+-]+")) {
+                throw new IllegalArgumentException("Expected an explicit RTSP port and absolute FFmpeg path");
+            }
+        }
+    }
+
+    public static EmbeddedZlmServer startLoopbackPublish(Path stateDir, LoopbackPublish publish) throws IOException {
+        Objects.requireNonNull(publish);
+        if (!Files.isExecutable(publish.ffmpeg())) throw new IOException("FFmpeg is not executable");
+        return start(stateDir, Options.defaults(Mode.REQUIRED), Platform.detect(),
+                path -> EmbeddedZlmServer.class.getClassLoader().getResourceAsStream(path),
+                EmbeddedZlmServer::launchProcess, EmbeddedZlmServer::probeHttpReady, publish);
+    }
+
     /** Validate configuration and binary availability without launching MediaServer (for {@code check}). */
     public static void validateForCheck(Options options) {
         validateForCheck(options, Platform.detect(),
@@ -387,6 +405,12 @@ public final class EmbeddedZlmServer implements AutoCloseable {
 
     static EmbeddedZlmServer start(Path stateDir, Options options, Platform platform,
                                    ResourceOpener opener, ProcessStarter starter, ReadinessProbe probe) throws IOException {
+        return start(stateDir, options, platform, opener, starter, probe, null);
+    }
+
+    private static EmbeddedZlmServer start(Path stateDir, Options options, Platform platform,
+                                            ResourceOpener opener, ProcessStarter starter, ReadinessProbe probe,
+                                            LoopbackPublish publish) throws IOException {
         Objects.requireNonNull(stateDir, "stateDir");
         Objects.requireNonNull(options, "options");
         Objects.requireNonNull(platform, "platform");
@@ -435,7 +459,7 @@ public final class EmbeddedZlmServer implements AutoCloseable {
         Path logDir = Files.createDirectories(runDir.resolve("logs"));
         Files.createDirectories(runDir.resolve("www").resolve("snap"));
         Path configFile = runDir.resolve("config.ini");
-        String rendered = renderConfig(configTemplate, httpPort, rtpPort, options.rtpPortRange(), secret, options.mediaServerId());
+        String rendered = renderConfig(configTemplate, httpPort, rtpPort, options.rtpPortRange(), secret, options.mediaServerId(), publish);
         writePrivateFile(configFile, rendered, platform.isWindows());
 
         Path consoleLog = logDir.resolve("mediaserver.console.log");
@@ -540,6 +564,11 @@ public final class EmbeddedZlmServer implements AutoCloseable {
      */
     public static String renderConfig(String template, int httpPort, int rtpPort, String rtpPortRange,
                                       String secret, String mediaServerId) {
+        return renderConfig(template, httpPort, rtpPort, rtpPortRange, secret, mediaServerId, null);
+    }
+
+    static String renderConfig(String template, int httpPort, int rtpPort, String rtpPortRange,
+                               String secret, String mediaServerId, LoopbackPublish publish) {
         Objects.requireNonNull(template, "template");
         Objects.requireNonNull(secret, "secret");
         Map<String, Map<String, String>> desired = new LinkedHashMap<>();
@@ -553,6 +582,16 @@ public final class EmbeddedZlmServer implements AutoCloseable {
         desired.put("srt", mapOf("port", "0"));
         desired.put("rtsp", mapOf("port", "0", "sslport", "0"));
         desired.put("shell", mapOf("port", "0"));
+        if (publish != null) {
+            desired.get("general").put("listen_ip", DEFAULT_MEDIA_IP);
+            desired.get("rtsp").put("port", Integer.toString(publish.rtspPort()));
+            desired.put("protocol", mapOf("enable_hls", "0", "enable_hls_fmp4", "0",
+                    "enable_audio", "0", "add_mute_audio", "0"));
+            // On a mid-GOP join, never encode a concealed H.264 frame into a valid-looking JPEG.
+            desired.put("ffmpeg", mapOf("bin", publish.ffmpeg().toString(),
+                    "snap", "%s -xerror -rtsp_transport tcp -err_detect explode -skip_frame nokey -threads:v 1 "
+                            + "-analyzeduration 100000 -probesize 524288 -i %s -y -f mjpeg -frames:v 1 -an %s"));
+        }
 
         Map<String, Map<String, String>> remaining = new LinkedHashMap<>();
         for (var e : desired.entrySet()) {

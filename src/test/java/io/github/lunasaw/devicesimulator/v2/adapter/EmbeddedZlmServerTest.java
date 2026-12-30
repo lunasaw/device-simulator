@@ -112,6 +112,20 @@ class EmbeddedZlmServerTest {
     }
 
     @Test
+    void localPublishIsOptInAndConfinedToLoopback() {
+        String template = "[general]\nlisten_ip=::\n[rtsp]\nport=554\n[ffmpeg]\nbin=/usr/bin/ffmpeg\n";
+        var publish = new EmbeddedZlmServer.LoopbackPublish(18282, Path.of("/opt/homebrew/bin/ffmpeg"));
+        String rendered = EmbeddedZlmServer.renderConfig(template, 18082, 20001,
+                "31000-32000", "ephemeral-secret", "ds-test", publish);
+        assertThat(rendered).contains("listen_ip=127.0.0.1\n", "[rtsp]\nport=18282\n",
+                "bin=/opt/homebrew/bin/ffmpeg\n", "enable_hls=0\n", "enable_hls_fmp4=0\n");
+        assertThat(rendered).contains("snap=%s -xerror -rtsp_transport tcp -err_detect explode",
+                "-skip_frame nokey", "-frames:v 1");
+        assertThatThrownBy(() -> new EmbeddedZlmServer.LoopbackPublish(554, publish.ffmpeg()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void optionResolutionRespectsDefaultsOverridesAndExternalZlm() {
         var defaultAuto = EmbeddedZlmServer.Options.fromProperties(new Properties(), EmbeddedZlmServer.Mode.AUTO);
         assertThat(defaultAuto.mode()).isEqualTo(EmbeddedZlmServer.Mode.AUTO);
