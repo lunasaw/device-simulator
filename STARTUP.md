@@ -1,10 +1,14 @@
 # 设备模拟器独立启动
 
-在 `device-simulator` 的 `dev` 仓库根目录执行。控制台可以独立使用，无需运行 Voglander、Redis 或外部数据库。要注册到平台，再启动 [Voglander 后端](https://github.com/lunasaw/voglander/blob/dev/STARTUP.md)和[管理端](https://github.com/lunasaw/voglander-vben-frontend/blob/dev/STARTUP.md)。
+在 `device-simulator` 仓库根目录执行。开发版用 `dev`，主干版用 `master`。控制台可以独立使用，无需运行 Voglander、Redis 或外部数据库。要注册到平台，再启动 [Voglander 后端](https://github.com/lunasaw/voglander/blob/dev/STARTUP.md)和[管理端](https://github.com/lunasaw/voglander-vben-frontend/blob/dev/STARTUP.md)。
 
 ## Apple 芯片 Mac 互动演示
 
-**本仓是第一个终端。** 需要 JDK 17、Maven 3.9+、Node.js 22.22 或 24.16、Corepack 和带 libx264 的 FFmpeg。首次启动会安装前端依赖并编译模拟器。在本仓根目录执行这一条命令即可，跳过第 1 至 5 节。
+**本仓是第一个终端。** 使用 macOS 26 或更新版本的 Apple 芯片 Mac 和原生 arm64 终端。仓库内置的 `darwin-aarch64/MediaServer` 最低部署版本为 macOS 26.0，旧系统未验证。无需另装 ZLM 或 Docker。
+
+准备 JDK 17、Maven 3.9+、Node.js 22.22 或 24.16、Corepack 和带 libx264 的 FFmpeg。确认 `/usr/libexec/java_home -v 17` 能找到 JDK，`ffmpeg` 在 PATH 中，实际路径使用英文字母、数字和 `_./+-` 这些字符，避免空格。首次需要联网下载 pnpm，并从 npm 和 Maven Central 获取依赖。脚本会编译控制台和模拟器，无需预装全局 pnpm、准备本地 JAR 或导入素材。若 Maven 下载失败，恢复网络后可运行 `MAVEN_ARGS=-U ./scripts/vision-mac.sh` 重试。
+
+在本仓根目录执行以下命令，跳过第 1 至 5 节。
 
 ```bash
 ./scripts/vision-mac.sh
