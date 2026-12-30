@@ -362,12 +362,33 @@ public final class EmbeddedZlmServer implements AutoCloseable {
                 throw new IllegalArgumentException("Expected an explicit RTSP port and absolute FFmpeg path");
             }
         }
+
+        // The desktop demo reserves the platform listeners, both media pools and SIP through 46063.
+        private static final int LAST_RESERVED = 46063;
+
+        public static LoopbackPublish allocate(Path ffmpeg) throws IOException {
+            return new LoopbackPublish(demoPort(-1, -1), ffmpeg);
+        }
+
+        Options options() throws IOException {
+            int http = demoPort(rtspPort, -1);
+            return Options.defaults(Mode.REQUIRED).withRtpPortRange("33000-33063")
+                    .withHttpPort(http).withRtpPort(demoPort(rtspPort, http));
+        }
+
+        private static int demoPort(int first, int second) throws IOException {
+            for (int attempt = 0; attempt < 8; attempt++) {
+                int port = allocateFreeUdpAndTcpPort(1, LAST_RESERVED, first);
+                if (port > LAST_RESERVED && port != second) return port;
+            }
+            throw new IOException("No free loopback media port above " + LAST_RESERVED);
+        }
     }
 
     public static EmbeddedZlmServer startLoopbackPublish(Path stateDir, LoopbackPublish publish) throws IOException {
         Objects.requireNonNull(publish);
         if (!Files.isExecutable(publish.ffmpeg())) throw new IOException("FFmpeg is not executable");
-        return start(stateDir, Options.defaults(Mode.REQUIRED), Platform.detect(),
+        return start(stateDir, publish.options(), Platform.detect(),
                 path -> EmbeddedZlmServer.class.getClassLoader().getResourceAsStream(path),
                 EmbeddedZlmServer::launchProcess, EmbeddedZlmServer::probeHttpReady, publish);
     }

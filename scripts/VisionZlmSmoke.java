@@ -14,7 +14,6 @@ import java.awt.image.DataBufferByte;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -73,13 +72,9 @@ class VisionZlmSmoke {
     private void run(String[] args) throws Exception {
         var state = dir.resolve("instance");
         Path ffmpeg = Path.of(args[2]).toRealPath();
-        int rtspPort;
-        try (var socket = new ServerSocket()) {
-            socket.bind(new InetSocketAddress(HOST, 0));
-            rtspPort = socket.getLocalPort();
-        }
+        var publish = EmbeddedZlmServer.LoopbackPublish.allocate(ffmpeg);
+        int rtspPort = publish.rtspPort();
         Path key = dir.resolve("secret");
-        var publish = new EmbeddedZlmServer.LoopbackPublish(rtspPort, ffmpeg);
         try (var zlm = EmbeddedZlmServer.startLoopbackPublish(state, publish)) {
             var props = new Properties();
             zlm.applyTo(props);

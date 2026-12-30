@@ -112,6 +112,17 @@ class EmbeddedZlmServerTest {
     }
 
     @Test
+    void isolatesDemoPortsFromThePlatformAndSipPool() throws IOException {
+        var publish = EmbeddedZlmServer.LoopbackPublish.allocate(Path.of("/opt/homebrew/bin/ffmpeg"));
+        var options = publish.options();
+        assertThat(options.rtpPortRange()).isEqualTo("33000-33063");
+        assertThat(List.of(publish.rtspPort(), options.httpPort(), options.rtpPort()))
+                .doesNotHaveDuplicates().allMatch(port -> port > 46063);
+        assertThat(EmbeddedZlmServer.Options.defaults(EmbeddedZlmServer.Mode.REQUIRED).rtpPortRange())
+                .isEqualTo("30000-35000");
+    }
+
+    @Test
     void localPublishIsOptInAndConfinedToLoopback() {
         String template = "[general]\nlisten_ip=::\n[rtsp]\nport=554\n[ffmpeg]\nbin=/usr/bin/ffmpeg\n";
         var publish = new EmbeddedZlmServer.LoopbackPublish(18282, Path.of("/opt/homebrew/bin/ffmpeg"));

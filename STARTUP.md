@@ -8,6 +8,8 @@
 
 准备 JDK 17、Maven 3.9+、Node.js 22.22 或 24.16、Corepack 和带 libx264 的 FFmpeg。确认 `/usr/libexec/java_home -v 17` 能找到 JDK，`ffmpeg` 在 PATH 中，实际路径使用英文字母、数字和 `_./+-` 这些字符，避免空格。首次需要联网下载 pnpm，并从 npm 和 Maven Central 获取依赖。脚本会编译控制台和模拟器，无需预装全局 pnpm、准备本地 JAR 或导入素材。若 Maven 下载失败，恢复网络后可运行 `MAVEN_ARGS=-U ./scripts/vision-mac.sh` 重试。
 
+演示用的模拟器和后端各自启动一套内置 ZLM。模拟器在回环地址动态选择三个互不重复、超过 `46063` 的 HTTP、RTSP 和 RTP 端口，RTP 媒体范围为 `33000–33063`。后端使用 HTTP `28082`、RTSP `28554`、RTMP `21935`、RTP `21000`、RTC `28000` 和媒体范围 `32000–32063`。脚本自动交换实际地址，P0 仍使用模拟器发布的那路画面。普通控制台的端口设置不变。
+
 在本仓根目录执行以下命令，跳过第 1 至 5 节。
 
 ```bash
