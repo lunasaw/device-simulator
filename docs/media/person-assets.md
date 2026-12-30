@@ -1,6 +1,16 @@
 # 调试人物素材交接
 
-模拟器的 `SourceCatalog` 按场景、设备、通道、主辅流绑定素材。默认 `person-present` 和 `person-absent` 是两张带文字的合成标牌。做人物检测时请显式登记真实照片。只在实例进程内接收 JPEG 字节，目录和控制面均不解析宿主路径或远程 URL。
+模拟器的 `SourceCatalog` 按场景、设备、通道、主辅流绑定素材。默认目录和验收脚本共用 JAR 中的 `media/vision/index.tsv`。每行依次为素材 ID、显示名、JPEG 和 MP4 的 SHA-256，缺少视频时用 `-` 标明。默认未绑定时仍按原规则处理，目录的缺省素材为无人。登记自定义素材只接收 JPEG 字节，控制面不解析宿主路径或远程 URL。
+
+| 场景 | 默认 ID | 素材 |
+| --- | --- | --- |
+| P0 人员检测 | `person-present`、`person-absent` | Ultralytics bus.jpg 和 scikit-image coffee（Rachel Michetti，CC0，验收 JPEG） |
+| 机器人 | `robot-{north,studio,south}` | 北门、实验室、南厅各 10 秒 |
+| 五机位演练 | `route-{amber,navy}-{north,studio,west,plaza,east}` | 橙衣和蓝衣两组，各按北门、实验室、西廊、广场、东门播放 93 秒。任务演练用橙衣组 |
+| 几何验收 | `person-shape`、`face-shape` | 各 4.4 秒，仅验证几何图案 |
+| 天眼固定回放 | `tianyan-{a,b,c,d}` 和 `tianyan-fixture-{a00,a60,b15,b20,c40,c50}` | 沿用原机位和时间点，D 和 C50 仅有静帧 |
+
+后四组由 Voglander 的 `deploy/single-site/vision-kit/materials.py` 从原插件和天眼样例导出。共 27 张可绑定的 JPEG，23 段同名 MP4 可从 JAR 的 `media/vision/` 提取离线回放。快照绑定选用对应静帧。单路 C1 回环只做人员检测，不会自动启动其他模型或把录像当作实时抓拍。
 
 ```java
 var catalog = app.sourceCatalog();
@@ -15,11 +25,10 @@ JPEG 限制为 4 MiB、800 万像素。目录对副本进行解码检查，按�
 
 ## 本机验证真实发布和截图
 
-在 Apple Silicon Mac 使用 JDK 17、内置 MediaServer 和带 libx264 的 FFmpeg。指定可使用的本地照片，例如 Ultralytics 随包提供的 `assets/bus.jpg`。如果当前 `python3` 能找到 ultralytics，脚本也可自动定位该文件。照片和密钥均不入库。无人默认使用内置无人标牌，另可用 `ABSENT_JPEG` 指定无人照片。
+在 Apple Silicon Mac 使用 JDK 17、内置 MediaServer 和带 libx264 的 FFmpeg。脚本启动后默认给 C1 主流绑定内置有人图，切换时使用内置无人图。可通过 `PERSON_JPEG` 与 `ABSENT_JPEG` 分别覆盖为有权使用的本地 JPEG。外部照片、私钥与实例数据不随包分发。
 
 ```bash
 mvn -Dmaven.compiler.release=17 -DskipTests package
-export PERSON_JPEG=/path/to/ultralytics/assets/bus.jpg
 scripts/vision-zlm-smoke.sh
 ```
 

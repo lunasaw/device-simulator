@@ -95,7 +95,7 @@ class VisionZlmSmoke {
                     throw new IOException("device channel did not come online");
                 }
                 var catalog = app.sourceCatalog();
-                assets = Map.of("present", register(catalog, "person-present", args[3]),
+                assets = Map.of("present", args[3].isBlank() ? SourceCatalog.PERSON_PRESENT : register(catalog, "person-present", args[3]),
                         "absent", args[4].isBlank() ? SourceCatalog.PERSON_ABSENT : register(catalog, "person-absent", args[4]));
                 String stream = "vision-" + deviceId + "-C1-" + runId.substring(0, 8);
                 String url = "rtsp://" + HOST + ":" + rtspPort + "/live/" + stream;

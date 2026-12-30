@@ -987,7 +987,7 @@ groups:
     sdk: 外部合成与中继
     implementation: "DeviceMedia.source / Video.Block / v2.media.SourceCatalog"
     evidence: "两轮 Mock · MediaContracts · TC-MEDIA-SOURCE-004"
-    gap: "v2 主辅绑定有定向测试，vision-zlm-smoke.sh 可验证本机 C1 主流 JPEG 切换和 ZLM 截图，编码计划和内存访问单元按原用例核对"
+    gap: "内置 27 张机位图与 23 段 MP4，SourceCatalogTest 校验摘要与主辅绑定。C1 回环发布使用 JPEG，MP4 供离线回放"
     module: Rendition
     dependency: FFmpeg
     mock_contract: "主辅流和第二通道独立选源，错误绑定保留原素材及规格"

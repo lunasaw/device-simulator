@@ -48,11 +48,9 @@ done
 [[ -f "$JAR" ]] || fail "build the simulator first: mvn -DskipTests package"
 command -v java >/dev/null || fail "JDK 17 is required"
 ffmpeg=$(command -v ffmpeg) || fail "ffmpeg with libx264 is required"
-if [[ -z ${PERSON_JPEG:-} ]]; then
-  PERSON_JPEG=$(python3 -c 'import importlib.util as u; from pathlib import Path; print(Path(u.find_spec("ultralytics").origin).parent / "assets/bus.jpg")' 2>/dev/null) ||
-    fail "set PERSON_JPEG to a local Ultralytics bus.jpg"
-fi
-[[ -f "$PERSON_JPEG" ]] || fail "missing PERSON_JPEG"
+for photo in "${PERSON_JPEG:-}" "${ABSENT_JPEG:-}"; do
+  [[ -z "$photo" || -f "$photo" ]] || fail "missing JPEG override"
+done
 echo "vision-zlm-smoke run=$run"
 exec java -Djava.awt.headless=true -cp "$JAR:$(dirname "$JAR")/lib/*" "$ROOT/scripts/VisionZlmSmoke.java" \
-  "$mode" "$run" "$ffmpeg" "$PERSON_JPEG" "${ABSENT_JPEG:-}"
+  "$mode" "$run" "$ffmpeg" "${PERSON_JPEG:-}" "${ABSENT_JPEG:-}"

@@ -19,7 +19,8 @@ class SourceCatalogTest {
         SourceCatalog second = new SourceCatalog(CLOCK);
 
         assertThat(first.list()).extracting(SourceCatalog.MediaAsset::id)
-                .containsExactly("person-absent", "person-present");
+                .contains("person-absent", "person-present", "robot-north", "robot-studio", "robot-south",
+                        "face-shape", "person-shape", "tianyan-a", "tianyan-fixture-c50").doesNotHaveDuplicates();
         assertThat(first.get("person-present").contentSha256())
                 .isEqualTo(second.get("person-present").contentSha256());
         assertThat(first.get("person-present").contentSha256())
@@ -27,6 +28,41 @@ class SourceCatalogTest {
         first.bind("S1", "D1", "C1", SourceCatalog.ROLE_SUB, "person-present");
         assertThat(first.snapshot("S1", "D1", "C1", SourceCatalog.ROLE_MAIN).bytes())
                 .isNotEqualTo(first.snapshot("S1", "D1", "C1", SourceCatalog.ROLE_SUB).bytes());
+    }
+
+    @Test
+    void packagedCameraMaterialsMatchTheCatalogAndBindIndependently() throws Exception {
+        var catalog = new SourceCatalog(CLOCK);
+        assertThat(catalog.list()).hasSize(27);
+        assertThat(catalog.get("person-present").contentSha256())
+                .isEqualTo("c02019c4979c191eb739ddd944445ef408dad5679acab6fd520ef9d434bfbc63");
+        assertThat(catalog.get("person-absent").contentSha256())
+                .isEqualTo("f81cc44945b6cd0edadd97be6fb3fa8535a2a6cb5b6b04be42494d117b436257");
+        for (var actor : java.util.List.of("amber", "navy")) {
+            for (var camera : java.util.List.of("north", "studio", "west", "plaza", "east")) {
+                assertThat(catalog.get("route-" + actor + "-" + camera).type()).isEqualTo("plugin-frame");
+            }
+        }
+        for (var asset : catalog.list()) {
+            catalog.bind("S1", "D1", "C1", "main", asset.id());
+            var frame = catalog.snapshot("S1", "D1", "C1", "main");
+            assertThat(javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(frame.bytes()))).isNotNull();
+            assertThat(frame.contentSha256()).isEqualTo(asset.contentSha256());
+            assertThat(catalog.snapshot("S1", "D1", "C1", "sub").assetId()).isEqualTo("person-absent");
+        }
+        try (var input = getClass().getResourceAsStream("/media/vision/index.tsv")) {
+            int movies = 0;
+            for (var line : new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).lines().toList()) {
+                var fields = line.split("\t");
+                if (fields[3].equals("-")) continue;
+                try (var clip = getClass().getResourceAsStream("/media/vision/" + fields[0] + ".mp4")) {
+                    assertThat(io.github.lunasaw.devicesimulator.v2.http.StrictJson.sha256Hex(clip.readAllBytes()))
+                            .isEqualTo(fields[3]);
+                    movies++;
+                }
+            }
+            assertThat(movies).isEqualTo(23);
+        }
     }
 
     @Test
@@ -59,6 +95,7 @@ class SourceCatalogTest {
     @Test
     void registeredJpegIsImmutableAndKeepsTheOriginalBindingOnBadInput() {
         SourceCatalog catalog = new SourceCatalog(CLOCK);
+        int builtins = catalog.list().size();
         byte[] jpeg = catalog.snapshot("S1", "D1", "C1", "main").bytes();
         var asset = catalog.registerJpeg("person-present", jpeg);
         assertThat(catalog.registerJpeg("person-present", jpeg)).isEqualTo(asset);
@@ -71,8 +108,8 @@ class SourceCatalogTest {
         assertThatThrownBy(() -> catalog.registerJpeg("video", jpeg)).isInstanceOf(V2Exception.class);
         assertThat(catalog.currentBinding("S1", "D1", "C1", "main")).isEqualTo(binding);
         assertThat(catalog.snapshot("S1", "D1", "C1", "main").bytes()[0]).isEqualTo((byte) 0xff);
-        assertThat(catalog.list()).hasSize(3);
-        assertThat(new SourceCatalog(CLOCK).list()).hasSize(2);
+        assertThat(catalog.list()).hasSize(builtins + 1);
+        assertThat(new SourceCatalog(CLOCK).list()).hasSize(builtins);
     }
 
     @Test

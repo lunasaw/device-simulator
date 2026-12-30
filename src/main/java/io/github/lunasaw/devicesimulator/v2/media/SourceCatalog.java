@@ -1,23 +1,19 @@
 package io.github.lunasaw.devicesimulator.v2.media;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.github.lunasaw.devicesimulator.v2.adapter.SyntheticMediaCodec;
 import io.github.lunasaw.devicesimulator.v2.http.StrictJson;
 import io.github.lunasaw.devicesimulator.v2.http.V2Exception;
 
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
-import java.awt.Color;
-import java.awt.Font;
-import java.awt.Graphics2D;
-import java.awt.image.BufferedImage;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -50,7 +46,7 @@ public final class SourceCatalog {
         public MediaAsset {
             id = requireToken(id, "id");
             displayName = requireText(displayName, "displayName");
-            type = requireType(type);
+            if (!PLUGIN_FRAME.equals(type)) type = requireType(type);
             sourceRef = requireSourceRef(sourceRef);
             contentSha256 = requireSha(contentSha256, "contentSha256");
             deviceIds = Set.copyOf(deviceIds == null ? Set.of("*") : deviceIds);
@@ -122,17 +118,41 @@ public final class SourceCatalog {
         this.clock = clock == null ? Clock.systemUTC() : clock;
         this.channelResolver = channelResolver;
         this.defaultSnapshotEnabled = defaultSnapshotEnabled;
-        addBuiltin(PERSON_ABSENT, "Person absent", new Color(35, 102, 74), "No person");
-        addBuiltin(PERSON_PRESENT, "Person present", new Color(148, 48, 52), "Person present");
+        loadBuiltins();
     }
 
-    private void addBuiltin(String type, String displayName, Color color, String marker) {
-        String sourceRef = "synthetic:" + type;
-        byte[] bytes = renderDeterministic(displayName, marker, color);
-        String digest = StrictJson.sha256Hex(bytes);
-        content.put(sourceRef, bytes.clone());
-        assets.put(type, new MediaAsset(type, displayName, type, sourceRef, digest, true,
-                Set.of("*"), Set.of("*"), ROLES));
+    private static final String PLUGIN_FRAME = "plugin-frame";
+
+    private static java.io.InputStream resource(String name) throws IOException {
+        var input = SourceCatalog.class.getResourceAsStream("/media/vision/" + name);
+        if (input == null) throw new IOException("Missing simulator material: " + name);
+        return input;
+    }
+
+    private void loadBuiltins() {
+        try (var reader = new BufferedReader(new InputStreamReader(resource("index.tsv"), StandardCharsets.UTF_8))) {
+            for (String line; (line = reader.readLine()) != null;) {
+                var fields = line.split("\t", -1);
+                if (fields.length != 4 || !fields[0].matches("[a-z0-9-]+") || assets.containsKey(fields[0])) {
+                    throw new IOException("Invalid simulator material index");
+                }
+                String id = fields[0];
+                byte[] bytes;
+                try (var input = resource(id + ".jpg")) {
+                    bytes = input.readNBytes(4 * 1024 * 1024 + 1);
+                }
+                if (bytes.length > 4 * 1024 * 1024 || !StrictJson.sha256Hex(bytes).equals(fields[2])) {
+                    throw new IOException("Invalid simulator JPEG: " + id);
+                }
+                String ref = "jpeg:" + fields[2];
+                content.put(ref, bytes);
+                assets.put(id, new MediaAsset(id, fields[1], TYPES.contains(id) ? id : PLUGIN_FRAME,
+                        ref, fields[2], true, Set.of("*"), Set.of("*"), ROLES));
+            }
+            if (!assets.keySet().containsAll(TYPES)) throw new IOException("Missing default person images");
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot load built-in simulator materials", e);
+        }
     }
 
     /** Register local bytes only. Neither a path nor a URL can enter the binding or the descriptor. */
@@ -280,31 +300,6 @@ public final class SourceCatalog {
     }
 
     private record BindingKey(String sceneId, String deviceId, String channelId, String role) {}
-
-    private static byte[] renderDeterministic(String title, String marker, Color color) {
-        try {
-            BufferedImage img = new BufferedImage(320, 180, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = img.createGraphics();
-            try {
-                g.setColor(color);
-                g.fillRect(0, 0, img.getWidth(), img.getHeight());
-                g.setColor(Color.WHITE);
-                g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 18));
-                g.drawString(title, 20, 70);
-                g.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 14));
-                g.drawString(marker, 20, 100);
-                g.drawString("Voglander simulator", 20, 130);
-            } finally {
-                g.dispose();
-            }
-            ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
-            if (!ImageIO.write(img, "jpg", out) || out.size() <= 32) throw new IOException("jpeg encoder unavailable");
-            return out.toByteArray();
-        } catch (IOException | RuntimeException e) {
-            // The media adapter has a valid minimal JPEG fallback and remains usable in headless JREs.
-            return SyntheticMediaCodec.renderJpeg(title, marker, 0, 0, 1);
-        }
-    }
 
     private static String requireType(String value) {
         String type = requireToken(value, "type");
