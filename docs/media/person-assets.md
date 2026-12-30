@@ -10,12 +10,11 @@
 | 几何验收 | `person-shape`、`face-shape` | 各 4.4 秒，仅验证几何图案 |
 | 天眼固定回放 | `tianyan-{a,b,c,d}` 和 `tianyan-fixture-{a00,a60,b15,b20,c40,c50}` | 沿用原机位和时间点，D 和 C50 仅有静帧 |
 
-后四组由 Voglander 的 `deploy/single-site/vision-kit/materials.py` 从原插件和天眼样例导出。共 27 张可绑定的 JPEG，23 段同名 MP4 可从 JAR 的 `media/vision/` 提取离线回放。快照绑定选用对应静帧。单路 C1 回环只做人员检测，不会自动启动其他模型或把录像当作实时抓拍。
+后四组由 Voglander 的 `scripts/vision-mps-chain/export_materials.py` 从原插件和天眼样例导出。共 27 张可绑定的 JPEG，23 段同名 MP4 可从 JAR 的 `media/vision/` 提取离线回放。快照绑定选用对应静帧。单路 C1 回环只做人员检测，不会自动启动其他模型或把录像当作实时抓拍。
 
 ```java
 var catalog = app.sourceCatalog();
-var photo = catalog.registerJpeg("person-present", jpegBytes);
-catalog.bind("S1", deviceId, "C1", "main", photo.id());
+catalog.bind("S1", deviceId, "C1", "main", "person-present");
 catalog.bind("S1", deviceId, "C1", "sub", "person-absent");
 ```
 
@@ -59,6 +58,6 @@ wait "$pid"
 
 `ready.json` 在首帧验证后原子写入。初始状态为 `present`。字段包括本机地址 `host`、动态 `httpPort` 和 `rtspPort`、`apiUrl`、`mediaServerId`、`vhost`、`app`、`stream`、`streamUrl`、设备和通道 ID、素材代际 `generation` 和截图摘要 `sha256`。切换保持同一条流，按顺序调用并等待命令成功后再取图。
 
-复现长时间无人读取的场景时，在启动前显式设置真实的 `PERSON_JPEG` 和 `ABSENT_JPEG`，例如公交站照片和咖啡照片。首份 `ready.json` 出现后，保持无人读取 92 秒，执行多次交替和重复切换，再停止实例。核对每步的图像匹配结果和实例下的 FFmpeg 截图日志，确保没有 `corrupt decoded frame` 或 `concealing`。
+复现长时间无人读取的场景时，直接使用内置公交站照片和咖啡照片即可。首份 `ready.json` 出现后，保持无人读取 92 秒，执行多次交替和重复切换，再停止实例。核对每步的图像匹配结果和实例下的 FFmpeg 截图日志，确保没有 `corrupt decoded frame` 或 `concealing`。
 
 调用方在进程内从 `secretFile` 读取密钥，以表单 POST 到 `apiUrl` 下的 `/index/api/getSnap`，参数为 `secret`、`url=streamUrl`、`timeout_sec=5`、`expire_sec=0`。不要把密钥放入 URL、命令行或日志。服务退出时删除密钥文件、运行配置和 `ready.json`。正常退出写 `stopped`，启动或发布失败时检查私有日志。

@@ -14,7 +14,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/lunasaw/device-simulator?style=flat&color=yellow)](https://github.com/lunasaw/device-simulator/stargazers)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/lunasaw/device-simulator/pulls)
 
-[🚀 快速开始](#-快速开始) · [🧭 角色与配对](#-协议角色与九条配对路径) · [🎬 媒体与观测](#-媒体引擎与诚实观测) · [📸 界面预览](#-界面预览) · [📊 证据与边界](#-已验证证据与能力边界) · [📚 文档总览](docs/README.md) · [📋 能力清单](docs/capabilities/device-list.md)
+[独立启动与机位素材](STARTUP.md) · [🚀 快速开始](#-快速开始) · [🧭 角色与配对](#-协议角色与九条配对路径) · [🎬 媒体与观测](#-媒体引擎与诚实观测) · [📸 界面预览](#-界面预览) · [📊 证据与边界](#-已验证证据与能力边界) · [📚 文档总览](docs/README.md) · [📋 能力清单](docs/capabilities/device-list.md)
 
 </div>
 
